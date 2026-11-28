@@ -28,10 +28,9 @@ enum EventKitMockParticipantSupport {
     }
 
     private static func installSwizzlesIfNeededLocked() {
-        guard !swizzlesInstalled else { return }
-        guard
-            let attendeesMethod = class_getInstanceMethod(EKEvent.self, #selector(getter: EKEvent.attendees)),
-            let hasAttendeesMethod = class_getInstanceMethod(EKEvent.self, #selector(getter: EKEvent.hasAttendees))
+        guard !swizzlesInstalled,
+              let attendeesMethod = class_getInstanceMethod(EKEvent.self, #selector(getter: EKEvent.attendees)),
+              let hasAttendeesMethod = class_getInstanceMethod(EKEvent.self, #selector(getter: EKEvent.hasAttendees))
         else {
             return
         }
@@ -100,7 +99,7 @@ enum EventKitMockParticipantSupport {
         let participantClass: AnyClass = mockParticipantClassInstance()
         guard
             let allocated = (participantClass as AnyObject).perform(NSSelectorFromString("alloc"))?
-            .takeUnretainedValue(),
+                .takeUnretainedValue(),
             let participant = allocated as? EKParticipant
         else {
             fatalError("Failed to allocate mock EKParticipant")

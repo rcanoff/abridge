@@ -42,9 +42,9 @@ enum NotesAutomationPermission {
         let alreadyRunning = NSWorkspace.shared.runningApplications.contains { application in
             application.bundleIdentifier == bundleIdentifier
         }
-        guard !alreadyRunning else { return }
-
-        guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) else {
+        guard !alreadyRunning,
+              let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
+        else {
             return
         }
 

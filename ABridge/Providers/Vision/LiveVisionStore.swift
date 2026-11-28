@@ -223,8 +223,7 @@ struct LiveVisionStore: VisionStoreing {
     private func copy(_ image: CGImage, crop: CGRect) -> CGImage? {
         let width = Int(crop.width.rounded())
         let height = Int(crop.height.rounded())
-        guard width >= 1, height >= 1 else { return nil }
-        guard let context = CGContext(
+        guard width >= 1, height >= 1, let context = CGContext(
             data: nil,
             width: width,
             height: height,

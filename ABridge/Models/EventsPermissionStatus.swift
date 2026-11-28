@@ -35,17 +35,17 @@ enum EventsPermissionStatusMapper {
     static func map(_ status: EKAuthorizationStatus) -> EventsPermissionStatus {
         switch status {
         case .notDetermined:
-            return .notDetermined
+            .notDetermined
         case .fullAccess:
-            return .authorized
+            .authorized
         case .writeOnly:
-            return .writeOnly
+            .writeOnly
         case .denied:
-            return .denied
+            .denied
         case .restricted:
-            return .restricted
+            .restricted
         @unknown default:
-            return .unknown
+            .unknown
         }
     }
 }

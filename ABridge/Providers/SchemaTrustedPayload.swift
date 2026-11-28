@@ -30,10 +30,7 @@ enum SchemaTrustedPayload {
 
     /// Schema-optional string; `null` / missing → `nil`.
     static func optionalString(_ dictionary: [String: Any], _ key: String) -> String? {
-        guard dictionary.keys.contains(key), !(dictionary[key] is NSNull) else {
-            return nil
-        }
-        guard let value = dictionary[key] as? String else {
+        guard dictionary.keys.contains(key), !(dictionary[key] is NSNull), let value = dictionary[key] as? String else {
             return nil
         }
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)

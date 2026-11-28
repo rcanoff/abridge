@@ -250,9 +250,9 @@ extension VisionProvider {
     private func requiredNumber(in dictionary: [String: Any], key: String, label: String) throws -> CGFloat {
         switch dictionary[key] {
         case let value as Double:
-            return CGFloat(value)
+            CGFloat(value)
         case let value as Int:
-            return CGFloat(value)
+            CGFloat(value)
         default:
             throw VisionProviderError.invalidArguments("\(label) must be a number")
         }

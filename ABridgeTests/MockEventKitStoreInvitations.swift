@@ -18,10 +18,9 @@ extension MockEventKitStore {
     }
 
     func acceptEventInvitation(_ event: EKEvent) throws {
-        guard canRespondToInvitation(for: event) else {
-            throw EventKitProviderError.invalidArguments("Event has no invitation for the current user")
-        }
-        guard let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event) else {
+        guard canRespondToInvitation(for: event),
+              let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event)
+        else {
             throw EventKitProviderError.invalidArguments("Event has no invitation for the current user")
         }
         EventKitMockParticipantSupport.setParticipantStatus(.accepted, on: currentUser)
@@ -29,10 +28,9 @@ extension MockEventKitStore {
     }
 
     func declineEventInvitation(_ event: EKEvent) throws {
-        guard canRespondToInvitation(for: event) else {
-            throw EventKitProviderError.invalidArguments("Event has no invitation for the current user")
-        }
-        guard let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event) else {
+        guard canRespondToInvitation(for: event),
+              let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event)
+        else {
             throw EventKitProviderError.invalidArguments("Event has no invitation for the current user")
         }
         EventKitMockParticipantSupport.setParticipantStatus(.declined, on: currentUser)
@@ -40,10 +38,9 @@ extension MockEventKitStore {
     }
 
     func tentativeEventInvitation(_ event: EKEvent) throws {
-        guard canRespondToInvitation(for: event) else {
-            throw EventKitProviderError.invalidArguments("Event has no invitation for the current user")
-        }
-        guard let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event) else {
+        guard canRespondToInvitation(for: event),
+              let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event)
+        else {
             throw EventKitProviderError.invalidArguments("Event has no invitation for the current user")
         }
         EventKitMockParticipantSupport.setParticipantStatus(.tentative, on: currentUser)

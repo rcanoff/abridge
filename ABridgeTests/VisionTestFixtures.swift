@@ -214,12 +214,10 @@ enum VisionTestFixtures {
 
     @MainActor
     static func sampleRecognizedTextObservations() throws -> [VNRecognizedTextObservation] {
-        guard let archivedData = Data(base64Encoded: archivedRecognizedTextObservationsBase64) else {
-            throw VisionProviderError.serializationFailed
-        }
-        guard let observations = try NSKeyedUnarchiver.unarchiveTopLevelObjectWithData(archivedData)
-            as? [VNRecognizedTextObservation],
-            observations.isEmpty == false
+        guard let archivedData = Data(base64Encoded: archivedRecognizedTextObservationsBase64),
+              let observations = try NSKeyedUnarchiver.unarchiveTopLevelObjectWithData(archivedData)
+              as? [VNRecognizedTextObservation],
+              observations.isEmpty == false
         else {
             throw VisionProviderError.serializationFailed
         }
