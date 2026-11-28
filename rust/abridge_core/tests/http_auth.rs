@@ -80,3 +80,21 @@ fn mcp_with_valid_token_returns_json_rpc_response() {
 
   stop_server(handle).expect("stop");
 }
+
+#[test]
+fn mcp_accepts_the_token_in_the_path() {
+  let port = allocate_test_port();
+  let handle = create_server(config_on_port(port), Box::new(MockProviderBridge::new())).expect("create_server");
+  start_server(handle.clone()).expect("start");
+
+  let body = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"t","version":"0"}}}"#;
+  let (status_code, response) = http_post(&format!("/mcp/{TEST_TOKEN}"), "127.0.0.1", port, body, None);
+  assert_eq!(status_code, 200);
+  assert!(response.contains(r#""protocolVersion":"2024-11-05""#));
+
+  let (status_code, response) = http_post("/mcp/wrong-token", "127.0.0.1", port, body, None);
+  assert_eq!(status_code, 401);
+  assert!(response.contains("unauthorized"));
+
+  stop_server(handle).expect("stop");
+}

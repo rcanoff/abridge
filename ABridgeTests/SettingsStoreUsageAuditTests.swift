@@ -31,7 +31,7 @@ struct SettingsStoreUsageAuditTests {
 
         let appSettings = AppSettings(defaults: defaults)
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.refreshUsageAuditEntries()
 
@@ -67,7 +67,7 @@ struct SettingsStoreUsageAuditTests {
 
         let appSettings = AppSettings(defaults: defaults)
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.refreshUsageAuditEntries()
         let json = settingsStore.usageAuditExportJSON()

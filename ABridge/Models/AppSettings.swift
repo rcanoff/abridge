@@ -149,6 +149,12 @@ final class AppSettings {
             .map(\.capabilityID)
     }
 
+    var enabledMessagesCapabilityIDs: [String] {
+        CapabilityCatalog.messagesCapabilities
+            .filter { $0.shipped && savedCapabilityIDs.contains($0.id) }
+            .map(\.capabilityID)
+    }
+
     var enabledMapKitCapabilityIDs: [String] {
         CapabilityCatalog.mapkitCapabilities
             .filter { $0.shipped && savedCapabilityIDs.contains($0.id) }
@@ -178,8 +184,9 @@ final class AppSettings {
         eventsAuthorized: Bool,
         contactsAuthorized: Bool,
         locationAuthorized: Bool,
-        notesFullDiskAccessGranted: Bool = false,
-        notesAutomationDenied: Bool = false
+        fullDiskAccessGranted: Bool = false,
+        notesAutomationDenied: Bool = false,
+        messagesAutomationDenied: Bool = false
     ) -> [String] {
         var capabilities = ["diagnostics.read"]
         if remindersAuthorized {
@@ -193,10 +200,17 @@ final class AppSettings {
             capabilities.append(contentsOf: enabledContactsCapabilityIDs)
         }
         capabilities.append(
-            contentsOf: NotesCapabilityGate.serverCapabilityIDs(
+            contentsOf: ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                 enabled: enabledNotesCapabilityIDs,
-                fullDiskAccessGranted: notesFullDiskAccessGranted,
+                fullDiskAccessGranted: fullDiskAccessGranted,
                 automationDenied: notesAutomationDenied
+            )
+        )
+        capabilities.append(
+            contentsOf: ScriptedAppCapabilityGate.messages.serverCapabilityIDs(
+                enabled: enabledMessagesCapabilityIDs,
+                fullDiskAccessGranted: fullDiskAccessGranted,
+                automationDenied: messagesAutomationDenied
             )
         )
         capabilities.append(contentsOf: enabledMapKitCapabilityIDs)

@@ -3,16 +3,16 @@ import CoreServices
 import Foundation
 import Testing
 
-@Suite("NotesAutomationService")
-struct NotesAutomationServiceTests {
+@Suite("AutomationService")
+struct AutomationServiceTests {
     @Test
     @MainActor
     func currentStatusDoesNotSendConsentEvent() {
         let events = CallCounter()
-        let service = NotesAutomationService(
+        let service = AutomationService(
             determinePermission: { OSStatus(errAEEventWouldRequireUserConsent) },
             sendConsentEvent: { events.increment() },
-            launchNotesIfNeeded: {}
+            launchAppIfNeeded: {}
         )
 
         #expect(service.currentStatus() == .notDetermined)
@@ -21,13 +21,13 @@ struct NotesAutomationServiceTests {
 
     @Test
     @MainActor
-    func requestAccessLaunchesNotesSendsEventThenReadsStatus() async throws {
+    func requestAccessLaunchesAppSendsEventThenReadsStatus() async throws {
         let events = CallCounter()
         let launches = CallCounter()
-        let service = NotesAutomationService(
+        let service = AutomationService(
             determinePermission: { events.value == 1 ? noErr : OSStatus(errAEEventWouldRequireUserConsent) },
             sendConsentEvent: { events.increment() },
-            launchNotesIfNeeded: { launches.increment() }
+            launchAppIfNeeded: { launches.increment() }
         )
 
         let status = try await service.requestAccess()
@@ -40,10 +40,10 @@ struct NotesAutomationServiceTests {
     @Test
     @MainActor
     func requestAccessReportsDenialAfterEvent() async throws {
-        let service = NotesAutomationService(
+        let service = AutomationService(
             determinePermission: { OSStatus(errAEEventNotPermitted) },
             sendConsentEvent: {},
-            launchNotesIfNeeded: {}
+            launchAppIfNeeded: {}
         )
 
         #expect(try await service.requestAccess() == .denied)
@@ -53,10 +53,10 @@ struct NotesAutomationServiceTests {
     @MainActor
     func requestAccessPropagatesLaunchFailure() async {
         let events = CallCounter()
-        let service = NotesAutomationService(
+        let service = AutomationService(
             determinePermission: { noErr },
             sendConsentEvent: { events.increment() },
-            launchNotesIfNeeded: { throw StubFailure() }
+            launchAppIfNeeded: { throw StubFailure() }
         )
 
         await #expect(throws: StubFailure.self) {
@@ -68,15 +68,23 @@ struct NotesAutomationServiceTests {
     @Test
     @MainActor
     func requestAccessPropagatesEventFailure() async {
-        let service = NotesAutomationService(
+        let service = AutomationService(
             determinePermission: { noErr },
             sendConsentEvent: { throw StubFailure() },
-            launchNotesIfNeeded: {}
+            launchAppIfNeeded: {}
         )
 
         await #expect(throws: StubFailure.self) {
             try await service.requestAccess()
         }
+    }
+
+    @Test
+    func targetsNameTheScriptedApps() {
+        #expect(AutomationTarget.notes.bundleIdentifier == "com.apple.Notes")
+        #expect(AutomationTarget.notes.consentScript == "Application('Notes').accounts.length")
+        #expect(AutomationTarget.messages.bundleIdentifier == "com.apple.MobileSMS")
+        #expect(AutomationTarget.messages.consentScript == "Application('Messages').accounts.length")
     }
 }
 

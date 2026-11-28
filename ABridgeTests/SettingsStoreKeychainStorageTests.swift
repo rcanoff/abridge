@@ -10,7 +10,7 @@ struct SettingsStoreKeychainStorageTests {
         serverStore: ServerStore,
         migrateTokenStorage: @escaping @Sendable (Bool, Bool) throws -> Void = { _, _ in }
     ) -> SettingsStore {
-        SettingsStore(
+        TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             permissionService: MockRemindersPermissionService(),

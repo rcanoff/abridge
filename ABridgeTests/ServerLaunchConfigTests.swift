@@ -142,6 +142,11 @@ struct ServerLaunchConfigTests {
         #expect(release != debug)
         #expect(release.path(percentEncoded: false).hasPrefix("/"))
     }
+
+    @Test
+    func messagesProviderIsRegistered() {
+        #expect(ServerLaunchConfig.enabledProviders.contains(ProviderConfig(name: "messages", enabled: true)))
+    }
 }
 
 @Suite("Mail credential store")

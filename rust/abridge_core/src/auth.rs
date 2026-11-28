@@ -54,12 +54,14 @@ pub async fn require_bearer(
   request: Request<axum::body::Body>,
   next: Next,
 ) -> Response {
+  let matches = |provided: &str| constant_time_eq(provided.as_bytes(), expected_token.as_bytes());
   let authorized = request
     .headers()
     .get(http::header::AUTHORIZATION)
     .and_then(|value| value.to_str().ok())
     .and_then(parse_bearer_token)
-    .is_some_and(|provided| constant_time_eq(provided.as_bytes(), expected_token.as_bytes()));
+    .is_some_and(matches)
+    || request.uri().path().strip_prefix("/mcp/").is_some_and(matches);
 
   if authorized {
     next.run(request).await

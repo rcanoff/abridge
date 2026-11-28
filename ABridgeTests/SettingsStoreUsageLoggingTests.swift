@@ -21,7 +21,7 @@ struct SettingsStoreUsageLoggingTests {
             enabledCapabilities: [],
             usageLoggingEnabled: true
         )
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.applyUsageLoggingChange(false)
 
@@ -41,7 +41,7 @@ struct SettingsStoreUsageLoggingTests {
 
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.applyUsageLoggingChange(false)
 
@@ -63,7 +63,7 @@ struct SettingsStoreUsageLoggingTests {
         let mock = MockServerService()
         let appSettings = AppSettings(defaults: defaults)
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.performLaunchRestoreIfNeeded()
 

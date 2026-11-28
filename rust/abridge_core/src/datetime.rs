@@ -159,6 +159,12 @@ pub(crate) fn format_unix_utc(unix: i64) -> String {
     .unwrap_or_else(|_| "1970-01-01T00:00:00Z".to_string())
 }
 
+/// Nanoseconds since the Unix epoch as the server Mac's local wall time with a numeric offset.
+pub(crate) fn format_unix_nanos_local(nanos: i128) -> Option<String> {
+  let timestamp = Timestamp::from_nanosecond(nanos).ok()?;
+  Some(format_zoned(timestamp, &TimeZone::system()))
+}
+
 /// Timed values become local wall time with a numeric offset. All-day values become `YYYY-MM-DD`
 /// in `zone`, or the server Mac's zone when the event has none.
 pub(crate) fn format_event_time(raw: &str, zone: Option<&str>, all_day: bool) -> Option<String> {

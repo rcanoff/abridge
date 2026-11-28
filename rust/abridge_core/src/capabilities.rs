@@ -47,6 +47,9 @@ pub const MAIL_DRAFT: &str = "mail.draft";
 pub const MAIL_SEND: &str = "mail.send";
 pub const MAIL_EDIT: &str = "mail.edit";
 pub const MAIL_DELETE: &str = "mail.delete";
+pub const MESSAGES_READ: &str = "messages.read";
+pub const MESSAGES_SEARCH: &str = "messages.search";
+pub const MESSAGES_SEND: &str = "messages.send";
 
 pub fn is_valid_capability_id(id: &str) -> bool {
   if id == CONTACTS_READ
@@ -76,6 +79,9 @@ pub fn is_valid_capability_id(id: &str) -> bool {
     || id == MAIL_SEND
     || id == MAIL_EDIT
     || id == MAIL_DELETE
+    || id == MESSAGES_READ
+    || id == MESSAGES_SEARCH
+    || id == MESSAGES_SEND
   {
     return true;
   }
@@ -139,6 +145,9 @@ pub fn is_allowed_in_v1(id: &str) -> bool {
       | MAIL_SEND
       | MAIL_EDIT
       | MAIL_DELETE
+      | MESSAGES_READ
+      | MESSAGES_SEARCH
+      | MESSAGES_SEND
   )
 }
 
@@ -152,9 +161,9 @@ mod tests {
     EVENTKIT_EVENTS_SEARCH, EVENTKIT_REMINDERS_ALARMS, EVENTKIT_REMINDERS_COMPLETE, EVENTKIT_REMINDERS_CREATE,
     EVENTKIT_REMINDERS_DELETE, EVENTKIT_REMINDERS_EDIT, EVENTKIT_REMINDERS_READ, EVENTKIT_REMINDERS_RECURRENCE,
     EVENTKIT_REMINDERS_SEARCH, MAIL_DELETE, MAIL_DRAFT, MAIL_EDIT, MAIL_READ, MAIL_SEARCH, MAIL_SEND, MAPKIT_GEOCODE,
-    MAPKIT_NAVIGATION, MAPKIT_READ, MAPKIT_ROUTING, MAPKIT_SEARCH, NOTES_CREATE, NOTES_DELETE, NOTES_EDIT, NOTES_READ,
-    NOTES_SEARCH, VISION_BARCODES, VISION_DOCUMENT, VISION_FACES, VISION_TEXT, is_allowed_in_v1,
-    is_valid_capability_id,
+    MAPKIT_NAVIGATION, MAPKIT_READ, MAPKIT_ROUTING, MAPKIT_SEARCH, MESSAGES_READ, MESSAGES_SEARCH, MESSAGES_SEND,
+    NOTES_CREATE, NOTES_DELETE, NOTES_EDIT, NOTES_READ, NOTES_SEARCH, VISION_BARCODES, VISION_DOCUMENT, VISION_FACES,
+    VISION_TEXT, is_allowed_in_v1, is_valid_capability_id,
   };
 
   #[test]
@@ -269,6 +278,14 @@ mod tests {
   }
 
   #[test]
+  fn accepts_messages_capability_shapes() {
+    for id in [MESSAGES_READ, MESSAGES_SEARCH, MESSAGES_SEND] {
+      assert!(is_valid_capability_id(id), "{id}");
+      assert!(is_allowed_in_v1(id), "{id}");
+    }
+  }
+
+  #[test]
   fn rejects_uppercase_capability() {
     assert!(!is_valid_capability_id("EventKit.Reminders.Read"));
   }
@@ -329,6 +346,7 @@ pub const SETTINGS_GROUP_CORELOCATION: &str = "corelocation";
 pub const SETTINGS_GROUP_VISION: &str = "vision";
 pub const SETTINGS_GROUP_NOTES: &str = "notes";
 pub const SETTINGS_GROUP_MAIL: &str = "mail";
+pub const SETTINGS_GROUP_MESSAGES: &str = "messages";
 
 /// Settings catalog entry — single source of truth for capability IDs shown in the app.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -552,6 +570,16 @@ pub fn settings_capability_catalog() -> Vec<SettingsCapabilityDefinition> {
     settings_entry(SETTINGS_GROUP_MAIL, "mail-send", MAIL_SEND, "Send", true),
     settings_entry(SETTINGS_GROUP_MAIL, "mail-edit", MAIL_EDIT, "Edit", true),
     settings_entry(SETTINGS_GROUP_MAIL, "mail-delete", MAIL_DELETE, "Delete", true),
+    // messages
+    settings_entry(SETTINGS_GROUP_MESSAGES, "messages-read", MESSAGES_READ, "Read", true),
+    settings_entry(
+      SETTINGS_GROUP_MESSAGES,
+      "messages-search",
+      MESSAGES_SEARCH,
+      "Search",
+      true,
+    ),
+    settings_entry(SETTINGS_GROUP_MESSAGES, "messages-send", MESSAGES_SEND, "Send", true),
   ]
 }
 
@@ -564,8 +592,9 @@ pub fn list_settings_capabilities() -> Vec<SettingsCapabilityDefinition> {
 #[cfg(test)]
 mod catalog_tests {
   use super::{
-    EVENTKIT_EVENTS_INVITATIONS, EVENTKIT_REMINDERS_READ, MAIL_DRAFT, SETTINGS_GROUP_MAIL, SETTINGS_GROUP_REMINDERS,
-    is_allowed_in_v1, list_settings_capabilities, settings_capability_catalog,
+    EVENTKIT_EVENTS_INVITATIONS, EVENTKIT_REMINDERS_READ, MAIL_DRAFT, MESSAGES_READ, SETTINGS_GROUP_MAIL,
+    SETTINGS_GROUP_MESSAGES, SETTINGS_GROUP_REMINDERS, is_allowed_in_v1, list_settings_capabilities,
+    settings_capability_catalog,
   };
 
   #[test]
@@ -583,11 +612,11 @@ mod catalog_tests {
   #[test]
   fn catalog_has_expected_count_and_unique_capability_ids() {
     let catalog = settings_capability_catalog();
-    assert_eq!(catalog.len(), 46);
+    assert_eq!(catalog.len(), 49);
     let mut ids: Vec<_> = catalog.iter().map(|e| e.capability_id.clone()).collect();
     ids.sort();
     ids.dedup();
-    assert_eq!(ids.len(), 46);
+    assert_eq!(ids.len(), 49);
   }
 
   #[test]
@@ -603,6 +632,21 @@ mod catalog_tests {
       mail
         .iter()
         .any(|e| e.capability_id == MAIL_DRAFT && e.id == "mail-draft")
+    );
+  }
+
+  #[test]
+  fn catalog_lists_messages_group() {
+    let messages: Vec<_> = settings_capability_catalog()
+      .into_iter()
+      .filter(|e| e.group == SETTINGS_GROUP_MESSAGES)
+      .collect();
+    let labels: Vec<_> = messages.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, ["Read", "Search", "Send"]);
+    assert!(
+      messages
+        .iter()
+        .any(|e| e.capability_id == MESSAGES_READ && e.id == "messages-read")
     );
   }
 

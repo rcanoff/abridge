@@ -13,9 +13,11 @@ final class AppStore {
     private(set) var isRequestingContactsPermission = false
     private(set) var locationPermissionStatus: LocationPermissionStatus = .unknown
     private(set) var isRequestingLocationPermission = false
-    private(set) var notesFullDiskAccessStatus: NotesFullDiskAccessStatus = .unknown
-    private(set) var notesAutomationStatus: NotesAutomationStatus = .unknown
+    private(set) var fullDiskAccessStatus: FullDiskAccessStatus = .unknown
+    private(set) var notesAutomationStatus: AutomationStatus = .unknown
     private(set) var isRequestingNotesAutomation = false
+    private(set) var messagesAutomationStatus: AutomationStatus = .unknown
+    private(set) var isRequestingMessagesAutomation = false
     private(set) var isRequestingAllPendingAccess = false
     private(set) var lastError: String?
 
@@ -23,8 +25,9 @@ final class AppStore {
     private let eventsPermissionService: any EventsPermissionChecking
     private let contactsPermissionService: any ContactsPermissionChecking
     private let locationPermissionService: any LocationPermissionChecking
-    private let notesFullDiskAccessService: any NotesFullDiskAccessChecking
-    private let notesAutomationService: any NotesAutomationChecking
+    private let fullDiskAccessService: any FullDiskAccessChecking
+    private let notesAutomationService: any AutomationChecking
+    private let messagesAutomationService: any AutomationChecking
     private let urlOpener: any URLOpening
 
     /// True when any OS-backed permission can still show a system prompt (`notDetermined` / `unknown`).
@@ -34,6 +37,7 @@ final class AppStore {
             || Self.isStillRequestable(contactsPermissionStatus)
             || Self.isStillRequestable(locationPermissionStatus)
             || Self.isStillRequestable(notesAutomationStatus)
+            || Self.isStillRequestable(messagesAutomationStatus)
     }
 
     /// True while any single or batch OS access request is in flight.
@@ -44,23 +48,28 @@ final class AppStore {
             || isRequestingContactsPermission
             || isRequestingLocationPermission
             || isRequestingNotesAutomation
+            || isRequestingMessagesAutomation
     }
 
+    /// The Full Disk Access and Automation services have no defaults: their real checks touch TCC
+    /// and other apps, so every caller (tests included) picks them explicitly.
     init(
         permissionService: any RemindersPermissionChecking = RemindersPermissionService(),
         eventsPermissionService: any EventsPermissionChecking = EventsPermissionService(),
         contactsPermissionService: any ContactsPermissionChecking = ContactsPermissionService(),
         locationPermissionService: any LocationPermissionChecking = LocationPermissionService(),
-        notesFullDiskAccessService: any NotesFullDiskAccessChecking = NotesFullDiskAccessService(),
-        notesAutomationService: any NotesAutomationChecking = NotesAutomationService(),
+        fullDiskAccessService: any FullDiskAccessChecking,
+        notesAutomationService: any AutomationChecking,
+        messagesAutomationService: any AutomationChecking,
         urlOpener: any URLOpening = NSWorkspace.shared
     ) {
         self.permissionService = permissionService
         self.eventsPermissionService = eventsPermissionService
         self.contactsPermissionService = contactsPermissionService
         self.locationPermissionService = locationPermissionService
-        self.notesFullDiskAccessService = notesFullDiskAccessService
+        self.fullDiskAccessService = fullDiskAccessService
         self.notesAutomationService = notesAutomationService
+        self.messagesAutomationService = messagesAutomationService
         self.urlOpener = urlOpener
     }
 
@@ -70,8 +79,9 @@ final class AppStore {
         calendarPermissionStatus = eventsPermissionService.currentStatus()
         contactsPermissionStatus = contactsPermissionService.currentStatus()
         locationPermissionStatus = locationPermissionService.currentStatus()
-        notesFullDiskAccessStatus = notesFullDiskAccessService.currentStatus()
+        fullDiskAccessStatus = fullDiskAccessService.currentStatus()
         notesAutomationStatus = notesAutomationService.currentStatus()
+        messagesAutomationStatus = messagesAutomationService.currentStatus()
     }
 
     func refreshCalendarStatus() {
@@ -154,7 +164,7 @@ final class AppStore {
     }
 
     /// Sequentially requests remaining OS privacy prompts:
-    /// Reminders → Calendars → Contacts → Location → Notes automation.
+    /// Reminders → Calendars → Contacts → Location → Notes automation → Messages automation.
     /// Skips already decided statuses; stops on first error (`lastError`). Does not change MCP capability toggles.
     func requestAllPendingAccess() async {
         guard !isRequestingAllPendingAccess, hasPendingOSAccessRequest else { return }
@@ -175,6 +185,12 @@ final class AppStore {
             return
         }
         if await failedPendingRequest(Self.isStillRequestable(notesAutomationStatus), requestNotesAutomationAccess) {
+            return
+        }
+        if await failedPendingRequest(
+            Self.isStillRequestable(messagesAutomationStatus),
+            requestMessagesAutomationAccess
+        ) {
             return
         }
     }
@@ -207,7 +223,7 @@ final class AppStore {
         }
     }
 
-    static func isStillRequestable(_ status: NotesAutomationStatus) -> Bool {
+    static func isStillRequestable(_ status: AutomationStatus) -> Bool {
         switch status {
         case .unknown, .notDetermined: true
         case .granted, .denied: false
@@ -268,8 +284,14 @@ extension AppStore {
 
     func refreshNotesStatus() {
         lastError = nil
-        notesFullDiskAccessStatus = notesFullDiskAccessService.currentStatus()
+        fullDiskAccessStatus = fullDiskAccessService.currentStatus()
         notesAutomationStatus = notesAutomationService.currentStatus()
+    }
+
+    func refreshMessagesStatus() {
+        lastError = nil
+        fullDiskAccessStatus = fullDiskAccessService.currentStatus()
+        messagesAutomationStatus = messagesAutomationService.currentStatus()
     }
 
     func requestNotesAutomationAccess() async {
@@ -288,16 +310,32 @@ extension AppStore {
         }
     }
 
+    func requestMessagesAutomationAccess() async {
+        guard !isRequestingMessagesAutomation else { return }
+
+        isRequestingMessagesAutomation = true
+        lastError = nil
+
+        defer { isRequestingMessagesAutomation = false }
+
+        do {
+            messagesAutomationStatus = try await messagesAutomationService.requestAccess()
+        } catch {
+            refreshMessagesStatus()
+            lastError = error.localizedDescription
+        }
+    }
+
     func openFullDiskAccessSettings() {
         openPrivacySettings(
-            urlString: NotesPrivacySettings.fullDiskAccessURL,
+            urlString: PrivacySettingsURL.fullDiskAccess,
             failureMessage: "Unable to open Full Disk Access settings."
         )
     }
 
     func openAutomationPrivacySettings() {
         openPrivacySettings(
-            urlString: NotesPrivacySettings.automationURL,
+            urlString: PrivacySettingsURL.automation,
             failureMessage: "Unable to open Automation settings."
         )
     }

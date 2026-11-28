@@ -8,7 +8,7 @@ struct AppStoreLocationTests {
     func requestLocationAccessUpdatesStatus() async {
         let mock = MockLocationPermissionService()
         mock.requestResult = .success(.authorizedAlways)
-        let store = AppStore(locationPermissionService: mock)
+        let store = TestStores.appStore(locationPermissionService: mock)
 
         await store.requestLocationAccess()
 
@@ -21,7 +21,7 @@ struct AppStoreLocationTests {
     func requestLocationAccessSurfacesError() async {
         let mock = MockLocationPermissionService()
         mock.requestResult = .failure(LocationPermissionError.requestFailed("denied"))
-        let store = AppStore(locationPermissionService: mock)
+        let store = TestStores.appStore(locationPermissionService: mock)
 
         await store.requestLocationAccess()
 
@@ -33,7 +33,7 @@ struct AppStoreLocationTests {
     @MainActor
     func requestLocationAccessTogglesLoadingState() async {
         let mock = BlockingLocationPermissionService()
-        let store = AppStore(locationPermissionService: mock)
+        let store = TestStores.appStore(locationPermissionService: mock)
 
         let task = Task { await store.requestLocationAccess() }
         await Task.yield()
@@ -53,7 +53,7 @@ struct AppStoreLocationTests {
         mock.requestResult = .failure(
             LocationPermissionError.requestFailed("Location authorization request timed out.")
         )
-        let store = AppStore(locationPermissionService: mock)
+        let store = TestStores.appStore(locationPermissionService: mock)
 
         await store.requestLocationAccess()
 

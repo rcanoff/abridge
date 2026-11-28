@@ -43,13 +43,16 @@ final class SettingsStore {
     private let eventsPermissionService: any EventsPermissionChecking
     private let contactsPermissionService: any ContactsPermissionChecking
     private let locationPermissionService: any LocationPermissionChecking
-    private let notesFullDiskAccessService: any NotesFullDiskAccessChecking
-    private let notesAutomationService: any NotesAutomationChecking
+    private let fullDiskAccessService: any FullDiskAccessChecking
+    private let notesAutomationService: any AutomationChecking
+    private let messagesAutomationService: any AutomationChecking
     private let launchAtLoginService: any LaunchAtLoginManaging
     private let migrateTokenStorage: @Sendable (Bool, Bool) throws -> Void
     private var didPerformLaunchRestore = false
     private var didPerformLaunchAtLoginReconcile = false
 
+    /// The Full Disk Access and Automation services have no defaults: their real checks touch TCC
+    /// and other apps, so every caller (tests included) picks them explicitly.
     init(
         appSettings: AppSettings,
         serverStore: ServerStore,
@@ -57,8 +60,9 @@ final class SettingsStore {
         eventsPermissionService: any EventsPermissionChecking = EventsPermissionService(),
         contactsPermissionService: any ContactsPermissionChecking = ContactsPermissionService(),
         locationPermissionService: any LocationPermissionChecking = LocationPermissionService(),
-        notesFullDiskAccessService: any NotesFullDiskAccessChecking = NotesFullDiskAccessService(),
-        notesAutomationService: any NotesAutomationChecking = NotesAutomationService(),
+        fullDiskAccessService: any FullDiskAccessChecking,
+        notesAutomationService: any AutomationChecking,
+        messagesAutomationService: any AutomationChecking,
         launchAtLoginService: any LaunchAtLoginManaging = SMAppLaunchAtLoginService(),
         migrateTokenStorage: @escaping @Sendable (Bool, Bool) throws -> Void = { useKeychain, fromKeychainEnabled in
             try BearerTokenMigrator.migrate(useKeychain: useKeychain, fromKeychainEnabled: fromKeychainEnabled)
@@ -70,8 +74,9 @@ final class SettingsStore {
         self.eventsPermissionService = eventsPermissionService
         self.contactsPermissionService = contactsPermissionService
         self.locationPermissionService = locationPermissionService
-        self.notesFullDiskAccessService = notesFullDiskAccessService
+        self.fullDiskAccessService = fullDiskAccessService
         self.notesAutomationService = notesAutomationService
+        self.messagesAutomationService = messagesAutomationService
         self.launchAtLoginService = launchAtLoginService
         self.migrateTokenStorage = migrateTokenStorage
     }
@@ -183,8 +188,9 @@ final class SettingsStore {
         eventsAuthorized: Bool,
         contactsAuthorized: Bool,
         locationAuthorized: Bool,
-        notesFullDiskAccessGranted: Bool = false,
-        notesAutomationDenied: Bool = false
+        fullDiskAccessGranted: Bool = false,
+        notesAutomationDenied: Bool = false,
+        messagesAutomationDenied: Bool = false
     ) async {
         tokenResetNotice = nil
         guard appSettings.mcpEnabled else { return }
@@ -196,8 +202,9 @@ final class SettingsStore {
                 eventsAuthorized: eventsAuthorized,
                 contactsAuthorized: contactsAuthorized,
                 locationAuthorized: locationAuthorized,
-                notesFullDiskAccessGranted: notesFullDiskAccessGranted,
-                notesAutomationDenied: notesAutomationDenied
+                fullDiskAccessGranted: fullDiskAccessGranted,
+                notesAutomationDenied: notesAutomationDenied,
+                messagesAutomationDenied: messagesAutomationDenied
             ),
             mailAccounts: appSettings.mailAccounts,
             usageLoggingEnabled: appSettings.usageLoggingEnabled
@@ -224,8 +231,9 @@ final class SettingsStore {
             eventsAuthorized: eventsPermissionService.currentStatus().grantsReadAccess,
             contactsAuthorized: contactsPermissionService.currentStatus().grantsReadAccess,
             locationAuthorized: locationPermissionService.currentStatus().grantsReadAccess,
-            notesFullDiskAccessGranted: notesFullDiskAccessService.currentStatus().grantsAccess,
-            notesAutomationDenied: notesAutomationService.currentStatus().isDenied
+            fullDiskAccessGranted: fullDiskAccessService.currentStatus().grantsAccess,
+            notesAutomationDenied: notesAutomationService.currentStatus().isDenied,
+            messagesAutomationDenied: messagesAutomationService.currentStatus().isDenied
         )
     }
 

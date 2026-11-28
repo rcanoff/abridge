@@ -37,6 +37,7 @@ enum ServerLaunchConfig {
         ProviderConfig(name: "eventkit", enabled: true),
         ProviderConfig(name: "contacts", enabled: true),
         ProviderConfig(name: "notes", enabled: true),
+        ProviderConfig(name: "messages", enabled: true),
         ProviderConfig(name: "mapkit", enabled: true),
         ProviderConfig(name: "corelocation", enabled: true),
         ProviderConfig(name: "vision", enabled: true),

@@ -1,6 +1,7 @@
 //! MCP JSON-RPC dispatch over authenticated HTTP POST /mcp.
 
 mod cross_search;
+mod instructions;
 mod protocol;
 mod tool_content;
 mod trip;
@@ -36,8 +37,7 @@ pub struct McpState {
 }
 
 use protocol::{
-  INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PROTOCOL_VERSION, SERVER_INSTRUCTIONS, SERVER_NAME,
-  json_rpc_error, json_rpc_result,
+  INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PROTOCOL_VERSION, SERVER_NAME, json_rpc_error, json_rpc_result,
 };
 
 pub async fn handle_mcp(State(state): State<McpState>, body: axum::body::Bytes) -> Response {
@@ -98,7 +98,9 @@ fn handle_initialize(id: Option<Value>, _params: Value, state: &McpState) -> Res
       "name": SERVER_NAME,
       "version": state.app_version
     },
-    "instructions": SERVER_INSTRUCTIONS
+    "instructions": instructions::server_instructions(
+      &listed_tools(state).iter().map(|tool| tool.name).collect::<Vec<_>>()
+    )
   });
 
   state.audit_store.record(EVENT_MCP_INITIALIZE, None, true, None);
@@ -106,17 +108,21 @@ fn handle_initialize(id: Option<Value>, _params: Value, state: &McpState) -> Res
   json_response(StatusCode::OK, json_rpc_result(id, result))
 }
 
+/// The tools `tools/list` advertises for this server's capabilities, providers, and mail accounts.
+fn listed_tools(state: &McpState) -> Vec<&'static ToolDefinition> {
+  tools::tools_for_capabilities(&state.enabled_capabilities)
+    .into_iter()
+    .filter(|tool| tool.name == tools::TOOL_SEARCH_ITEMS || provider_enabled(state, tool.provider))
+    .filter(|tool| tool.provider != "mail" || state.mail.is_some())
+    .collect()
+}
+
 fn handle_tools_list(id: Option<Value>, state: &McpState) -> Response {
   let Some(id) = id else {
     return StatusCode::NO_CONTENT.into_response();
   };
 
-  let tools: Vec<Value> = tools::tools_for_capabilities(&state.enabled_capabilities)
-    .into_iter()
-    .filter(|tool| tool.name == tools::TOOL_SEARCH_ITEMS || provider_enabled(state, tool.provider))
-    .filter(|tool| tool.provider != "mail" || state.mail.is_some())
-    .map(tool_descriptor)
-    .collect();
+  let tools: Vec<Value> = listed_tools(state).into_iter().map(tool_descriptor).collect();
 
   json_response(
     StatusCode::OK,
@@ -156,7 +162,8 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       return tool_error_response(
         id,
         "capability_disabled",
-        "capability not enabled: notes.search, eventkit.reminders.search, eventkit.events.search, or mail.search",
+        "capability not enabled: notes.search, eventkit.reminders.search, eventkit.events.search, mail.search, or \
+         messages.search",
       );
     }
   } else if !capability_enabled(state, tool.capability) {
@@ -199,6 +206,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       &enabled,
       |name| providers.iter().any(|entry| entry.name == name && entry.enabled),
       state.provider.as_ref(),
+      None,
       None,
       state.mail.as_deref(),
     );
@@ -263,6 +271,31 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     } else {
       crate::notes::call(tool.operation, &arguments)
     };
+    record_tool_call(tool.name, outcome.is_ok());
+    let (is_error, content) = tool_content::content(outcome.map_err(|error| error.json_text()));
+    return json_response(
+      StatusCode::OK,
+      json_rpc_result(
+        id,
+        serde_json::json!({
+          "content": content,
+          "isError": is_error
+        }),
+      ),
+    );
+  }
+
+  if tool.provider == "messages" {
+    let ctx = crate::messages::Context {
+      provider: Some(state.provider.as_ref()),
+      // Names only when the caller may read contacts; the provider flag alone is always on from Swift.
+      contacts: crate::messages::contact_names_allowed(
+        &state.enabled_capabilities,
+        provider_enabled(state, "contacts"),
+      ),
+      vision: provider_enabled(state, "vision"),
+    };
+    let outcome = crate::messages::call(tool.operation, &arguments, &ctx);
     record_tool_call(tool.name, outcome.is_ok());
     let (is_error, content) = tool_content::content(outcome.map_err(|error| error.json_text()));
     return json_response(

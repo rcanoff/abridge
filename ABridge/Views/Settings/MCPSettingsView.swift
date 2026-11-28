@@ -8,6 +8,7 @@ struct MCPSettingsView: View {
 
     @State private var portText = ""
     @State private var showResetConfirmation = false
+    @State private var isAddingToAgent = false
 
     var body: some View {
         Form {
@@ -25,6 +26,9 @@ struct MCPSettingsView: View {
         }
         .onChange(of: settingsStore.appSettings.mcpPort) { _, newValue in
             portText = String(newValue)
+        }
+        .sheet(isPresented: $isAddingToAgent) {
+            AgentSetupSheet(endpoint: settingsStore.endpointURL, serverStore: serverStore)
         }
         .confirmationDialog(
             "Reset bearer token?",
@@ -107,6 +111,11 @@ struct MCPSettingsView: View {
                     .onSubmit(applyPortChange)
             }
             endpointRow
+            LabeledContent("Agents") {
+                Button("Add to an agent…") {
+                    isAddingToAgent = true
+                }
+            }
         } header: {
             Text("Connection")
         } footer: {

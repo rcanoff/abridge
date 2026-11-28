@@ -21,26 +21,28 @@ final class MockABridgeAppStoreMaker: ABridgeAppStoreMaking, @unchecked Sendable
         let eventsPermissionService = EventsPermissionService()
         let contactsPermissionService = ContactsPermissionService()
         let locationPermissionService = LocationPermissionService()
-        let notesFullDiskAccessService = MockNotesFullDiskAccessService()
-        let notesAutomationService = MockNotesAutomationService()
-        notesAutomationService.status = .granted
-        let store = AppStore(
+        let fullDiskAccessService = MockFullDiskAccessService()
+        let notesAutomationService = Self.grantedAutomation()
+        let messagesAutomationService = Self.grantedAutomation()
+        let store = TestStores.appStore(
             permissionService: permissionService,
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
             locationPermissionService: locationPermissionService,
-            notesFullDiskAccessService: notesFullDiskAccessService,
-            notesAutomationService: notesAutomationService
+            fullDiskAccessService: fullDiskAccessService,
+            notesAutomationService: notesAutomationService,
+            messagesAutomationService: messagesAutomationService
         )
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             permissionService: permissionService,
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
             locationPermissionService: locationPermissionService,
-            notesFullDiskAccessService: notesFullDiskAccessService,
-            notesAutomationService: notesAutomationService
+            fullDiskAccessService: fullDiskAccessService,
+            notesAutomationService: notesAutomationService,
+            messagesAutomationService: messagesAutomationService
         )
         let permissionsStore = PermissionsStore(appSettings: appSettings)
         return ABridgeAppBootstrap.Stores(
@@ -58,5 +60,12 @@ final class MockABridgeAppStoreMaker: ABridgeAppStoreMaking, @unchecked Sendable
                 applyAccountsChange: {}
             )
         )
+    }
+
+    @MainActor
+    private static func grantedAutomation() -> MockAutomationService {
+        let service = MockAutomationService()
+        service.status = .granted
+        return service
     }
 }

@@ -5,6 +5,7 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
     case calendarsAndEvents
     case contacts
     case notes
+    case messages
     case mapkit
     case corelocation
     case vision
@@ -20,6 +21,7 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
         case .calendarsAndEvents: "Calendars & Events"
         case .contacts: "Contacts"
         case .notes: "Notes"
+        case .messages: "Messages"
         case .mapkit: "MapKit"
         case .corelocation: "Core Location"
         case .vision: "Vision"
@@ -30,7 +32,16 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
     var needsOSAccess: Bool {
         switch self {
         case .mapkit, .vision, .mail: false
-        case .reminders, .calendarsAndEvents, .contacts, .notes, .corelocation: true
+        case .reminders, .calendarsAndEvents, .contacts, .notes, .messages, .corelocation: true
+        }
+    }
+
+    /// Which macOS grant each kind of tool needs, for providers that need more than one.
+    var accessSummary: String? {
+        switch self {
+        case .notes: "Reading needs Full Disk Access. Writing asks to control Notes."
+        case .messages: "Reading needs Full Disk Access. Sending asks to control Messages."
+        case .reminders, .calendarsAndEvents, .contacts, .mapkit, .corelocation, .vision, .mail: nil
         }
     }
 
@@ -39,7 +50,7 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
         switch self {
         case .reminders: .reminderLists
         case .calendarsAndEvents: .eventCalendars
-        case .contacts, .notes, .mapkit, .corelocation, .vision, .mail: nil
+        case .contacts, .notes, .messages, .mapkit, .corelocation, .vision, .mail: nil
         }
     }
 }
@@ -82,14 +93,10 @@ enum ProviderEnableState: Equatable {
     case on
     case mixed
 
-    static func compute(checked: Int, totalShipped: Int) -> ProviderEnableState {
-        guard totalShipped > 0 else { return .off }
-        if checked <= 0 {
-            return .off
-        }
-        if checked >= totalShipped {
-            return .on
-        }
-        return .mixed
+    /// `checked` counts every checked shipped capability. The switch reads `on` once every capability
+    /// it turns on is checked, so an unchecked opt-in capability is not a custom selection.
+    static func compute(checked: Int, checkedDefaultOn: Int, totalDefaultOn: Int) -> ProviderEnableState {
+        guard checked > 0 else { return .off }
+        return checkedDefaultOn >= totalDefaultOn ? .on : .mixed
     }
 }

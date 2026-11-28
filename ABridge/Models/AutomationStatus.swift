@@ -1,7 +1,8 @@
 import CoreServices
 import Foundation
 
-enum NotesAutomationStatus: Equatable {
+/// Whether macOS lets ABridge send Apple events to one app (Automation consent is per target app).
+enum AutomationStatus: Equatable {
     case granted
     case denied
     case notDetermined
@@ -20,13 +21,13 @@ enum NotesAutomationStatus: Equatable {
         case .notDetermined:
             "Not determined"
         case .unknown:
-            "Notes not running"
+            "App not running"
         }
     }
 }
 
-enum NotesAutomationStatusMapper {
-    static func map(_ status: OSStatus) -> NotesAutomationStatus {
+enum AutomationStatusMapper {
+    static func map(_ status: OSStatus) -> AutomationStatus {
         switch status {
         case noErr:
             .granted

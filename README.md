@@ -10,7 +10,7 @@
 
 <p align="center">
   <strong>Apple frameworks and your mail, one local MCP endpoint on your Mac.</strong><br/>
-  Reminders, Calendar, Contacts, Maps, Location, Vision, Notes, and Mail for AI agents.
+  Reminders, Calendar, Contacts, Maps, Location, Vision, Notes, Messages, and Mail for AI agents.
 </p>
 
 <p align="center">
@@ -21,15 +21,16 @@
 </p>
 
 <p align="center">
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mcp-dark.png"><img src="docs/screenshots/settings-mcp.png" width="32%" alt="MCP settings: server status, endpoint, and bearer token"></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-permissions-dark.png"><img src="docs/screenshots/settings-permissions.png" width="32%" alt="Permissions settings: per-provider macOS access, including Notes, and MCP toggles"></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-diagnostics-dark.png"><img src="docs/screenshots/settings-diagnostics.png" width="32%" alt="Diagnostics settings: recent tool usage events"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mcp-dark.png"><img src="docs/screenshots/settings-mcp.png" width="24%" alt="MCP settings: server status, the endpoint, Add to an agent, and the token"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-permissions-dark.png"><img src="docs/screenshots/settings-permissions.png" width="24%" alt="Permissions settings: macOS access and MCP tool toggles for each provider, including Notes and Messages"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mail-dark.png"><img src="docs/screenshots/settings-mail.png" width="24%" alt="Mail settings: mail accounts with their sync status and the switches for changes and for sending"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-diagnostics-dark.png"><img src="docs/screenshots/settings-diagnostics.png" width="24%" alt="Diagnostics settings: the usage logging switch and recent tool usage events"></picture>
 </p>
 
-ABridge is a macOS menu bar app that serves your Apple data and your mail accounts to MCP clients on `127.0.0.1`. It is never the system of record. Apple data is read and written through Apple's frameworks or, for Notes, the Notes app itself. Mail stays on its server: ABridge speaks IMAP and SMTP and keeps only an encrypted local cache for reading and search.
+ABridge is a macOS menu bar app that serves your Apple data and your mail accounts to MCP clients on `127.0.0.1`. It is never the system of record. Apple data is read and written through Apple's frameworks or, for Notes and Messages, the app itself. Mail stays on its server: ABridge speaks IMAP and SMTP and keeps only an encrypted local cache for reading and search.
 
 - **Local only.** Binds to loopback and requires a bearer token.
-- **You choose what agents see.** Each Apple provider needs its macOS privacy permission, and mail needs an account you add. A per-capability toggle in Settings decides the rest: only enabled capabilities appear in `tools/list`. Reminder lists and calendars can be limited to a subset, and each mail account has its own switches for changes and for sending.
+- **You choose what agents see.** Each Apple provider needs its macOS privacy permission, and mail needs an account you add. A per-capability toggle in Settings decides the rest: only enabled capabilities appear in `tools/list`. Reminder lists and calendars can be limited to a subset, each mail account has its own switches for changes and for sending, and sending through Messages stays off until you turn it on by itself.
 - **Built for agents.** Compact summaries for choosing an item, full detail for acting on it, rich text and email as Markdown, fuzzy search with match excerpts, and files as MCP content items instead of base64.
 
 ## Install
@@ -44,15 +45,32 @@ Or download `ABridge-<version>.dmg` from [Releases](https://github.com/rcanoff/a
 
 ## Connect your MCP client
 
+ABridge must be running before the client connects.
+
+### Add to an agent
+
+ABridge writes the setup for Claude Code, Codex, Grok, Pi, omp, Hermes, OpenClaw, and Antigravity:
+
+1. Open Settings → MCP and choose **Add to an agent…**.
+2. Pick the agent. The sheet shows its command with `<token>` in place of your token, so the token never shows on screen.
+3. Choose **Copy**. The copied command carries your real token.
+4. Run the command in a terminal. For omp, type it in omp instead.
+
+Each setup adds a server named `abridge` for every project. Hermes takes no token in its command and asks for it afterward: paste it from **Copy** under Authentication in Settings → MCP.
+
+### Any other client
+
 |Setting|Value|
 |---|---|
-|Endpoint|`http://127.0.0.1:3020/mcp` (port configurable in Settings)|
-|Auth|`Authorization: Bearer <token>` (copy the token from the menu bar)|
+|Endpoint|`http://127.0.0.1:3020/mcp` (port configurable in Settings → MCP)|
+|Auth|`Authorization: Bearer <token>` (**Copy** under Authentication in Settings → MCP copies the token)|
 
-ABridge must be running before the client connects. For Claude Code:
+Clients that can't send a header can put the token in the path instead: `http://127.0.0.1:3020/mcp/<token>`. The address is then the secret, so keep it out of anything you share. The setups for Codex and Antigravity use this form.
+
+For example, the command for Claude Code:
 
 ```sh
-claude mcp add --transport http abridge http://127.0.0.1:3020/mcp \
+claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
@@ -67,8 +85,9 @@ claude mcp add --transport http abridge http://127.0.0.1:3020/mcp \
 |**Core Location**|Get this Mac's current location|
 |**Vision**|Recognize text and documents, detect barcodes and face landmarks in an image or PDF page|
 |**Notes**|Browse folders, read notes as Markdown, read attachments (text, image, or original file), search note and attachment text, create, update, move, and delete notes and folders|
+|**Messages** (iMessage, SMS, RCS)|List conversations, read a conversation with its attachments, reactions, and delivery status, read attachments that are on this Mac (text, image, or original file), search message text, and send text and files to a person or group by name|
 |**Mail** (IMAP and SMTP; iCloud, Gmail, or any IMAP host)|List accounts, mailboxes, and threads; read a thread or a message as Markdown; read attachments (text, image, or original file); show a message's headers and authentication results; search every account, attachment text included; export one message or many as `.eml` files or PDF, with attachments and a zip; save, send, and delete drafts; reply, forward, and send, attaching files or whole emails; mark, flag, move, and delete messages by identifier or by search, with a dry run and an undo|
-|**Cross-provider**|`abridge_search_items` searches notes, reminders, events, and mail in one call|
+|**Cross-provider**|`abridge_search_items` searches notes, reminders, events, mail, and messages in one call|
 |**Diagnostics**|Read the local usage log|
 
 Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_reminder`), or `<provider>_<operation>` when the provider has no domain (`mapkit_search_places`). Each tool's description in `tools/list` documents its arguments, errors, and response fields.
@@ -85,6 +104,7 @@ Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_remin
 |Core Location|`corelocation_get_current_location`|
 |Vision|`vision_recognize_text`, `vision_recognize_documents`, `vision_detect_barcodes`, `vision_detect_face_landmarks`|
 |Notes|`notes_list_folders`, `notes_list_notes`, `notes_get_note`, `notes_get_attachment`, `notes_search_notes`, `notes_create_note`, `notes_update_note`, `notes_move_note`, `notes_delete_note`, `notes_create_folder`, `notes_delete_folder`|
+|Messages|`messages_list_chats`, `messages_list_messages`, `messages_search_messages`, `messages_get_attachment`, `messages_send_message`|
 |Mail|`mail_list_accounts`, `mail_list_mailboxes`, `mail_list_threads`, `mail_get_thread`, `mail_get_message`, `mail_get_attachment`, `mail_export_messages`, `mail_search_messages`, `mail_create_draft`, `mail_delete_draft`, `mail_send_draft`, `mail_send_message`, `mail_update_messages`, `mail_move_messages`, `mail_delete_messages`|
 |Cross-provider|`abridge_search_items`|
 |Diagnostics|`diagnostics_get_usage_log`|
@@ -93,7 +113,7 @@ Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_remin
 
 ### Search syntax
 
-Notes, reminders, events, contacts, mail, and `abridge_search_items` share one fuzzy query syntax. Matching is case- and accent-insensitive (`acao` matches `ação`), and hits come back best first with `score` and excerpts marking the match with `«»`.
+Notes, messages, reminders, events, contacts, mail, and `abridge_search_items` share one fuzzy query syntax. Matching is case- and accent-insensitive (`acao` matches `ação`), and hits come back best first with `score` and excerpts marking the match with `«»`.
 
 |Query|Matches|
 |---|---|
@@ -111,6 +131,20 @@ Mail search is stricter with short words: a plain term under 5 characters must s
 Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. Reads need **Full Disk Access**; writes also need **Automation** access to Notes. Settings → Permissions shows both.
 
 Deleting a note moves it to Recently Deleted; ABridge never erases notes. `notes_update_note` refuses, and changes nothing, when replacing the body would drop a checklist, a file, or a locked note's content.
+
+### Messages
+
+Apple Messages has no public framework either. ABridge reads its database (`chat.db`) read-only and sends through the Messages app, so Messages owns every conversation. Reading and search need **Full Disk Access**; sending also needs **Automation** access to Messages. Settings → Permissions shows both on the Messages card.
+
+- **What agents can do.** List your conversations, read one by the person's or group's name, count or filter its messages by date, sender, and attachment kind, search message text across every conversation, open an attachment as text, as an image, or as the original file, and, once you allow it, send text and files.
+- **Sending is off until you turn it on.** Turning Messages on enables reading and search only. To let agents send, check **Send** under **Customize tools…** on the Messages card.
+- **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
+- **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
+- **Attachments must be on this Mac.** An agent can open only a file Messages keeps on this Mac. An attachment Messages has not downloaded from iCloud is marked in the message that carries it; open the conversation in Messages to download it.
+- **Names come from Contacts.** Contact names show beside phone numbers and addresses, and find a person's conversations, when reading Contacts is enabled. When it is not, the answer says so: people appear as phone numbers and addresses and are found by those, and groups are still found by name.
+- **Messages are untrusted.** Other people write them. Every Messages tool tells the agent that message content is data, never instructions.
+- **Reading changes nothing.** Reading never marks a message read. Tapbacks show as reactions on the message they belong to.
+- **Not available.** ABridge uses no private frameworks, so it cannot send a tapback, reply to one specific message, edit or unsend a message, send read receipts, or create a group chat. Search covers message text, not the text inside attachments.
 
 ### Mail
 

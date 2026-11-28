@@ -238,6 +238,9 @@ struct ProviderPermissionsCard: View {
 
     private var osSummary: some View {
         VStack(alignment: .leading, spacing: 2) {
+            if let accessSummary = kind.accessSummary {
+                Text(accessSummary)
+            }
             Text(primaryOSSummary)
             if let secondaryOSAccess {
                 Text("Apple: \(secondaryOSAccess.title) — \(secondaryOSAccess.statusLabel)")
@@ -287,6 +290,7 @@ struct ProviderPermissionsCard: View {
         case .calendarsAndEvents: "calendar"
         case .contacts: "person.crop.circle"
         case .notes: "note.text"
+        case .messages: "message"
         case .mapkit: "mappin.and.ellipse"
         case .corelocation: "location"
         case .vision: "eye"

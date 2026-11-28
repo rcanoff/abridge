@@ -20,7 +20,7 @@ struct SettingsStoreCalendarCapabilitiesTests {
         eventsMock.status = .authorized
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             permissionService: remindersMock,
@@ -47,7 +47,7 @@ struct SettingsStoreCalendarCapabilitiesTests {
         eventsMock.status = .denied
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             eventsPermissionService: eventsMock
