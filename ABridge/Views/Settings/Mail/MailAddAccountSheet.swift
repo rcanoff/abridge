@@ -93,21 +93,11 @@ struct MailCustomServerFields: View {
 struct MailAppSpecificPasswordHelp: View {
     let preset: MailAccountPreset
 
-    private static let appleAccountURL = URL(string: "https://account.apple.com")
-
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            switch preset {
-            case .iCloud:
-                Text(
-                    "iCloud Mail needs an app-specific password, not your Apple Account password. "
-                        + "Make one under Sign-In and Security."
-                )
-                if let url = Self.appleAccountURL {
-                    Link("Open account.apple.com", destination: url)
-                }
-            case .custom:
-                Text("Use an app-specific password if your provider offers one.")
+            Text(preset.passwordHelp)
+            if let link = preset.passwordHelpLink {
+                Link(link.title, destination: link.url)
             }
         }
         .font(.caption)

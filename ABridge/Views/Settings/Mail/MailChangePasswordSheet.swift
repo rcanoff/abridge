@@ -16,8 +16,7 @@ struct MailChangePasswordSheet: View {
                     SecureField("New app-specific password", text: $password)
                         .textContentType(.password)
                 } footer: {
-                    MailAppSpecificPasswordHelp(preset: account.imapHost == MailAccountDraft.iCloudIMAPHost
-                        ? .iCloud : .custom)
+                    MailAppSpecificPasswordHelp(preset: .matching(account))
                 }
             }
             .formStyle(.grouped)

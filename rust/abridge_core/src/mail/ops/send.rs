@@ -104,6 +104,9 @@ impl MailAccount {
   }
 
   async fn file_sent(&self, message: &[u8]) -> Filed {
+    if self.is_gmail() {
+      return self.gmail_sent_copy(message).await;
+    }
     let filed = async {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
@@ -120,4 +123,65 @@ impl MailAccount {
       }
     }
   }
+
+  /// Gmail files the Sent copy itself: never append one. Waits up to [`GMAIL_SENT_WAIT`] for it to appear (by
+  /// Message-ID) so the answer can name it; reports `ByServer` either way.
+  async fn gmail_sent_copy(&self, message: &[u8]) -> Filed {
+    let limits = Limits::default();
+    let message_id = content::parse_headers(message, &limits)
+      .ok()
+      .and_then(|(headers, _)| headers.message_id);
+    let found = async {
+      let mut guard = self.connected_session().await?;
+      let session = session(&mut guard)?;
+      let sent = self.role_mailbox(session, MailboxRole::Sent).await?;
+      let unnamed = SavedMessage {
+        message_id: None,
+        mailbox_path: sent.path.clone(),
+        uid: None,
+      };
+      let Some(message_id) = message_id else {
+        return Ok(unnamed);
+      };
+      let deadline = tokio::time::Instant::now() + GMAIL_SENT_WAIT;
+      loop {
+        session
+          .select(&sent.path, None)
+          .await
+          .map_err(|error| MailError::net(&error))?;
+        let present = !session
+          .find_by_message_id(&message_id)
+          .await
+          .map_err(|error| MailError::net(&error))?
+          .is_empty();
+        if present {
+          return self
+            .file_message(session, &sent, message, &[Flag::Seen], true)
+            .await
+            .map(|(saved, _)| saved);
+        }
+        if tokio::time::Instant::now() >= deadline {
+          return Ok(unnamed);
+        }
+        tokio::time::sleep(GMAIL_SENT_POLL).await;
+      }
+    }
+    .await;
+    match found {
+      Ok(saved) => Filed::ByServer(saved),
+      Err(error) => {
+        tracing::debug!(code = error.code, "Gmail's sent copy could not be looked up");
+        Filed::ByServer(SavedMessage {
+          message_id: None,
+          mailbox_path: String::new(),
+          uid: None,
+        })
+      }
+    }
+  }
 }
+
+/// Longest wait after SMTP acceptance for Gmail's own Sent copy to appear.
+pub(crate) const GMAIL_SENT_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
+/// Interval between looks for it.
+const GMAIL_SENT_POLL: std::time::Duration = std::time::Duration::from_millis(500);

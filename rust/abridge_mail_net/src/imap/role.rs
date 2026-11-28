@@ -46,17 +46,20 @@ const NAMES: &[(MailboxRole, &[&str])] = &[
       "correo no deseado",
     ],
   ),
+  (MailboxRole::AllMail, &["all mail"]),
   (
     MailboxRole::Archive,
-    &["archive", "archives", "arquivo", "arquivos", "archivo", "all mail"],
+    &["archive", "archives", "arquivo", "arquivos", "archivo"],
   ),
 ];
 
-const ROLES: [MailboxRole; 5] = [
+/// All Mail goes before Archive, so Gmail's All Mail is never taken for an archive.
+const ROLES: [MailboxRole; 6] = [
   MailboxRole::Sent,
   MailboxRole::Drafts,
   MailboxRole::Trash,
   MailboxRole::Junk,
+  MailboxRole::AllMail,
   MailboxRole::Archive,
 ];
 
@@ -79,15 +82,7 @@ fn by_attribute(mailboxes: &[Mailbox], role: MailboxRole) -> Option<usize> {
   let attribute = role.special_use_attribute()?;
   let has = |mailbox: &Mailbox, name: &str| mailbox.attributes.iter().any(|a| a.eq_ignore_ascii_case(name));
   let unassigned = |mailbox: &Mailbox| mailbox.selectable && mailbox.role.is_none();
-  mailboxes
-    .iter()
-    .position(|m| unassigned(m) && has(m, attribute))
-    .or_else(|| {
-      // Gmail has no \Archive; archiving there means All Mail.
-      (role == MailboxRole::Archive)
-        .then(|| mailboxes.iter().position(|m| unassigned(m) && has(m, "\\All")))
-        .flatten()
-    })
+  mailboxes.iter().position(|m| unassigned(m) && has(m, attribute))
 }
 
 fn by_name(mailboxes: &[Mailbox], role: MailboxRole) -> Option<usize> {
@@ -177,7 +172,8 @@ mod tests {
     assign_roles(&mut mailboxes);
     assert_eq!(role_of(&mailboxes, "Outbox Copies"), Some(MailboxRole::Sent));
     assert_eq!(role_of(&mailboxes, "Sent"), None);
-    assert_eq!(role_of(&mailboxes, "[Gmail]/All Mail"), Some(MailboxRole::Archive));
+    assert_eq!(role_of(&mailboxes, "[Gmail]/All Mail"), Some(MailboxRole::AllMail));
+    assert!(!mailboxes.iter().any(|m| m.role == Some(MailboxRole::Archive)));
     assert_eq!(role_of(&mailboxes, "[Gmail]/Spam"), Some(MailboxRole::Junk));
   }
 

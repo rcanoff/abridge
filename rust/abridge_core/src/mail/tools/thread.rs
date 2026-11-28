@@ -56,6 +56,7 @@ pub(super) fn get_thread(runtime: &MailRuntime, arguments: &Value) -> MailResult
     ));
   }
   let total = messages.len();
+  let participants = shape::participants(&messages);
   // Messages left out by the call's own selection, and how to read them.
   let mut selection_cut = None;
   if let Some(wanted) = pick {
@@ -124,7 +125,7 @@ pub(super) fn get_thread(runtime: &MailRuntime, arguments: &Value) -> MailResult
     json!(ident::format(IdKind::Thread, account.identifier(), thread_id)),
   );
   shape::put(&mut object, "subject", json!(summary.subject));
-  shape::put(&mut object, "participants", shape::addresses(&summary.participants));
+  shape::put(&mut object, "participants", participants);
   object.insert("message_count".into(), json!(summary.message_count));
   if summary.unread_count > 0 {
     object.insert("unread_count".into(), json!(summary.unread_count));

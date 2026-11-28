@@ -230,7 +230,10 @@ pub(crate) fn scoped(
   let mut filtered = base.clone();
   match mailbox {
     Some(reference) => match scope::resolve(account, reference)? {
-      Some(resolved) => filtered.mailbox_ids = resolved.mailbox_ids(),
+      Some(resolved) => {
+        filtered.mailbox_ids = resolved.mailbox_ids();
+        filtered.absent_from_mailbox_ids = resolved.absent_for_messages();
+      }
       None => return Ok(None),
     },
     None => {

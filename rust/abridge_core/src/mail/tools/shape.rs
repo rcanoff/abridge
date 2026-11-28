@@ -36,6 +36,31 @@ pub(crate) fn addresses(list: &[Address]) -> Value {
   Value::Array(list.iter().map(|entry| Value::String(address(entry))).collect())
 }
 
+/// The distinct senders of `messages`, newest first, at most [`abridge_mail_store::THREAD_PARTICIPANT_LIMIT`]. A
+/// person is a display name plus an address, so several people posting through one group address under different
+/// names are all listed.
+pub(crate) fn participants(messages: &[MessageDetail]) -> Value {
+  let mut ordered: Vec<&MessageDetail> = messages.iter().collect();
+  ordered.sort_by_key(|message| std::cmp::Reverse((message.envelope.date, message.id)));
+  let mut seen: Vec<(String, String)> = Vec::new();
+  let mut out = Vec::new();
+  for from in ordered.iter().flat_map(|message| message.envelope.from.iter()) {
+    let key = (
+      from.name.as_deref().unwrap_or_default().trim().to_lowercase(),
+      from.address.trim().to_lowercase(),
+    );
+    if seen.contains(&key) {
+      continue;
+    }
+    seen.push(key);
+    out.push(Value::String(address(from)));
+    if out.len() == abridge_mail_store::THREAD_PARTICIPANT_LIMIT {
+      break;
+    }
+  }
+  Value::Array(out)
+}
+
 /// Inserts `value` unless it is null, false, an empty string, or an empty container.
 pub(crate) fn put(object: &mut Map<String, Value>, key: &str, value: Value) {
   let empty = match &value {
@@ -79,6 +104,7 @@ pub(crate) fn account(account: &MailAccount) -> Value {
   put(&mut object, "last_error", json!(status.last_error));
   put(&mut object, "can_write", json!(account.allow_write()));
   put(&mut object, "can_send", json!(account.allow_send()));
+  object.insert("archive_style".into(), json!(account.archive_style().as_str()));
   Value::Object(object)
 }
 
@@ -175,19 +201,28 @@ fn mailboxes(locations: &[Location]) -> Value {
 
 /// `[{mailbox, role}]`, each mailbox once, in the order given.
 pub(crate) fn mailbox_list<'a>(entries: impl Iterator<Item = (&'a str, Option<MailboxRole>)>) -> Value {
-  let mut seen: Vec<&str> = Vec::new();
-  let mut list = Vec::new();
+  let mut seen: Vec<(&str, Option<MailboxRole>)> = Vec::new();
   for (path, role) in entries {
-    if seen.contains(&path) {
-      continue;
+    if !seen.iter().any(|(known, _)| *known == path) {
+      seen.push((path, role));
     }
-    seen.push(path);
-    let mut object = Map::new();
-    put(&mut object, "mailbox", json!(path));
-    put(&mut object, "role", json!(role.map(MailboxRole::as_str)));
-    list.push(Value::Object(object));
   }
-  Value::Array(list)
+  // Gmail's All Mail holds every message but spam and trash, so it only says something when it is the one place a
+  // message is (archived).
+  if seen.iter().any(|(_, role)| *role != Some(MailboxRole::AllMail)) {
+    seen.retain(|(_, role)| *role != Some(MailboxRole::AllMail));
+  }
+  Value::Array(
+    seen
+      .into_iter()
+      .map(|(path, role)| {
+        let mut object = Map::new();
+        put(&mut object, "mailbox", json!(path));
+        put(&mut object, "role", json!(role.map(MailboxRole::as_str)));
+        Value::Object(object)
+      })
+      .collect(),
+  )
 }
 
 fn header(account: &MailAccount, detail: &MessageDetail) -> Map<String, Value> {

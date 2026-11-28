@@ -49,16 +49,28 @@ pub(crate) fn changed(stored: &Mailbox, seen: Option<&MailboxStatus>, probe: &Ma
 
 /// Probes every mailbox on `session` and syncs the ones that changed.
 pub(crate) async fn probe_pass(account: &Arc<MailAccount>, session: &mut Session) -> Result<ProbeOutcome, SyncError> {
+  let gmail = session.capabilities().gmail();
   let (probed, method) = session.probe_mailboxes().await?;
+  let probed: Vec<ProbedMailbox> = probed
+    .into_iter()
+    .filter(|p| convert::is_listed(&p.mailbox, gmail))
+    .collect();
   let mut outcome = ProbeOutcome::default();
   let mut stored = blocking(account, |a| a.cache.read(|s| s.mailboxes())).await??;
   let listed: HashSet<&str> = probed.iter().map(|p| p.mailbox.name.as_str()).collect();
   let known: HashSet<&str> = stored.iter().map(|m| m.path.as_str()).collect();
   if listed != known {
     outcome.list_changed = true;
-    let inputs: Vec<_> = probed.iter().map(|p| convert::mailbox_input(&p.mailbox)).collect();
+    // Roles and views come from a plain LIST: an extended LIST may leave special-use attributes out.
+    let inputs: Vec<_> = session
+      .list_mailboxes()
+      .await?
+      .iter()
+      .filter(|mailbox| convert::is_listed(mailbox, gmail))
+      .map(convert::mailbox_input)
+      .collect();
+    let keep: HashSet<String> = inputs.iter().map(|input| input.path.clone()).collect();
     stored = blocking(account, move |a| a.cache.write(|s| s.sync_mailboxes(&inputs))).await??;
-    let keep: HashSet<String> = probed.iter().map(|p| p.mailbox.name.clone()).collect();
     account.fresh.retain(&keep);
   }
   for ProbedMailbox { mailbox, status } in &probed {

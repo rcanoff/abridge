@@ -3,6 +3,7 @@
 use tokio::io::AsyncReadExt;
 
 use super::FakeMessage;
+use super::gmail;
 use super::render::{flags_text, in_set, quoted, set_text};
 use super::session::Conn;
 
@@ -23,6 +24,7 @@ impl Conn {
     let lines = self.server.change(|state| {
       let modseq = state.next_modseq();
       let mut lines = String::new();
+      let mut shared: Vec<(u64, Vec<String>)> = Vec::new();
       if let Some(mailbox) = state.mailbox_mut(&name) {
         mailbox.highestmodseq = modseq;
         for (index, message) in mailbox.messages.iter_mut().enumerate() {
@@ -36,6 +38,7 @@ impl Conn {
             }
           }
           message.modseq = modseq;
+          shared.push((message.gm_msgid, message.flags.clone()));
           if !silent {
             let modseq = if condstore {
               format!(" MODSEQ ({modseq})")
@@ -51,6 +54,13 @@ impl Conn {
           }
         }
       }
+      // Gmail keeps one flag set per message across labels (\Deleted stays per label).
+      let deleting = flags.iter().any(|f| f.eq_ignore_ascii_case("\\Deleted"));
+      if state.gmail && !deleting {
+        for (gm_msgid, flags) in shared {
+          gmail::share_flags(state, gm_msgid, &flags);
+        }
+      }
       lines
     });
     format!("{lines}{tag} OK Store completed\r\n").into_bytes()
@@ -61,6 +71,7 @@ impl Conn {
     let destination = quoted(command).into_iter().next().unwrap_or_default();
     let source = self.selected.clone().unwrap_or_default();
     let result = self.server.change(|state| {
+      state.mailbox_mut(&destination)?;
       let modseq = state.next_modseq();
       let moving: Vec<FakeMessage> = {
         let from = state.mailbox_mut(&source)?;
@@ -70,6 +81,9 @@ impl Conn {
         from.highestmodseq = modseq;
         moving
       };
+      if state.gmail {
+        return gmail::gmail_move(state, &source, &destination, moving);
+      }
       let to = state.mailbox_mut(&destination)?;
       let mut pairs = Vec::new();
       for mut message in moving {
@@ -103,13 +117,36 @@ impl Conn {
     let name = self.selected.clone().unwrap_or_default();
     self.server.change(|state| {
       let modseq = state.next_modseq();
+      let mut purged = Vec::new();
       if let Some(mailbox) = state.mailbox_mut(&name) {
         let deleted =
           |m: &FakeMessage| in_set(&set, m.uid) && m.flags.iter().any(|f| f.eq_ignore_ascii_case("\\Deleted"));
+        purged = mailbox
+          .messages
+          .iter()
+          .filter(|m| deleted(m))
+          .map(|m| m.gm_msgid)
+          .collect();
         let gone: Vec<u32> = mailbox.messages.iter().filter(|m| deleted(m)).map(|m| m.uid).collect();
         mailbox.messages.retain(|m| !deleted(m));
         mailbox.expunged.extend(gone.iter().map(|uid| (*uid, modseq)));
         mailbox.highestmodseq = modseq;
+      }
+      // Gmail: expunging from Drafts, Trash, or Spam deletes the message for good, from All Mail too.
+      if state.gmail && [gmail::DRAFTS, gmail::TRASH, gmail::SPAM].contains(&name.as_str()) {
+        for mailbox in &mut state.mailboxes {
+          let gone: Vec<u32> = mailbox
+            .messages
+            .iter()
+            .filter(|m| purged.contains(&m.gm_msgid))
+            .map(|m| m.uid)
+            .collect();
+          if !gone.is_empty() {
+            mailbox.messages.retain(|m| !purged.contains(&m.gm_msgid));
+            mailbox.expunged.extend(gone.iter().map(|uid| (*uid, modseq)));
+            mailbox.highestmodseq = modseq;
+          }
+        }
       }
     });
     format!("{tag} OK Expunge completed\r\n").into_bytes()
@@ -130,6 +167,15 @@ impl Conn {
     self.reader.read_exact(&mut raw).await.ok()?;
     self.read_line().await?;
     let appended = self.server.change(|state| {
+      if state.gmail {
+        let (validity, uid) = {
+          let mailbox = state.mailbox_mut(&name)?;
+          (mailbox.uidvalidity, mailbox.uidnext)
+        };
+        let gm_msgid = state.next_gm();
+        gmail::file_copies(state, &[name.as_str()], &raw, &flags, gm_msgid, gm_msgid);
+        return Some((validity, uid));
+      }
       let modseq = state.next_modseq();
       let mailbox = state.mailbox_mut(&name)?;
       let uid = mailbox.uidnext;
@@ -142,6 +188,8 @@ impl Conn {
         raw,
         structure: None,
         parts: Vec::new(),
+        gm_msgid: 0,
+        gm_thrid: 0,
       });
       Some((mailbox.uidvalidity, uid))
     });

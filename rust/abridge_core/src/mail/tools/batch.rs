@@ -76,7 +76,8 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
     if let Some(senders) = super::selection::senders_in_scope(runtime, search) {
       error.message.push_str(
         ". senders_in_scope lists who sent the newest mail in that scope without the from/to filter (not \
-         matches), to correct from or to (an address or @domain matches exactly)",
+         matches; counts are among the newest 2000 messages in scope, not totals), to correct from or to (an \
+         address or @domain matches exactly)",
       );
       error = error.with_detail("senders_in_scope", senders);
     }
@@ -90,8 +91,13 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
   let before = batch_report::before(&selection);
   if dry_run {
     let mut answer = batch_report::dry_run(arguments, action, &selection, &before, by_search);
-    if let (Some(note), Some(object)) = (note, answer.as_object_mut()) {
-      object.insert("sync_note".into(), json!(note));
+    if let Some(object) = answer.as_object_mut() {
+      if let Some(note) = note {
+        object.insert("sync_note".into(), json!(note));
+      }
+      if let Some(junk) = batch_report::junk_note(action, &selection) {
+        object.insert("junk_note".into(), json!(junk));
+      }
     }
     return Ok(answer);
   }
@@ -128,8 +134,10 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
       .iter()
       .map(|(account, row)| message_identifier(account, *row))
       .collect();
+    // An archive on Gmail always says what moved and what was already out of INBOX, even when one side is empty.
+    let archive = batch_report::gmail_archive(action, &batch_report::rows_of(&selection)).is_some();
     for (key, list) in [(action.done_key(), done_ids), ("unchanged", unchanged)] {
-      if !list.is_empty() {
+      if archive || !list.is_empty() {
         answer.insert(key.to_owned(), json!(list));
       }
     }
@@ -151,6 +159,12 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
   batch_report::put_selection_limits(&mut answer, &selection);
   if let Some(note) = note {
     answer.insert("sync_note".into(), json!(note));
+  }
+  if let Some((_, meaning)) = batch_report::gmail_archive(action, &batch_report::rows_of(&selection)) {
+    answer.insert("archive_meaning".into(), json!(meaning));
+  }
+  if let Some(junk) = batch_report::junk_note(action, &selection) {
+    answer.insert("junk_note".into(), json!(junk));
   }
   if !done.is_empty() {
     answer.insert("undo".to_owned(), batch_report::undo(arguments, action, &before, &done));

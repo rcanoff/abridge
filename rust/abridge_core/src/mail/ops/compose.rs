@@ -67,10 +67,23 @@ impl MailAccount {
     } else {
       session.store_flags(&uids, &[Flag::Deleted], &[]).await.map_err(net)?;
     }
+    let gmail = self.is_gmail();
     self
       .cache
-      .write(|store| store.remove_locations(mailbox_id, &[uid]))
-      .map(|_| ())
+      .write(|store| {
+        let message = store.message_at(mailbox_id, uid)?;
+        store.remove_locations(mailbox_id, &[uid])?;
+        // Gmail deletes an expunged draft everywhere, All Mail included.
+        if gmail
+          && let Some(message) = message
+          && let Some(detail) = store.message(message)?
+        {
+          for location in detail.locations {
+            store.remove_locations(location.mailbox_id, &[location.uid])?;
+          }
+        }
+        Ok(())
+      })
       .map_err(|error| error.to_mail())
   }
 }

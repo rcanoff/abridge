@@ -238,10 +238,12 @@ pub(crate) fn is_throttle(text: &str) -> bool {
     .strip_prefix('[')
     .and_then(|inner| inner.split([']', ' ']).next())
     .unwrap_or_default();
-  matches!(code, "LIMIT" | "UNAVAILABLE" | "INUSE" | "THROTTLED")
+  matches!(code, "LIMIT" | "UNAVAILABLE" | "INUSE" | "THROTTLED" | "OVERQUOTA")
     || upper.contains("TOO MANY")
     || upper.contains("RATE LIMIT")
     || upper.contains("THROTTL")
+    || upper.contains("BANDWIDTH")
+    || upper.contains("SIMULTANEOUS CONNECTIONS")
 }
 
 /// Server text made safe to keep: control characters removed, bounded length.

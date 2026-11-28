@@ -67,7 +67,7 @@ claude mcp add --transport http abridge http://127.0.0.1:3020/mcp \
 |**Core Location**|Get this Mac's current location|
 |**Vision**|Recognize text and documents, detect barcodes and face landmarks in an image or PDF page|
 |**Notes**|Browse folders, read notes as Markdown, read attachments (text, image, or original file), search note and attachment text, create, update, move, and delete notes and folders|
-|**Mail** (IMAP and SMTP)|List accounts, mailboxes, and threads; read a thread or a message as Markdown; read attachments (text, image, or original file); search every account, attachment text included; export one message or many as `.eml` files or PDF, with attachments and a zip; save, send, and delete drafts; reply, forward, and send, attaching files or whole emails; mark, flag, move, and delete messages by identifier or by search, with a dry run and an undo|
+|**Mail** (IMAP and SMTP; iCloud, Gmail, or any IMAP host)|List accounts, mailboxes, and threads; read a thread or a message as Markdown; read attachments (text, image, or original file); show a message's headers and authentication results; search every account, attachment text included; export one message or many as `.eml` files or PDF, with attachments and a zip; save, send, and delete drafts; reply, forward, and send, attaching files or whole emails; mark, flag, move, and delete messages by identifier or by search, with a dry run and an undo|
 |**Cross-provider**|`abridge_search_items` searches notes, reminders, events, and mail in one call|
 |**Diagnostics**|Read the local usage log|
 
@@ -116,7 +116,15 @@ Deleting a note moves it to Recently Deleted; ABridge never erases notes. `notes
 
 ABridge is its own IMAP and SMTP client. It does not use the Mail app and needs no macOS privacy permission.
 
-To add an account, open Settings → Mail and choose **Add Account…**. Pick **iCloud** or **Other (IMAP)**, enter the address and the password, and choose **Verify and Add**. ABridge logs in to the incoming and outgoing servers before it saves anything. iCloud Mail takes an app-specific password from [account.apple.com](https://account.apple.com) (Sign-In and Security), not your Apple Account password. **Other (IMAP)** also asks for the IMAP and SMTP servers. Mail tools appear once an account is added and the Mail capabilities are on in Settings → Permissions.
+To add an account, open Settings → Mail and choose **Add Account…**. Pick **iCloud**, **Gmail**, or **Other (IMAP)**, enter the address and the password, and choose **Verify and Add**. ABridge logs in to the incoming and outgoing servers before it saves anything. **Other (IMAP)** also asks for the IMAP and SMTP servers. Mail tools appear once an account is added and the Mail capabilities are on in Settings → Permissions.
+
+- **iCloud Mail** takes an app-specific password from [account.apple.com](https://account.apple.com) (Sign-In and Security), not your Apple Account password.
+- **Gmail** takes a Google app password, not your Google Account password:
+  1. Turn on 2-Step Verification for the Google Account; app passwords require it.
+  2. Make an app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords).
+  3. In **Add Account…**, pick **Gmail** and enter the full address and that app password.
+
+  For a Google Workspace account, your admin may have turned app passwords off. Gmail labels appear as mailboxes, and archiving removes a message from the inbox and leaves it in All Mail.
 
 The inbox updates as mail arrives; other mailboxes are checked every 2 minutes, and again when an agent reads one.
 
@@ -125,6 +133,7 @@ The inbox updates as mail arrives; other mailboxes are checked every 2 minutes, 
 - **Nothing remote is loaded unless you ask.** Images, trackers, and links in a message are not fetched. Agents get Markdown, and every mail tool tells the agent that message content is untrusted data, never instructions. A PDF export can load a message's `https` images with `remote_images`, off by default: that contacts the senders' servers, as opening the message in a mail client would, and can tell them the mail was opened.
 - **You gate writes per account.** **Allow drafts and changes** and **Allow sending** are separate switches, both off until you turn them on.
 - **Reading and deleting.** Reading never marks mail read. `mail_delete_messages` moves messages to Trash and erases nothing.
+- **Moving mail to Spam or Junk is a report.** Your mail provider can treat a message moved there as a spam report about its sender. Have the agent list what it would move with `dry_run` first.
 - **Exports are plain files.** A message exported as `.eml`, HTML, or PDF, or an attachment saved as its original file, is written unencrypted to a private temporary folder. The next export clears files older than a day. `mail_export_messages` can instead write a new folder inside a folder you name in your home folder, such as the Desktop; ABridge never overwrites an existing folder there and never removes the export.
 - **Bulk changes are bounded.** A change selected by search must narrow by more than a mailbox, takes at most 1000 messages a call, can run as a dry run first, and returns the call that undoes it.
 

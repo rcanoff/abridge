@@ -34,7 +34,8 @@ pub(super) struct Group {
 }
 
 impl MailAccount {
-  /// Sets `\Seen` and/or `\Flagged` on every location of each message.
+  /// Sets `\Seen` and/or `\Flagged` on every location of each message. Gmail keeps one flag set per message across
+  /// its labels: the server is told once (at the primary location) and every cached location takes the change.
   pub(crate) fn set_flags(self: &Arc<Self>, message_ids: &[i64], write: FlagWrite) -> MailResult<Vec<ItemOutcome>> {
     self.require_write()?;
     if write.seen.is_none() && write.flagged.is_none() {
@@ -45,6 +46,8 @@ impl MailAccount {
     }
     let mut outcomes = BTreeMap::new();
     let mut groups: BTreeMap<i64, Group> = BTreeMap::new();
+    let gmail = self.is_gmail();
+    let mut mirrors: Vec<(i64, i64, u32)> = Vec::new();
     for &message_id in message_ids {
       match self.message_detail(message_id) {
         Ok(detail) if detail.locations.is_empty() => {
@@ -52,7 +55,12 @@ impl MailAccount {
         }
         Ok(detail) => {
           outcomes.insert(message_id, Ok(true));
+          let primary = super::locate::primary_location(&detail).ok().map(|l| l.mailbox_id);
           for location in detail.locations {
+            if gmail && primary.is_some_and(|primary| primary != location.mailbox_id) {
+              mirrors.push((message_id, location.mailbox_id, location.uid));
+              continue;
+            }
             let uid = location.uid;
             groups
               .entry(location.mailbox_id)
@@ -82,6 +90,19 @@ impl MailAccount {
     })?;
     for (message_id, error) in failures {
       outcomes.insert(message_id, Err(error));
+    }
+    let edit = FlagEdit {
+      seen: write.seen,
+      flagged: write.flagged,
+      ..FlagEdit::default()
+    };
+    for (message_id, mailbox_id, uid) in mirrors {
+      if matches!(outcomes.get(&message_id), Some(Ok(_))) {
+        self
+          .cache
+          .write(|store| store.edit_flags(mailbox_id, &[uid], edit))
+          .map_err(|error| error.to_mail())?;
+      }
     }
     Ok(ordered(message_ids, outcomes))
   }

@@ -99,10 +99,7 @@ pub(super) fn list_threads(runtime: &MailRuntime, arguments: &Value) -> MailResu
         }
         _ => 0,
       };
-      let mailbox_id = match &resolved {
-        Scope::One(mailbox) => Some(mailbox.id),
-        Scope::All(_) => None,
-      };
+      let mailbox_id = resolved.flag_mailbox();
       Ok(Some((
         threads,
         count,
@@ -215,6 +212,7 @@ fn page_of(
 ) -> MailResult<(Vec<ThreadSummary>, u64)> {
   let query = ThreadListQuery {
     mailbox_ids: resolved.mailbox_ids(),
+    absent_from_mailbox_ids: resolved.absent_for_threads(),
     limit: window,
     ..filter.query()
   };
@@ -247,6 +245,7 @@ fn with_matching(
 ) -> MailResult<(Vec<ThreadSummary>, u64)> {
   let query = SearchQuery {
     mailbox_ids: resolved.mailbox_ids(),
+    absent_from_mailbox_ids: resolved.absent_for_messages(),
     unread: filter.unread_only.then_some(true),
     has_attachment: matching.kind.map(|_| true),
     attachment_like: matching.kind.map(kinds::coarse),
@@ -422,6 +421,7 @@ fn card(entry: Entry, include_body: bool, view: View, bodies: &mut Bodies) -> Va
     bodies.put(&mut object, Err("not_cached_yet"), true, include_body);
     return Value::Object(object);
   };
+  shape::put(&mut object, "participants", shape::participants(&detail.messages));
   let text = latest.map_or(Err("not_cached_yet"), cards::body_text);
   bodies.put(&mut object, text, true, include_body);
   if let Some(latest) = latest {

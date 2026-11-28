@@ -159,6 +159,7 @@
 		5FED3E5BBA02D50A8311CE07 /* ContactsStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5670A2003E78CF3E4733DE9D /* ContactsStore.swift */; };
 		615D2C85147F42315BDF5219 /* VisionProviderRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3DF84397E3DBDAFA7F3911C2 /* VisionProviderRouting.swift */; };
 		619E4F60DD7DE2E04D6AFC79 /* EventKitProviderComplete.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2F14555DFC77109919AF2103 /* EventKitProviderComplete.swift */; };
+		62878A2A1A1FD96D5DD1C214 /* MailAccountPresetTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5833FCC78E5FBB735D707347 /* MailAccountPresetTests.swift */; };
 		6371FCC33E2C4B5EBFB07D37 /* AppActivationPolicyApplying.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7EB52FE2A0112098927176F0 /* AppActivationPolicyApplying.swift */; };
 		6374F357DC1F073BDEF8297D /* MailSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8A4CA52E1D6F3507B80F1F53 /* MailSettingsView.swift */; };
 		63B75F27F81EC9FABF245BCA /* ContactsProviderListGroupsTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 225B87C1DADFFA708C122D3D /* ContactsProviderListGroupsTests.swift */; };
@@ -582,6 +583,7 @@
 		56C7ADA2312F58C9259C9DAB /* RemindersPermissionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemindersPermissionService.swift; sourceTree = "<group>"; };
 		56F568F0073B76DCEB5DFA1E /* ContactsProviderGetContact.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactsProviderGetContact.swift; sourceTree = "<group>"; };
 		575CAC873C3AD83F9DF73F61 /* CalendarSharingKind.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CalendarSharingKind.swift; sourceTree = "<group>"; };
+		5833FCC78E5FBB735D707347 /* MailAccountPresetTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MailAccountPresetTests.swift; sourceTree = "<group>"; };
 		58578D09BAC0329BCAE185DC /* StalledEventKitStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StalledEventKitStore.swift; sourceTree = "<group>"; };
 		58B6C7C7140FB5097EE0007C /* WebKitPDFFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WebKitPDFFile.swift; sourceTree = "<group>"; };
 		592AB2BBF542B37CE746FA23 /* MockContactsPermissionService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockContactsPermissionService.swift; sourceTree = "<group>"; };
@@ -1046,6 +1048,7 @@
 				66573872830BC1D1BA7BB092 /* LocationPermissionReconciliationTests.swift */,
 				C35EEC504974F518DF2BEE57 /* LocationPermissionServiceTests.swift */,
 				4BC3A46DF94694DB2999F697 /* LocationPermissionStatusTests.swift */,
+				5833FCC78E5FBB735D707347 /* MailAccountPresetTests.swift */,
 				38C60BC175C1874D46DA518B /* MailAccountsStoreTests.swift */,
 				47B9129718CB4E9A63A8AB73 /* MailSettingsTests.swift */,
 				D380C8B0EFCD49DBC369FE52 /* MailTestSupport.swift */,
@@ -1916,6 +1919,7 @@
 				FDF723DE447EF3A9DE8BAD1E /* LocationPermissionReconciliationTests.swift in Sources */,
 				867C80FB504DCD742D661C7A /* LocationPermissionServiceTests.swift in Sources */,
 				A1502B2D4C3355B773B97F04 /* LocationPermissionStatusTests.swift in Sources */,
+				62878A2A1A1FD96D5DD1C214 /* MailAccountPresetTests.swift in Sources */,
 				7BAD5F97D4A6D01A95E11DF2 /* MailAccountsStoreTests.swift in Sources */,
 				810F6737E798255F47A82D8C /* MailSettingsTests.swift in Sources */,
 				3313E18C569547059B106E6A /* MailTestSupport.swift in Sources */,

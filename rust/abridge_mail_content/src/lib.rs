@@ -48,6 +48,7 @@ mod datetime;
 mod dsn;
 pub mod error;
 pub mod export;
+pub mod headers;
 mod html;
 mod limits;
 pub mod message;
@@ -70,6 +71,7 @@ pub use export::{
   EXPORT_CSP, EXPORT_CSP_REMOTE_IMAGES, ExportHeader, ExportOptions, export_document, export_html, export_html_with,
   export_section,
 };
+pub use headers::{AuthResult, Authentication, DkimSignature, HeaderReport, Hop, analyze_headers};
 pub use limits::Limits;
 pub use message::{Attachment, Headers, ListHeaders, ParsedMessage, parse, parse_headers};
 pub use params::decode_part_filename;

@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{StoreError, StoreResult};
 use crate::fts;
 use crate::model::{
-  AttachmentInput, BodyState, DeltaOutcome, Envelope, FlagChange, FlagEdit, Flags, Mailbox, MailboxInput, NewMessage,
-  SyncDelta,
+  AttachmentInput, BodyState, DeltaOutcome, FlagChange, FlagEdit, Flags, KnownLocation, Mailbox, MailboxInput,
+  NewMessage, SyncDelta,
 };
 use crate::rows::{self, load_mailbox, to_db_u64};
 use crate::store::{Store, now_utc};
@@ -397,6 +397,64 @@ impl Store {
     Ok(removed)
   }
 
+  /// Adds locations in `mailbox_id` for messages already cached under their Gmail id (`X-GM-MSGID`): a label's light
+  /// sync. A UID already located here only takes the new flags. Returns the UIDs whose Gmail id is not cached yet;
+  /// fetch their full metadata and apply them as new messages.
+  ///
+  /// # Errors
+  /// Database errors.
+  pub fn attach_known(&mut self, mailbox_id: i64, items: &[KnownLocation]) -> StoreResult<Vec<u32>> {
+    let tx = self.conn.transaction()?;
+    let mut dirty = Dirty::default();
+    let mut unknown = Vec::new();
+    for item in items {
+      let changed = FlagChange {
+        uid: item.uid,
+        modseq: item.modseq,
+        flags: item.flags,
+      };
+      let located: Option<i64> = tx
+        .prepare_cached("SELECT message_id FROM locations WHERE mailbox_id = ?1 AND uid = ?2")?
+        .query_row(params![mailbox_id, item.uid], |row| row.get(0))
+        .optional()?;
+      if located.is_some() {
+        set_flags_in(&tx, &mut dirty, mailbox_id, &[changed])?;
+        continue;
+      }
+      let known: Option<i64> = tx
+        .prepare_cached("SELECT id FROM messages WHERE identity = ?1")?
+        .query_row(params![gmail_identity(item.gm_msgid)], |row| row.get(0))
+        .optional()?;
+      let Some(message_id) = known else {
+        unknown.push(item.uid);
+        continue;
+      };
+      insert_location(&tx, mailbox_id, item.uid, message_id, item.modseq, item.flags)?;
+      dirty.messages.insert(message_id);
+    }
+    dirty.flush(&tx)?;
+    tx.commit()?;
+    Ok(unknown)
+  }
+
+  /// Which of `message_ids` (raw `Message-ID` values) are cached messages already, so a mailbox sync can skip
+  /// their `BODYSTRUCTURE`: their bodies come from the row that is already there.
+  ///
+  /// # Errors
+  /// Database errors.
+  pub fn known_message_ids(&self, message_ids: &[String]) -> StoreResult<HashSet<String>> {
+    let mut lookup = self.conn.prepare_cached("SELECT 1 FROM messages WHERE identity = ?1")?;
+    let mut known = HashSet::new();
+    for raw in message_ids {
+      if let Some(key) = message_id_key(raw)
+        && lookup.exists(params![format!("mid:{key}")])?
+      {
+        known.insert(raw.clone());
+      }
+    }
+    Ok(known)
+  }
+
   /// Deletes messages that have had no location since before `orphaned_before` (Unix seconds), with their
   /// addresses, attachments, and index rows. Run it after a complete sync pass. Returns how many were deleted.
   ///
@@ -628,7 +686,7 @@ fn add_location(
     )?;
     return Ok((id, false));
   }
-  let identity = identity(&message.envelope, message.size);
+  let identity = identity(message);
   let known: Option<i64> = conn
     .prepare_cached("SELECT id FROM messages WHERE identity = ?1")?
     .query_row(params![identity], |row| row.get(0))
@@ -637,13 +695,26 @@ fn add_location(
     Some(id) => (id, false),
     None => (insert_message(conn, dirty, message, &identity)?, true),
   };
+  insert_location(conn, mailbox_id, message.uid, id, message.modseq, message.flags)?;
+  dirty.messages.insert(id);
+  Ok((id, created))
+}
+
+fn insert_location(
+  conn: &Connection,
+  mailbox_id: i64,
+  uid: u32,
+  message_id: i64,
+  modseq: Option<u64>,
+  flags: Flags,
+) -> StoreResult<()> {
   let Flags {
     seen,
     flagged,
     answered,
     draft,
     deleted,
-  } = message.flags;
+  } = flags;
   conn
     .prepare_cached(
       "INSERT INTO locations (mailbox_id, uid, message_id, modseq, seen, flagged, answered, draft, deleted) \
@@ -651,23 +722,30 @@ fn add_location(
     )?
     .execute(params![
       mailbox_id,
-      message.uid,
-      id,
-      to_db_u64(message.modseq),
+      uid,
+      message_id,
+      to_db_u64(modseq),
       seen,
       flagged,
       answered,
       draft,
       deleted
     ])?;
-  dirty.messages.insert(id);
-  Ok((id, created))
+  Ok(())
+}
+
+/// The identity of a Gmail message: its `X-GM-MSGID`.
+fn gmail_identity(gm_msgid: u64) -> String {
+  format!("gm:{gm_msgid}")
 }
 
 fn insert_message(conn: &Connection, dirty: &mut Dirty, message: &NewMessage, identity: &str) -> StoreResult<i64> {
   let envelope = &message.envelope;
   let subject = normalize_subject(&envelope.subject);
-  let thread_id = threading::assign(conn, dirty, envelope, &subject)?;
+  let thread_id = match message.gm_thrid {
+    Some(gm_thrid) => threading::assign_gmail(conn, dirty, envelope, &subject, gm_thrid)?,
+    None => threading::assign(conn, dirty, envelope, &subject)?,
+  };
   let references = envelope
     .references
     .iter()
@@ -702,8 +780,12 @@ fn insert_message(conn: &Connection, dirty: &mut Dirty, message: &NewMessage, id
   Ok(id)
 }
 
-/// `mid:<Message-ID>`, else `hash:<sha256 of date, participants, subject, size>`.
-fn identity(envelope: &Envelope, size: Option<u64>) -> String {
+/// `gm:<X-GM-MSGID>` on Gmail, else `mid:<Message-ID>`, else `hash:<sha256 of date, participants, subject, size>`.
+fn identity(message: &NewMessage) -> String {
+  if let Some(gm_msgid) = message.gm_msgid {
+    return gmail_identity(gm_msgid);
+  }
+  let (envelope, size) = (&message.envelope, message.size);
   if let Some(id) = envelope.message_id.as_deref().and_then(message_id_key) {
     return format!("mid:{id}");
   }

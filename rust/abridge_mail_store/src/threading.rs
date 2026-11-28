@@ -40,6 +40,39 @@ macro_rules! not_trashed_draft {
 }
 pub(crate) use not_trashed_draft;
 
+/// The thread of a Gmail message: Gmail's own conversation (`X-GM-THRID`), registered as key `gmthr:<id>`. Header
+/// threading is not used on Gmail, so the conversations match what Gmail shows.
+pub(crate) fn assign_gmail(
+  conn: &Connection,
+  dirty: &mut Dirty,
+  envelope: &Envelope,
+  subject: &NormalizedSubject,
+  gm_thrid: u64,
+) -> StoreResult<i64> {
+  let key = format!("gmthr:{gm_thrid}");
+  let found: Option<i64> = conn
+    .prepare_cached("SELECT thread_id FROM thread_keys WHERE key = ?1")?
+    .query_row(params![key], |row| row.get(0))
+    .optional()?;
+  let thread_id = match found {
+    Some(thread_id) => resolve(conn, thread_id)?,
+    None => {
+      conn
+        .prepare_cached(
+          "INSERT INTO threads (subject, normalized_subject, first_date, last_date) VALUES (?1, ?2, ?3, ?3)",
+        )?
+        .execute(params![envelope.subject, subject.text, envelope.date])?;
+      let thread_id = conn.last_insert_rowid();
+      conn
+        .prepare_cached("INSERT OR REPLACE INTO thread_keys (key, thread_id) VALUES (?1, ?2)")?
+        .execute(params![key, thread_id])?;
+      thread_id
+    }
+  };
+  dirty.threads.insert(thread_id);
+  Ok(thread_id)
+}
+
 /// Message-id keys of an envelope: references, in-reply-to, and its own id.
 pub(crate) fn thread_keys(envelope: &Envelope) -> Vec<String> {
   let mut keys = BTreeSet::new();

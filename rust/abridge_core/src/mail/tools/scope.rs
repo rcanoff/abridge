@@ -1,9 +1,10 @@
 //! Which mailboxes a read covers: one mailbox (a path or role word), `all` (every mailbox but trash, junk, and
-//! drafts), or `everywhere` (every mailbox, junk, trash, and drafts included).
+//! drafts), `everywhere` (every mailbox, junk, trash, and drafts included), or on Gmail `archive` (All Mail
+//! without INBOX; `all_mail` is the whole All Mail mailbox).
 
 use abridge_mail_store::{Mailbox, MailboxRole};
 
-use crate::mail::account::MailAccount;
+use crate::mail::account::{ArchiveStyle, MailAccount};
 use crate::mail::error::MailResult;
 
 /// The `mailbox` word for every mailbox but trash, junk, and drafts.
@@ -19,19 +20,80 @@ pub(crate) fn spans_several(reference: &str) -> bool {
 pub(crate) enum Scope {
   One(Mailbox),
   All(Vec<Mailbox>),
+  /// Gmail's `archive`: messages in All Mail with no INBOX label (threads), and for message searches also not your
+  /// own Sent or Drafts copies.
+  GmailArchive {
+    all_mail: Mailbox,
+    inbox: Vec<i64>,
+    sent_and_drafts: Vec<i64>,
+  },
 }
 
 impl Scope {
   pub(crate) fn mailbox_ids(&self) -> Vec<i64> {
     match self {
-      Self::One(mailbox) => vec![mailbox.id],
+      Self::One(mailbox) | Self::GmailArchive { all_mail: mailbox, .. } => vec![mailbox.id],
       Self::All(mailboxes) => mailboxes.iter().map(|mailbox| mailbox.id).collect(),
     }
   }
 
-  pub(crate) const fn is_all(&self) -> bool {
-    matches!(self, Self::All(_))
+  /// Mailboxes a listed thread must not appear in.
+  pub(crate) fn absent_for_threads(&self) -> Vec<i64> {
+    match self {
+      Self::GmailArchive { inbox, .. } => inbox.clone(),
+      _ => Vec::new(),
+    }
   }
+
+  /// Mailboxes a found message must not be in.
+  pub(crate) fn absent_for_messages(&self) -> Vec<i64> {
+    match self {
+      Self::GmailArchive {
+        inbox, sent_and_drafts, ..
+      } => inbox.iter().chain(sent_and_drafts).copied().collect(),
+      _ => Vec::new(),
+    }
+  }
+
+  /// The one mailbox whose location flags a card uses, when there is one.
+  pub(crate) fn flag_mailbox(&self) -> Option<i64> {
+    match self {
+      Self::One(mailbox) | Self::GmailArchive { all_mail: mailbox, .. } => Some(mailbox.id),
+      Self::All(_) => None,
+    }
+  }
+
+  pub(crate) const fn is_all(&self) -> bool {
+    matches!(self, Self::All(_) | Self::GmailArchive { .. })
+  }
+}
+
+/// Gmail's `archive` scope on an account using labels; `None` on other accounts.
+fn gmail_archive(account: &MailAccount, reference: &str) -> MailResult<Option<Scope>> {
+  if account.archive_style() != ArchiveStyle::GmailAllMail || !reference.trim().eq_ignore_ascii_case("archive") {
+    return Ok(None);
+  }
+  let mailboxes = account.read(|store| store.mailboxes())?;
+  let ids = |roles: &[MailboxRole]| -> Vec<i64> {
+    mailboxes
+      .iter()
+      .filter(|mailbox| mailbox.role.is_some_and(|role| roles.contains(&role)))
+      .map(|mailbox| mailbox.id)
+      .collect()
+  };
+  let inbox = ids(&[MailboxRole::Inbox]);
+  let sent_and_drafts = ids(&[MailboxRole::Sent, MailboxRole::Drafts]);
+  Ok(
+    mailboxes
+      .iter()
+      .find(|mailbox| mailbox.role == Some(MailboxRole::AllMail))
+      .cloned()
+      .map(|all_mail| Scope::GmailArchive {
+        all_mail,
+        inbox,
+        sent_and_drafts,
+      }),
+  )
 }
 
 pub(crate) fn is_all(reference: &str) -> bool {
@@ -56,6 +118,9 @@ pub(crate) fn everyday_mailboxes(account: &MailAccount) -> MailResult<Vec<Mailbo
 
 /// `reference` on one account; `None` when that account has no such mailbox.
 pub(crate) fn resolve(account: &MailAccount, reference: &str) -> MailResult<Option<Scope>> {
+  if let Some(archive) = gmail_archive(account, reference)? {
+    return Ok(Some(archive));
+  }
   if is_all(reference) {
     return everyday_mailboxes(account).map(|mailboxes| Some(Scope::All(mailboxes)));
   }

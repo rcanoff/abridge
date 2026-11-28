@@ -188,7 +188,7 @@ Whenever Apple expands EventKit, the provider should evolve to expose those capa
 
 # Mail Provider
 
-The mail provider gives agents the user's mail accounts: any number of them, added in Settings with the iCloud preset or a custom IMAP and SMTP host.
+The mail provider gives agents the user's mail accounts: any number of them, added in Settings with the iCloud or Gmail preset or a custom IMAP and SMTP host.
 
 It is a native IMAP and SMTP client. It does not use the Mail app, and it needs no macOS privacy permission.
 
@@ -274,7 +274,7 @@ Its responsibilities include:
 |-----|---------|
 | **MCP** | Server on/off, host, port, endpoint, API key |
 | **Permissions** | Provider capability trees with Apple vs MCP enforcement, including Notes Full Disk Access and Automation, and the Mail capabilities |
-| **Mail** | Accounts: add with the iCloud preset or a custom host, sync status, switches for changes and for sending, change password, remove |
+| **Mail** | Accounts: add with the iCloud or Gmail preset or a custom host, sync status, switches for changes and for sending, change password, remove |
 | **Diagnostics** | Usage log viewer, logging toggle, export |
 
 The application is not intended to browse, edit, or manage Apple data or mail directly.
@@ -323,7 +323,7 @@ Authorization: Bearer <key>
 
 | Aspect | Requirement |
 |--------|-------------|
-| Password | An app-specific password for iCloud; for another host, the password its IMAP and SMTP servers accept |
+| Password | An app-specific password for iCloud, an app password for Gmail; for another host, the password its IMAP and SMTP servers accept |
 | Storage | macOS Keychain (Swift), one item per account; Rust receives it at runtime only |
 | Verification | An account, or a new password, is saved only after an IMAP login and an SMTP authentication succeed |
 | Cache key | Random 256-bit key per account, in the Keychain only |

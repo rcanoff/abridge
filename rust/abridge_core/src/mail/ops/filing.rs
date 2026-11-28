@@ -3,7 +3,7 @@
 
 use abridge_mail_content::{self as content, Limits};
 use abridge_mail_net::MailNetError;
-use abridge_mail_net::imap::Flag;
+use abridge_mail_net::imap::{Flag, UidSet};
 use abridge_mail_store::{Mailbox, MailboxRole, NewMessage, SyncDelta};
 
 use super::compose::SavedMessage;
@@ -134,6 +134,18 @@ impl MailAccount {
       ));
     };
     let has_attachments = parsed.attachments.iter().any(|attachment| !attachment.inline);
+    // On Gmail the message's identity and thread are its Gmail ids; take them from the server's copy so the next
+    // sync finds this row instead of adding a second one.
+    let (gm_msgid, gm_thrid) = if session.capabilities().gmail() {
+      session
+        .fetch_metadata_with(&UidSet::single(uid), None, false)
+        .await
+        .ok()
+        .and_then(|found| found.into_iter().next())
+        .map_or((None, None), |meta| (meta.gm_msgid, meta.gm_thrid))
+    } else {
+      (None, None)
+    };
     let new = NewMessage {
       uid,
       modseq: None,
@@ -145,6 +157,8 @@ impl MailAccount {
       internal_date: Some(now_utc()),
       size: Some(message.len() as u64),
       envelope: convert::envelope(&parsed.headers, Some(now_utc()), has_attachments),
+      gm_msgid,
+      gm_thrid,
     };
     let body = convert::full_body(parsed);
     let mailbox_id = mailbox.id;
