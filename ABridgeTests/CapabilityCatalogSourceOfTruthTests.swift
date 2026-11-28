@@ -13,6 +13,7 @@ struct CapabilityCatalogSourceOfTruthTests {
                 + CapabilityCatalog.eventsCapabilities
                 + CapabilityCatalog.contactsCapabilities
                 + CapabilityCatalog.notesCapabilities
+                + CapabilityCatalog.messagesCapabilities
                 + CapabilityCatalog.mapkitCapabilities
                 + CapabilityCatalog.corelocationCapabilities
                 + CapabilityCatalog.visionCapabilities
@@ -48,5 +49,13 @@ struct CapabilityCatalogSourceOfTruthTests {
         let ids = CapabilityCatalog.mailCapabilities.map(\.capabilityID)
         #expect(ids == ["mail.read", "mail.search", "mail.draft", "mail.send", "mail.edit", "mail.delete"])
         #expect(CapabilityCatalog.mailCapabilities.allSatisfy { $0.shipped })
+    }
+
+    @Test
+    func messagesGroupComesFromRust() {
+        let capabilities = CapabilityCatalog.messagesCapabilities
+        #expect(capabilities.map(\.capabilityID) == ["messages.read", "messages.search", "messages.send"])
+        #expect(capabilities.map(\.label) == ["Read", "Search", "Send"])
+        #expect(capabilities.allSatisfy { $0.shipped })
     }
 }

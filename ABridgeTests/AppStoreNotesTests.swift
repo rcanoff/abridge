@@ -7,10 +7,10 @@ struct AppStoreNotesTests {
     @Test
     @MainActor
     func requestNotesAutomationAccessUpdatesStatus() async {
-        let automation = MockNotesAutomationService()
+        let automation = MockAutomationService()
         automation.status = .notDetermined
         automation.requestResult = .success(.granted)
-        let store = AppStore(notesAutomationService: automation)
+        let store = TestStores.appStore(notesAutomationService: automation)
 
         await store.requestNotesAutomationAccess()
 
@@ -23,10 +23,10 @@ struct AppStoreNotesTests {
     @Test
     @MainActor
     func requestNotesAutomationAccessSurfacesLaunchError() async {
-        let automation = MockNotesAutomationService()
+        let automation = MockAutomationService()
         automation.requestResult = .failure(NotesAutomationRequestFailure(message: "Notes did not launch"))
-        let store = AppStore(
-            notesFullDiskAccessService: MockNotesFullDiskAccessService(),
+        let store = TestStores.appStore(
+            fullDiskAccessService: MockFullDiskAccessService(),
             notesAutomationService: automation
         )
 
@@ -40,7 +40,7 @@ struct AppStoreNotesTests {
     @MainActor
     func openFullDiskAccessSettingsUsesPrivacyAllFiles() {
         let urlOpener = MockURLOpener()
-        let store = AppStore(urlOpener: urlOpener)
+        let store = TestStores.appStore(urlOpener: urlOpener)
 
         store.openFullDiskAccessSettings()
 
@@ -55,7 +55,7 @@ struct AppStoreNotesTests {
     @MainActor
     func openAutomationPrivacySettingsUsesPrivacyAutomation() {
         let urlOpener = MockURLOpener()
-        let store = AppStore(urlOpener: urlOpener)
+        let store = TestStores.appStore(urlOpener: urlOpener)
 
         store.openAutomationPrivacySettings()
 
@@ -71,7 +71,7 @@ struct AppStoreNotesTests {
     func openFullDiskAccessSettingsSetsErrorOnFailure() {
         let urlOpener = MockURLOpener()
         urlOpener.shouldSucceed = false
-        let store = AppStore(urlOpener: urlOpener)
+        let store = TestStores.appStore(urlOpener: urlOpener)
 
         store.openFullDiskAccessSettings()
 

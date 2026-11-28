@@ -18,7 +18,7 @@ struct SettingsStoreGatedCapabilitiesTests {
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
         await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.applySavedCapabilities(
             remindersAuthorized: false,
@@ -47,7 +47,7 @@ struct SettingsStoreGatedCapabilitiesTests {
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
         await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             contactsPermissionService: contactsMock
@@ -80,7 +80,7 @@ struct SettingsStoreGatedCapabilitiesTests {
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
         await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             permissionService: permissionMock
@@ -105,7 +105,7 @@ struct SettingsStoreGatedCapabilitiesTests {
         permissionMock.status = .denied
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             permissionService: permissionMock
@@ -131,7 +131,7 @@ struct SettingsStoreGatedCapabilitiesTests {
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
         await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.applySavedCapabilities(
             remindersAuthorized: true,
@@ -159,7 +159,7 @@ struct SettingsStoreGatedCapabilitiesTests {
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
         await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.applySavedCapabilities(
             remindersAuthorized: false,
@@ -190,7 +190,7 @@ struct SettingsStoreGatedCapabilitiesTests {
         let locationService = MockLocationPermissionService()
         locationService.status = .authorized
 
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             locationPermissionService: locationService

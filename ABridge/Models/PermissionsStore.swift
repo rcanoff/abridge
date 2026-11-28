@@ -36,15 +36,34 @@ final class PermissionsStore {
     }
 
     var requiresAppleNotesAccess: Bool {
-        checkedCapabilityIDs.contains { id in
-            CapabilityCatalog.notesCapabilities.contains { $0.id == id && $0.shipped }
-        }
+        requiresAccess(to: CapabilityCatalog.notesCapabilities)
     }
 
     var requiresAppleNotesWriteAccess: Bool {
+        requiresWriteAccess(to: CapabilityCatalog.notesCapabilities, gate: .notes)
+    }
+
+    var requiresAppleMessagesAccess: Bool {
+        requiresAccess(to: CapabilityCatalog.messagesCapabilities)
+    }
+
+    var requiresAppleMessagesWriteAccess: Bool {
+        requiresWriteAccess(to: CapabilityCatalog.messagesCapabilities, gate: .messages)
+    }
+
+    private func requiresAccess(to capabilities: [CapabilityDefinition]) -> Bool {
         checkedCapabilityIDs.contains { id in
-            CapabilityCatalog.notesCapabilities.contains { capability in
-                capability.id == id && capability.shipped && NotesCapabilityGate.isWrite(capability.capabilityID)
+            capabilities.contains { $0.id == id && $0.shipped }
+        }
+    }
+
+    private func requiresWriteAccess(
+        to capabilities: [CapabilityDefinition],
+        gate: ScriptedAppCapabilityGate
+    ) -> Bool {
+        checkedCapabilityIDs.contains { id in
+            capabilities.contains { capability in
+                capability.id == id && capability.shipped && gate.isWrite(capability.capabilityID)
             }
         }
     }
@@ -102,15 +121,44 @@ final class PermissionsStore {
             return true
         }
 
-        if let notes = CapabilityCatalog.notesCapabilities.first(where: { $0.id == capabilityID && $0.shipped }) {
-            return NotesCapabilityGate.shouldSend(
-                capabilityID: notes.capabilityID,
-                fullDiskAccessGranted: authorization.notesFullDiskAccessGranted,
-                automationDenied: authorization.notesAutomationDenied
+        if let decision = scriptedAppDecision(
+            capabilityID: capabilityID,
+            in: CapabilityCatalog.notesCapabilities,
+            gate: .notes,
+            grant: ScriptedAppAccessGrant(
+                fullDiskAccessGranted: authorization.fullDiskAccessGranted,
+                automationAllowsWrite: !authorization.notesAutomationDenied
             )
+        ) ?? scriptedAppDecision(
+            capabilityID: capabilityID,
+            in: CapabilityCatalog.messagesCapabilities,
+            gate: .messages,
+            grant: ScriptedAppAccessGrant(
+                fullDiskAccessGranted: authorization.fullDiskAccessGranted,
+                automationAllowsWrite: !authorization.messagesAutomationDenied
+            )
+        ) {
+            return decision
         }
 
         return authorization.remindersAuthorized
+    }
+
+    /// The gate's answer for a shipped capability of this scripted app, or nil when it isn't one.
+    private func scriptedAppDecision(
+        capabilityID: String,
+        in capabilities: [CapabilityDefinition],
+        gate: ScriptedAppCapabilityGate,
+        grant: ScriptedAppAccessGrant
+    ) -> Bool? {
+        guard let capability = capabilities.first(where: { $0.id == capabilityID && $0.shipped }) else {
+            return nil
+        }
+        return gate.shouldSend(
+            capabilityID: capability.capabilityID,
+            fullDiskAccessGranted: grant.fullDiskAccessGranted,
+            automationDenied: !grant.automationAllowsWrite
+        )
     }
 
     var requiresCalendarAccess: Bool {
@@ -121,29 +169,27 @@ final class PermissionsStore {
     }
 
     func shippedCapabilityIDs(for kind: ProviderPermissionKind) -> [String] {
-        switch kind {
-        case .reminders:
-            CapabilityCatalog.remindersCapabilities.filter(\.shipped).map(\.id)
-        case .calendarsAndEvents:
-            (
-                CapabilityCatalog.calendarsCapabilities
-                    + CapabilityCatalog.eventsCapabilities
-            )
-            .filter(\.shipped)
-            .map(\.id)
-        case .contacts:
-            CapabilityCatalog.contactsCapabilities.filter(\.shipped).map(\.id)
-        case .notes:
-            CapabilityCatalog.notesCapabilities.filter(\.shipped).map(\.id)
-        case .mapkit:
-            CapabilityCatalog.mapkitCapabilities.filter(\.shipped).map(\.id)
-        case .corelocation:
-            CapabilityCatalog.corelocationCapabilities.filter(\.shipped).map(\.id)
-        case .vision:
-            CapabilityCatalog.visionCapabilities.filter(\.shipped).map(\.id)
-        case .mail:
-            CapabilityCatalog.mailCapabilities.filter(\.shipped).map(\.id)
+        shippedCapabilities(for: kind).map(\.id)
+    }
+
+    /// What turning the provider on checks: every shipped capability except the opt-in ones.
+    func defaultOnCapabilityIDs(for kind: ProviderPermissionKind) -> [String] {
+        shippedCapabilities(for: kind).filter { !$0.isOptIn }.map(\.id)
+    }
+
+    private func shippedCapabilities(for kind: ProviderPermissionKind) -> [CapabilityDefinition] {
+        let capabilities = switch kind {
+        case .reminders: CapabilityCatalog.remindersCapabilities
+        case .calendarsAndEvents: CapabilityCatalog.calendarsCapabilities + CapabilityCatalog.eventsCapabilities
+        case .contacts: CapabilityCatalog.contactsCapabilities
+        case .notes: CapabilityCatalog.notesCapabilities
+        case .messages: CapabilityCatalog.messagesCapabilities
+        case .mapkit: CapabilityCatalog.mapkitCapabilities
+        case .corelocation: CapabilityCatalog.corelocationCapabilities
+        case .vision: CapabilityCatalog.visionCapabilities
+        case .mail: CapabilityCatalog.mailCapabilities
         }
+        return capabilities.filter(\.shipped)
     }
 
     func checkedShippedCount(for kind: ProviderPermissionKind) -> Int {
@@ -151,8 +197,12 @@ final class PermissionsStore {
     }
 
     func enableState(for kind: ProviderPermissionKind) -> ProviderEnableState {
-        let ids = shippedCapabilityIDs(for: kind)
-        return .compute(checked: checkedShippedCount(for: kind), totalShipped: ids.count)
+        let defaultOn = defaultOnCapabilityIDs(for: kind)
+        return .compute(
+            checked: checkedShippedCount(for: kind),
+            checkedDefaultOn: defaultOn.count(where: { checkedCapabilityIDs.contains($0) }),
+            totalDefaultOn: defaultOn.count
+        )
     }
 
     func enableAllShipped(for kind: ProviderPermissionKind) {
@@ -169,9 +219,14 @@ final class PermissionsStore {
         persistCapabilities()
     }
 
+    /// Turning a provider on checks its default-on capabilities and leaves opt-in ones as they are;
+    /// turning it off clears every shipped capability.
     func setProviderEnabled(_ enabled: Bool, for kind: ProviderPermissionKind) {
         if enabled {
-            enableAllShipped(for: kind)
+            for id in defaultOnCapabilityIDs(for: kind) {
+                checkedCapabilityIDs.insert(id)
+            }
+            persistCapabilities()
         } else {
             disableAllShipped(for: kind)
         }
@@ -185,22 +240,31 @@ struct OSAccessGrantSnapshot: Equatable {
     var events: Bool
     var contacts: Bool
     var location: Bool
-    var notesFullDiskAccess: Bool
+    var fullDiskAccess: Bool
     var notesAutomationAllowsWrite: Bool
+    var messagesAutomationAllowsWrite: Bool
 
     init(from appStore: AppStore) {
         reminders = appStore.permissionStatus.grantsReadAccess
         events = appStore.calendarPermissionStatus.grantsReadAccess
         contacts = appStore.contactsPermissionStatus.grantsReadAccess
         location = appStore.locationPermissionStatus.grantsReadAccess
-        notesFullDiskAccess = appStore.notesFullDiskAccessStatus.grantsAccess
+        fullDiskAccess = appStore.fullDiskAccessStatus.grantsAccess
         notesAutomationAllowsWrite = !appStore.notesAutomationStatus.isDenied
+        messagesAutomationAllowsWrite = !appStore.messagesAutomationStatus.isDenied
     }
 
-    var notesGrant: NotesAccessGrant {
-        NotesAccessGrant(
-            fullDiskAccessGranted: notesFullDiskAccess,
+    var notesGrant: ScriptedAppAccessGrant {
+        ScriptedAppAccessGrant(
+            fullDiskAccessGranted: fullDiskAccess,
             automationAllowsWrite: notesAutomationAllowsWrite
+        )
+    }
+
+    var messagesGrant: ScriptedAppAccessGrant {
+        ScriptedAppAccessGrant(
+            fullDiskAccessGranted: fullDiskAccess,
+            automationAllowsWrite: messagesAutomationAllowsWrite
         )
     }
 }

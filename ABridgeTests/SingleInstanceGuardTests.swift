@@ -159,7 +159,7 @@ struct SingleInstanceGuardTests {
 
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         let action = AppLaunchGuard.evaluate(
             isRunningUnitTests: false,
@@ -188,7 +188,7 @@ struct SingleInstanceGuardTests {
 
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         let action = AppLaunchGuard.evaluate(
             isRunningUnitTests: false,

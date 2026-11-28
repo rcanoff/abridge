@@ -56,7 +56,7 @@ MCP client
           → Apple framework
 ```
 
-In ABridge, responses flow from the Swift payload through Rust `agent_shape` in `mcp/mod.rs` to the client. Swift adapters serialize framework objects; Rust selects summaries/details, omits internals, ranks local text, and separates binary content. Rust-native Notes and Mail bypass Swift for their own data and shape responses directly in `notes/shape.rs` and `mail/tools/shape.rs`; diagnostics also stays in Rust. See `docs/conventions.md` § JSON and payloads.
+In ABridge, responses flow from the Swift payload through Rust `agent_shape` in `mcp/mod.rs` to the client. Swift adapters serialize framework objects; Rust selects summaries/details, omits internals, ranks local text, and separates binary content. Rust-native Notes, Messages, and Mail bypass Swift for their own data and shape responses directly in `notes/shape.rs`, `messages/shape.rs`, and `mail/tools/shape.rs`; diagnostics also stays in Rust. See `docs/conventions.md` § JSON and payloads.
 
 ### Responsibility split
 
@@ -742,11 +742,15 @@ Rules:
 
 #### Rust-native providers
 
-The Swift-provider flow and framework-only boundaries in this guide apply to framework-backed providers. Two providers bypass `ProviderBridge` for their own data: Notes, because the app has no public framework, and Mail, because it speaks IMAP and SMTP to a remote server.
+The Swift-provider flow and framework-only boundaries in this guide apply to framework-backed providers. Three providers bypass `ProviderBridge` for their own data: Notes and Messages, because the apps have no public framework, and Mail, because it speaks IMAP and SMTP to a remote server.
 
-Notes routes directly from the Rust server to `rust/abridge_core/src/notes/`. Rust reads the app-owned SQLite store read-only, decodes note bodies and tables, and runs fixed JXA through `/usr/bin/osascript` for writes, with user input only in a JSON argv argument. Notes owns all mutations and iCloud sync. Rust may also run `/usr/bin/sips` for attachment image renditions; both tools have timeouts.
+Notes routes directly from the Rust server to `rust/abridge_core/src/notes/`. Rust reads the app-owned SQLite store read-only, decodes note bodies and tables, and runs fixed JXA through `/usr/bin/osascript` for writes, with user input only as JSON on the script's stdin. Notes owns all mutations and iCloud sync. Rust may also run `/usr/bin/sips` for attachment image renditions; both tools have timeouts.
 
-Swift only registers Notes, gates it on Full Disk Access and Automation, and presents the Permissions card. Notes uses temporary fixture stores/files instead of the bridge test seam. Root `AGENTS.md` and `docs/conventions.md` define its write-safety guards, permissions, agent-facing shapes, and attachment limits. Framework-backed providers keep their thin Swift adapters and Rust response shaping.
+Messages routes directly from the Rust server to `rust/abridge_core/src/messages/`. Rust reads `~/Library/Messages/chat.db` read-only, one read transaction per snapshot. It decodes the text Messages archives in `attributedBody` (`typedstream.rs`), folds tapbacks into the message they target (`rows.rs`), and ranks message text from an in-memory index (`search.rs`). `messages_send_message` runs one fixed JXA script (`script.rs`) with the request as JSON on stdin, then confirms the send by polling `chat.db` for the new outgoing rows (`send.rs`). Messages performs every send, and Rust never writes to its store. Contact names and Vision text come from the Swift providers through `ProviderBridge`, when those are enabled.
+
+Notes and Messages share one runner, `rust/abridge_core/src/osascript.rs`. `run_jxa` starts `/usr/bin/osascript -l JavaScript -e <fixed script>`, writes the input to stdin, and kills the child at its timeout. Each provider maps the runner's outcome to its own error codes.
+
+Swift only registers Notes and Messages, gates them on Full Disk Access and Automation, and presents their Permissions cards. One `FullDiskAccessService` probes both stores for the system-wide grant. One `AutomationService` per app (`AutomationTarget.notes`, `AutomationTarget.messages`) reads and requests Automation consent. `ScriptedAppCapabilityGate` decides which capability IDs reach the server: none without Full Disk Access, and no write capability once that app's Automation is denied. `messages.send` is opt-in (`CapabilityCatalog.optInCapabilityIDs`), so turning the Messages card on enables Read and Search only. Both providers use temporary fixture stores/files instead of the bridge test seam, and Messages a fake script runner for sends. Root `AGENTS.md` and `docs/conventions.md` define their write-safety guards, permissions, agent-facing shapes, and attachment limits. Framework-backed providers keep their thin Swift adapters and Rust response shaping.
 
 Mail routes directly from the Rust server to `rust/abridge_core/src/mail/`, which links three crates with one job each:
 
@@ -958,7 +962,7 @@ http://127.0.0.1:<port>/mcp
 - Swift stores the token in Keychain.
 - Swift injects the token into `ServerConfig` at startup.
 - Rust enforces bearer token auth on authenticated endpoints.
-- Requests without `Authorization: Bearer <token>` should fail with an auth error.
+- Requests without the token should fail with an auth error. The token arrives as `Authorization: Bearer <token>`, or as the last path segment of `POST /mcp/<token>` for clients whose setup command cannot send a header.
 
 ### Auth responsibilities
 
@@ -966,7 +970,7 @@ http://127.0.0.1:<port>/mcp
 |---------|-------|
 | Secure token storage | Swift |
 | Mail password and cache key storage | Swift |
-| Header parsing | Rust |
+| Header and path token parsing | Rust |
 | Token comparison | Rust |
 | Unauthorized response shape | Rust |
 | Token rotation UI | Swift |
@@ -991,6 +995,7 @@ The embedded Rust server should expose a small set of operational endpoints.
 | Path | Purpose |
 |------|---------|
 | `/mcp` | MCP HTTP endpoint |
+| `/mcp/<token>` | The same endpoint with the bearer token in the path, for clients that cannot send a header |
 | `/health` | Lightweight health check |
 | `/status` | Optional structured status payload for diagnostics |
 
@@ -1113,6 +1118,7 @@ Never discard the Rust error class at the Swift boundary. Translate it once, cen
 - Integration tests: `tests/` directory
 - Use mock provider bridges for server tests
 - Use the in-process IMAP/SMTP fake for mail tests
+- Use SQLite fixture stores for Notes and Messages tests, and a fake script runner for Messages sends
 - Run tests with `TZ=UTC`
 
 ---
@@ -1250,7 +1256,7 @@ Expected result: a successful health response such as `{"ok":true}`.
 
 ### Authenticated MCP request expectations
 
-MCP requests should require a bearer token header.
+MCP requests require the bearer token, in the `Authorization` header or as the last path segment (`/mcp/<token>`).
 
 Example:
 
@@ -1272,7 +1278,7 @@ Expected behavior:
 Development clients should be configured against a local HTTP URL, not a spawned binary. The exact MCP client config format varies, but the stable facts are:
 
 - endpoint points at `http://127.0.0.1:<port>/mcp`
-- auth uses a bearer token
+- auth uses a bearer token, in the `Authorization` header or, for a client that cannot send one, at the end of the address (`/mcp/<token>`)
 - the macOS app must be running before the client connects
 
 This template intentionally does not make Cursor, Claude Desktop, or other client-specific config snippets the primary usage model, because the architecture is app-hosted rather than tool-spawned.

@@ -20,17 +20,21 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.requestResult = .success(.authorized)
         location.requestResult = .success(.authorized)
 
-        let notesFullDisk = MockNotesFullDiskAccessService()
-        let notesAutomation = MockNotesAutomationService()
+        let fullDiskAccess = MockFullDiskAccessService()
+        let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
         notesAutomation.status = .notDetermined
-        let store = AppStore(
+        let messagesAutomation = MockAutomationService()
+        messagesAutomation.requestResult = .success(.granted)
+        messagesAutomation.status = .notDetermined
+        let store = TestStores.appStore(
             permissionService: reminders,
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            notesFullDiskAccessService: notesFullDisk,
-            notesAutomationService: notesAutomation
+            fullDiskAccessService: fullDiskAccess,
+            notesAutomationService: notesAutomation,
+            messagesAutomationService: messagesAutomation
         )
         store.refreshStatus()
 
@@ -43,7 +47,9 @@ struct AppStoreRequestAllPendingAccessTests {
         #expect(contacts.requestCallCount == 1)
         #expect(location.requestCallCount == 1)
         #expect(notesAutomation.requestCallCount == 1)
+        #expect(messagesAutomation.requestCallCount == 1)
         #expect(store.notesAutomationStatus == .granted)
+        #expect(store.messagesAutomationStatus == .granted)
         #expect(store.permissionStatus == .authorized)
         #expect(store.calendarPermissionStatus == .authorized)
         #expect(store.contactsPermissionStatus == .authorized)
@@ -66,16 +72,19 @@ struct AppStoreRequestAllPendingAccessTests {
         location.status = .restricted
         contacts.requestResult = .success(.authorized)
 
-        let notesFullDisk = MockNotesFullDiskAccessService()
-        let notesAutomation = MockNotesAutomationService()
+        let fullDiskAccess = MockFullDiskAccessService()
+        let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
-        let store = AppStore(
+        let messagesAutomation = MockAutomationService()
+        messagesAutomation.status = .granted
+        let store = TestStores.appStore(
             permissionService: reminders,
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            notesFullDiskAccessService: notesFullDisk,
-            notesAutomationService: notesAutomation
+            fullDiskAccessService: fullDiskAccess,
+            notesAutomationService: notesAutomation,
+            messagesAutomationService: messagesAutomation
         )
         store.refreshStatus()
 
@@ -86,6 +95,7 @@ struct AppStoreRequestAllPendingAccessTests {
         #expect(contacts.requestCallCount == 1)
         #expect(location.requestCallCount == 0)
         #expect(notesAutomation.requestCallCount == 0)
+        #expect(messagesAutomation.requestCallCount == 0)
         #expect(store.contactsPermissionStatus == .authorized)
     }
 
@@ -105,16 +115,19 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.requestResult = .success(.authorized)
         location.requestResult = .success(.authorized)
 
-        let notesFullDisk = MockNotesFullDiskAccessService()
-        let notesAutomation = MockNotesAutomationService()
+        let fullDiskAccess = MockFullDiskAccessService()
+        let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
-        let store = AppStore(
+        let messagesAutomation = MockAutomationService()
+        messagesAutomation.status = .notDetermined
+        let store = TestStores.appStore(
             permissionService: reminders,
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            notesFullDiskAccessService: notesFullDisk,
-            notesAutomationService: notesAutomation
+            fullDiskAccessService: fullDiskAccess,
+            notesAutomationService: notesAutomation,
+            messagesAutomationService: messagesAutomation
         )
         store.refreshStatus()
 
@@ -125,7 +138,43 @@ struct AppStoreRequestAllPendingAccessTests {
         #expect(contacts.requestCallCount == 0)
         #expect(location.requestCallCount == 0)
         #expect(notesAutomation.requestCallCount == 0)
+        #expect(messagesAutomation.requestCallCount == 0)
         #expect(store.lastError == "calendar blocked")
+    }
+
+    @Test
+    @MainActor
+    func requestAllPendingAccessStopsBeforeMessagesWhenNotesAutomationFails() async {
+        let reminders = MockRemindersPermissionService()
+        let events = MockEventsPermissionService()
+        let contacts = MockContactsPermissionService()
+        let location = MockLocationPermissionService()
+        reminders.status = .authorized
+        events.status = .authorized
+        contacts.status = .authorized
+        location.status = .authorized
+
+        let notesAutomation = MockAutomationService()
+        notesAutomation.status = .notDetermined
+        notesAutomation.requestResult = .failure(AutomationLaunchFailure(message: "Notes did not launch"))
+        let messagesAutomation = MockAutomationService()
+        messagesAutomation.status = .notDetermined
+        let store = TestStores.appStore(
+            permissionService: reminders,
+            eventsPermissionService: events,
+            contactsPermissionService: contacts,
+            locationPermissionService: location,
+            fullDiskAccessService: MockFullDiskAccessService(),
+            notesAutomationService: notesAutomation,
+            messagesAutomationService: messagesAutomation
+        )
+        store.refreshStatus()
+
+        await store.requestAllPendingAccess()
+
+        #expect(notesAutomation.requestCallCount == 1)
+        #expect(messagesAutomation.requestCallCount == 0)
+        #expect(store.lastError == "Notes did not launch")
     }
 
     @Test
@@ -140,16 +189,19 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.status = .restricted
         location.status = .authorized
 
-        let notesFullDisk = MockNotesFullDiskAccessService()
-        let notesAutomation = MockNotesAutomationService()
+        let fullDiskAccess = MockFullDiskAccessService()
+        let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
-        let store = AppStore(
+        let messagesAutomation = MockAutomationService()
+        messagesAutomation.requestResult = .success(.granted)
+        let store = TestStores.appStore(
             permissionService: reminders,
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            notesFullDiskAccessService: notesFullDisk,
-            notesAutomationService: notesAutomation
+            fullDiskAccessService: fullDiskAccess,
+            notesAutomationService: notesAutomation,
+            messagesAutomationService: messagesAutomation
         )
         store.refreshStatus()
 
@@ -162,6 +214,7 @@ struct AppStoreRequestAllPendingAccessTests {
         #expect(contacts.requestCallCount == 0)
         #expect(location.requestCallCount == 0)
         #expect(notesAutomation.requestCallCount == 0)
+        #expect(messagesAutomation.requestCallCount == 0)
     }
 
     @Test
@@ -182,18 +235,21 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.requestResult = .success(.authorized)
         location.requestResult = .success(.authorized)
 
-        let notesFullDisk = MockNotesFullDiskAccessService()
-        let notesAutomation = MockNotesAutomationService()
+        let fullDiskAccess = MockFullDiskAccessService()
+        let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
-        let store = AppStore(
+        let messagesAutomation = MockAutomationService()
+        messagesAutomation.requestResult = .success(.granted)
+        let store = TestStores.appStore(
             permissionService: reminders,
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            notesFullDiskAccessService: notesFullDisk,
-            notesAutomationService: notesAutomation
+            fullDiskAccessService: fullDiskAccess,
+            notesAutomationService: notesAutomation,
+            messagesAutomationService: messagesAutomation
         )
-        // Do not refresh — store remains .unknown, including Notes automation.
+        // Do not refresh — store remains .unknown, including Notes and Messages automation.
         #expect(store.hasPendingOSAccessRequest)
 
         await store.requestAllPendingAccess()
@@ -203,5 +259,14 @@ struct AppStoreRequestAllPendingAccessTests {
         #expect(contacts.requestCallCount == 1)
         #expect(location.requestCallCount == 1)
         #expect(notesAutomation.requestCallCount == 1)
+        #expect(messagesAutomation.requestCallCount == 1)
+    }
+}
+
+private struct AutomationLaunchFailure: LocalizedError {
+    let message: String
+
+    var errorDescription: String? {
+        message
     }
 }

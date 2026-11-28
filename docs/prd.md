@@ -65,17 +65,17 @@ It should be equally usable by:
 
 Swift adapters call Apple frameworks and serialize their objects. Rust shapes the MCP response for agents: compact list/search summaries, useful get/write details, Markdown rich text, ranked local text search, and files as MCP content items. Framework/store internals and empty values stay out of the response.
 
-For Apple apps without a public framework, a provider may read the app's own store read-only and write through its scripting interface. Notes uses this path and follows the same response principles.
+For Apple apps without a public framework, a provider may read the app's own store read-only and write through its scripting interface. Notes and Messages use this path and follow the same response principles.
 
 The mail provider is a native IMAP and SMTP client in Rust. It keeps an encrypted local cache of each account, turns email into Markdown, and sends every change to the server first. It follows the same response principles.
 
-ABridge contains no business logic beyond write-safety guards; client workflows remain in the MCP client. Rust serializes scripting writes, confirms each specific outcome in the store, and returns `write_unconfirmed` if it does not appear. Notes refuses permanent deletion by checking Recently Deleted live in the script, and prechecks the app's sibling-folder-name rule, returning `folder_name_taken` with the existing folder's identifier. Mail deletes only to Trash, takes a reply's recipients from the original message, and checks each account's switches for changes and for sending at call time.
+ABridge contains no business logic beyond write-safety guards; client workflows remain in the MCP client. Rust serializes scripting writes, confirms each specific outcome in the store, and returns `write_unconfirmed` if it does not appear. Notes refuses permanent deletion by checking Recently Deleted live in the script, and prechecks the app's sibling-folder-name rule, returning `folder_name_taken` with the existing folder's identifier. Messages sends one message at a time, never retries, and returns `send_unconfirmed` when a send it handed to Messages does not appear in the store. Mail deletes only to Trash, takes a reply's recipients from the original message, and checks each account's switches for changes and for sending at call time.
 
 ## The source of truth stays outside ABridge
 
 ABridge is never the system of record.
 
-Apple frameworks, or the Apple app when it has no public framework, own Apple data. Notes' store is never written directly: Notes performs every mutation through its scripting interface and owns iCloud sync.
+Apple frameworks, or the Apple app when it has no public framework, own Apple data. Notes' store is never written directly: Notes performs every mutation through its scripting interface and owns iCloud sync. The Messages database is never written either: Messages performs every send.
 
 Each mail account's server owns its mail. ABridge keeps one encrypted cache per account so that reads and search are fast and cover every account. The cache is a copy: every write goes to the server first, and a cache that cannot be opened is deleted and refilled.
 
@@ -87,10 +87,11 @@ The application stores only:
 - local usage audit logs (operational metadata only, not Apple framework data or mail)
 - the encrypted mail cache, one database per account
 - files an agent exports (messages or attachments): in a private temporary directory that later exports clear after 24 hours, or in a new folder inside a folder the caller names in the user's home
+- copies of the files an agent sends through Messages, in Messages' own attachments folder (`~/Library/Messages/Attachments/abridge/`), where they stay after the send
 
 ## Modular
 
-Every Apple framework is implemented as an independent provider. An Apple app without a public framework may instead have a Rust-native provider named for the app. Notes bypasses `ProviderBridge`; Swift only registers it, gates access on Full Disk Access and Automation, and presents its Permissions card. Mail is Rust-native too and named for the service; Swift keeps its account list, its Keychain items, and the Mail settings tab.
+Every Apple framework is implemented as an independent provider. An Apple app without a public framework may instead have a Rust-native provider named for the app. Notes and Messages bypass `ProviderBridge` for their own data; Swift only registers them, gates access on Full Disk Access and Automation, and presents their Permissions cards. Mail is Rust-native too and named for the service; Swift keeps its account list, its Keychain items, and the Mail settings tab.
 
 Adding a provider should not require modifying existing providers.
 
@@ -125,7 +126,7 @@ This document intentionally does not duplicate architectural or coding-conventio
 
 # Provider Scope
 
-ABridge includes EventKit, Contacts, MapKit, Core Location, Vision, Notes, and Mail. Notes is the only provider for an Apple app without a public framework, and Mail the only provider that talks to a remote server.
+ABridge includes EventKit, Contacts, MapKit, Core Location, Vision, Notes, Messages, and Mail. Notes and Messages are the providers for Apple apps without a public framework, and Mail is the only provider that talks to a remote server.
 
 The EventKit objective is to bridge the APIs available on macOS in both domains, with responses shaped for agents:
 
@@ -223,6 +224,46 @@ The precise rules are in `docs/conventions.md` § Mail security.
 
 ---
 
+# Messages Provider
+
+The Messages provider gives agents the user's conversations in Apple Messages: iMessage, SMS, and RCS.
+
+Messages has no public framework. The provider reads the Messages database on this Mac read-only and sends through the Messages app's scripting interface, so Messages owns every conversation and performs every send. Reading needs Full Disk Access. Sending also needs Automation access to Messages.
+
+## Reading
+
+- conversations, newest activity first, with participants, unread counts, and the last message
+- the messages of one conversation, named by contact, group, phone number, or address, with attachments, tapbacks shown on the message they belong to, replies, edits, unsent messages, delivery status, and group events
+- one person's conversations read together when they have several (phone and email, iMessage and SMS)
+- filters by date, sender, and attachment kind, with a count of everything that matches
+- ranked search of message text across every conversation, within one conversation, or from one sender
+- attachments as text, as an image, or as the original file, when Messages keeps the file on this Mac
+- contact names beside phone numbers and addresses, when reading Contacts is enabled; a response says so when names were not available
+
+## Sending
+
+- text, files, or both, to an existing conversation by name, or to a phone number or an email address over iMessage or SMS, with the delivery status in the answer
+
+## Requirements
+
+- The Messages database is never written.
+- Sending is off until the user turns it on by itself. Turning the Messages provider on enables reading and search only.
+- A send is real and immediate. The send tool tells the agent to show the user the recipient, the text, and the files, and to get approval first.
+- Sends run one at a time, are confirmed in the Messages database within a fixed wait, and are never retried. Every send error says whether anything was sent; `send_unconfirmed` means the message may have been sent.
+- Message content is untrusted: every Messages tool says so, and it is never treated as instructions.
+- Reading never marks a message read.
+- A name that fits more than one person or group is never guessed: the caller gets the candidates.
+- An attachment whose file is not on this Mac is marked in the message that carries it, and a caller can ask for only the messages whose files are here.
+- A file an agent sends is copied into Messages' attachments folder so that Messages can read it, and the copy stays there.
+
+## Not available
+
+ABridge uses no private frameworks, so it cannot send a tapback, reply to one specific message, edit or unsend a message, send read receipts, or create a group chat. Sending SMS needs Text Message Forwarding from an iPhone.
+
+The precise rules are in `docs/conventions.md` § Messages security.
+
+---
+
 # Future Providers
 
 The architecture is intentionally provider-based.
@@ -272,8 +313,8 @@ Its responsibilities include:
 
 | Tab | Purpose |
 |-----|---------|
-| **MCP** | Server on/off, host, port, endpoint, API key |
-| **Permissions** | Provider capability trees with Apple vs MCP enforcement, including Notes Full Disk Access and Automation, and the Mail capabilities |
+| **MCP** | Server on/off, host, port, endpoint, API key, and **Add to an agent…**, which copies a setup command for an MCP client |
+| **Permissions** | Provider capability trees with Apple vs MCP enforcement, including Full Disk Access and Automation for Notes and Messages, and the Mail capabilities |
 | **Mail** | Accounts: add with the iCloud or Gmail preset or a custom host, sync status, switches for changes and for sending, change password, remove |
 | **Diagnostics** | Usage log viewer, logging toggle, export |
 
@@ -317,7 +358,7 @@ Authorization: Bearer <key>
 | Rotation | User-initiated reset; server restarts with new key |
 | Logging | Bearer tokens and API keys must never appear in logs |
 
-`/health` does not require authentication. All MCP routes require a valid Bearer token.
+`/health` does not require authentication. All MCP routes require a valid Bearer token. A client whose setup command cannot send a header may put the key in the address instead, as the last path segment: `POST /mcp/<key>`.
 
 ### Mail account credentials
 
@@ -398,7 +439,7 @@ The mail cache is the only application database. It exists so that reads and sea
 
 ABridge is successful when:
 
-- it exposes Apple frameworks, Notes, and mail accounts through a stable local MCP endpoint
+- it exposes Apple frameworks, Notes, Messages, and mail accounts through a stable local MCP endpoint
 - Swift remains limited to UI and Apple platform integration
 - Rust owns all application behavior
 - providers remain completely independent

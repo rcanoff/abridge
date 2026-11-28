@@ -18,7 +18,7 @@ struct SettingsStoreTests {
         permissionMock.status = .authorized
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             permissionService: permissionMock
@@ -41,7 +41,7 @@ struct SettingsStoreTests {
 
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.performLaunchRestoreIfNeeded()
 
@@ -59,7 +59,7 @@ struct SettingsStoreTests {
 
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.performLaunchRestoreIfNeeded()
         await settingsStore.performLaunchRestoreIfNeeded()
@@ -86,7 +86,7 @@ struct SettingsStoreTests {
         // Mirror ABridgeApp.init() wiring — no SwiftUI views or onAppear callbacks.
         let appSettings = AppSettings(defaults: defaults)
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             permissionService: permissionMock
@@ -114,7 +114,7 @@ struct SettingsStoreTests {
         await mock.setStartError(ServerOperationError(message: "failed to bind server: port in use"))
         await mock.setRefreshResult(.stopped)
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         // Mirror ABridgeApp.init() launch task ordering.
         await settingsStore.performLaunchRestoreIfNeeded()
@@ -136,7 +136,7 @@ struct SettingsStoreTests {
 
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.resetBearerToken()
 
@@ -157,7 +157,7 @@ struct SettingsStoreTests {
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
         await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.resetBearerToken()
 
@@ -176,7 +176,7 @@ struct SettingsStoreTests {
 
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.resetBearerToken()
         #expect(settingsStore.tokenResetNotice != nil)
@@ -204,7 +204,7 @@ struct SettingsStoreTests {
         #expect(serverStore.runState == .running)
 
         await mock.setStartError(ServerOperationError(message: "failed to bind server: port in use"))
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.resetBearerToken()
 
@@ -224,7 +224,7 @@ struct SettingsStoreTests {
         let mock = MockServerService()
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: appSettings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
 
         await settingsStore.performLaunchRestoreIfNeeded()
         await settingsStore.applyMCPEnabledChange(true)

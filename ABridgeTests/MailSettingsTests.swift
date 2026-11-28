@@ -52,7 +52,7 @@ struct MailSettingsTests {
         settings.mailAccounts = [MailTestSupport.account()]
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(appSettings: settings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(appSettings: settings, serverStore: serverStore)
 
         await settingsStore.applyMailAccountsChange()
 
@@ -66,7 +66,10 @@ struct MailSettingsTests {
         let (settings, _) = MailTestSupport.isolatedSettings("MailSettingsTests.off")
         settings.mailAccounts = [MailTestSupport.account()]
         let mock = MockServerService()
-        let settingsStore = SettingsStore(appSettings: settings, serverStore: ServerStore(serverService: mock))
+        let settingsStore = TestStores.settingsStore(
+            appSettings: settings,
+            serverStore: ServerStore(serverService: mock)
+        )
 
         await settingsStore.applyMailAccountsChange()
 

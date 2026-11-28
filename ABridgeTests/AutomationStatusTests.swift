@@ -2,18 +2,18 @@
 import CoreServices
 import Testing
 
-@Suite("NotesAutomationStatus")
-struct NotesAutomationStatusTests {
+@Suite("AutomationStatus")
+struct AutomationStatusTests {
     @Test
     func mapNoErrorIsGranted() {
-        let status = NotesAutomationStatusMapper.map(noErr)
+        let status = AutomationStatusMapper.map(noErr)
         #expect(status == .granted)
         #expect(status.isDenied == false)
     }
 
     @Test
     func mapEventNotPermittedIsDenied() {
-        let status = NotesAutomationStatusMapper.map(OSStatus(errAEEventNotPermitted))
+        let status = AutomationStatusMapper.map(OSStatus(errAEEventNotPermitted))
         #expect(status == .denied)
         #expect(status.isDenied)
         #expect(status.displayName == "Denied")
@@ -21,20 +21,20 @@ struct NotesAutomationStatusTests {
 
     @Test
     func mapWouldRequireUserConsentIsNotDetermined() {
-        let status = NotesAutomationStatusMapper.map(OSStatus(errAEEventWouldRequireUserConsent))
+        let status = AutomationStatusMapper.map(OSStatus(errAEEventWouldRequireUserConsent))
         #expect(status == .notDetermined)
         #expect(status.displayName == "Not determined")
     }
 
     @Test
     func mapProcessNotFoundIsUnknown() {
-        let status = NotesAutomationStatusMapper.map(OSStatus(procNotFound))
+        let status = AutomationStatusMapper.map(OSStatus(procNotFound))
         #expect(status == .unknown)
-        #expect(status.displayName == "Notes not running")
+        #expect(status.displayName == "App not running")
     }
 
     @Test
     func mapUnexpectedStatusIsUnknown() {
-        #expect(NotesAutomationStatusMapper.map(-1) == .unknown)
+        #expect(AutomationStatusMapper.map(-1) == .unknown)
     }
 }

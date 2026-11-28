@@ -9,10 +9,11 @@ struct AppStoreTests {
     func refreshStatusUpdatesPermissionStatus() {
         let mock = MockRemindersPermissionService()
         mock.status = .denied
-        let store = AppStore(
+        let store = TestStores.appStore(
             permissionService: mock,
-            notesFullDiskAccessService: MockNotesFullDiskAccessService(),
-            notesAutomationService: MockNotesAutomationService()
+            fullDiskAccessService: MockFullDiskAccessService(),
+            notesAutomationService: MockAutomationService(),
+            messagesAutomationService: MockAutomationService()
         )
 
         store.refreshStatus()
@@ -26,7 +27,7 @@ struct AppStoreTests {
         let mock = MockRemindersPermissionService()
         mock.status = .notDetermined
         mock.requestResult = .success(.authorized)
-        let store = AppStore(permissionService: mock)
+        let store = TestStores.appStore(permissionService: mock)
 
         await store.requestAccess()
 
@@ -43,10 +44,11 @@ struct AppStoreTests {
         mock.requestResult = .failure(
             RemindersPermissionError.requestFailed("permission denied by user")
         )
-        let store = AppStore(
+        let store = TestStores.appStore(
             permissionService: mock,
-            notesFullDiskAccessService: MockNotesFullDiskAccessService(),
-            notesAutomationService: MockNotesAutomationService()
+            fullDiskAccessService: MockFullDiskAccessService(),
+            notesAutomationService: MockAutomationService(),
+            messagesAutomationService: MockAutomationService()
         )
 
         await store.requestAccess()
@@ -59,7 +61,7 @@ struct AppStoreTests {
     @MainActor
     func requestAccessTogglesLoadingState() async {
         let mock = BlockingRemindersPermissionService()
-        let store = AppStore(permissionService: mock)
+        let store = TestStores.appStore(permissionService: mock)
 
         let task = Task { await store.requestAccess() }
         await Task.yield()
@@ -77,7 +79,7 @@ struct AppStoreTests {
     func openRemindersPrivacySettingsClearsErrorOnSuccess() {
         let urlOpener = MockURLOpener()
         urlOpener.shouldSucceed = true
-        let store = AppStore(urlOpener: urlOpener)
+        let store = TestStores.appStore(urlOpener: urlOpener)
 
         store.openRemindersPrivacySettings()
 
@@ -89,10 +91,11 @@ struct AppStoreTests {
     @MainActor
     func refreshStatusKeepsGrantedAccessAfterRequestDespiteStaleEventKit() async {
         let service = StaleRemindersPermissionService()
-        let store = AppStore(
+        let store = TestStores.appStore(
             permissionService: service,
-            notesFullDiskAccessService: MockNotesFullDiskAccessService(),
-            notesAutomationService: MockNotesAutomationService()
+            fullDiskAccessService: MockFullDiskAccessService(),
+            notesAutomationService: MockAutomationService(),
+            messagesAutomationService: MockAutomationService()
         )
 
         await store.requestAccess()
@@ -107,7 +110,7 @@ struct AppStoreTests {
     func openRemindersPrivacySettingsSetsErrorOnFailure() {
         let urlOpener = MockURLOpener()
         urlOpener.shouldSucceed = false
-        let store = AppStore(urlOpener: urlOpener)
+        let store = TestStores.appStore(urlOpener: urlOpener)
 
         store.openRemindersPrivacySettings()
 
@@ -119,10 +122,11 @@ struct AppStoreTests {
     func refreshStatusUpdatesCalendarPermissionStatus() {
         let mock = MockEventsPermissionService()
         mock.status = .denied
-        let store = AppStore(
+        let store = TestStores.appStore(
             eventsPermissionService: mock,
-            notesFullDiskAccessService: MockNotesFullDiskAccessService(),
-            notesAutomationService: MockNotesAutomationService()
+            fullDiskAccessService: MockFullDiskAccessService(),
+            notesAutomationService: MockAutomationService(),
+            messagesAutomationService: MockAutomationService()
         )
 
         store.refreshStatus()
@@ -136,7 +140,7 @@ struct AppStoreTests {
         let mock = MockEventsPermissionService()
         mock.status = .notDetermined
         mock.requestResult = .success(.authorized)
-        let store = AppStore(eventsPermissionService: mock)
+        let store = TestStores.appStore(eventsPermissionService: mock)
 
         await store.requestCalendarAccess()
 
@@ -153,7 +157,7 @@ struct AppStoreTests {
         mock.requestResult = .failure(
             EventsPermissionError.requestFailed("permission denied by user")
         )
-        let store = AppStore(eventsPermissionService: mock)
+        let store = TestStores.appStore(eventsPermissionService: mock)
 
         await store.requestCalendarAccess()
 
@@ -166,7 +170,7 @@ struct AppStoreTests {
     func openCalendarPrivacySettingsClearsErrorOnSuccess() {
         let urlOpener = MockURLOpener()
         urlOpener.shouldSucceed = true
-        let store = AppStore(urlOpener: urlOpener)
+        let store = TestStores.appStore(urlOpener: urlOpener)
 
         store.openCalendarPrivacySettings()
 
@@ -179,7 +183,7 @@ struct AppStoreTests {
     func openCalendarPrivacySettingsSetsErrorOnFailure() {
         let urlOpener = MockURLOpener()
         urlOpener.shouldSucceed = false
-        let store = AppStore(urlOpener: urlOpener)
+        let store = TestStores.appStore(urlOpener: urlOpener)
 
         store.openCalendarPrivacySettings()
 

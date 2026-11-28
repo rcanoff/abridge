@@ -1,0 +1,631 @@
+//! `messages_send_message` against fixture stores, with a fake script runner that writes the rows Messages would.
+//! Never runs osascript or reaches the real Messages app.
+
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use super::fixture::{DIRECT, Fixture, JORDAN, Msg, insert_message, sample_store};
+use super::osascript::{ScriptOutcome, set_runner_for_test};
+use super::send::{MAX_FILES, set_test_budget};
+use super::{Context, MessagesError, call_with_store};
+
+static SENT_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+/// What the fake Messages does with an accepted request.
+#[derive(Clone, Copy)]
+enum Fake {
+  /// Writes one outgoing row per part.
+  Deliver,
+  /// Writes the rows with an error code.
+  Fail,
+  /// Accepts and writes nothing.
+  Silent,
+  /// Writes the rows, not yet marked sent.
+  Pending,
+  /// Writes the rows marked sent, never delivered.
+  SentOnly,
+  /// The first part waits to be sent; every later part is marked failed.
+  FirstPendingRestFailed,
+  /// osascript times out after only the first part reached the store.
+  TimeoutPartial,
+  /// osascript times out and nothing reaches the store (an unanswered consent prompt).
+  TimeoutSilent,
+  /// osascript times out, but the rows appear.
+  TimeoutDeliver,
+  /// Accepts, then the store disappears before confirmation.
+  RemoveStore,
+  /// Reports the outcome without writing anything.
+  Report(fn() -> ScriptOutcome),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RowState {
+  Delivered,
+  Failed,
+  Pending,
+  Sent,
+  FirstPendingRestFailed,
+}
+
+struct Runner {
+  calls: Arc<AtomicUsize>,
+  requests: Arc<std::sync::Mutex<Vec<Value>>>,
+  _guard: super::osascript::RunnerGuard,
+}
+
+impl Runner {
+  fn calls(&self) -> usize {
+    self.calls.load(Ordering::SeqCst)
+  }
+
+  fn request(&self) -> Value {
+    self
+      .requests
+      .lock()
+      .ok()
+      .and_then(|list| list.last().cloned())
+      .unwrap_or_default()
+  }
+}
+
+fn fake(store: &Fixture, behavior: Fake) -> Runner {
+  let calls = Arc::new(AtomicUsize::new(0));
+  let requests = Arc::new(std::sync::Mutex::new(Vec::new()));
+  let path = store.path.clone();
+  let (seen, recorded) = (Arc::clone(&calls), Arc::clone(&requests));
+  let guard = set_runner_for_test(move |request: &Value| -> Result<ScriptOutcome, MessagesError> {
+    seen.fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut list) = recorded.lock() {
+      list.push(request.clone());
+    }
+    let parts = usize::from(request["text"].is_string()) + request["files"].as_array().map_or(0, Vec::len);
+    match behavior {
+      Fake::Report(outcome) => return Ok(outcome()),
+      Fake::Silent => {}
+      Fake::TimeoutSilent => return Ok(ScriptOutcome::TimedOut),
+      Fake::TimeoutDeliver => {
+        write_rows(&path, request, parts, RowState::Delivered);
+        return Ok(ScriptOutcome::TimedOut);
+      }
+      Fake::RemoveStore => {
+        let _ = std::fs::remove_file(&path);
+      }
+      Fake::Deliver => write_rows(&path, request, parts, RowState::Delivered),
+      Fake::Fail => write_rows(&path, request, parts, RowState::Failed),
+      Fake::Pending => write_rows(&path, request, parts, RowState::Pending),
+      Fake::SentOnly => write_rows(&path, request, parts, RowState::Sent),
+      Fake::FirstPendingRestFailed => write_rows(&path, request, parts, RowState::FirstPendingRestFailed),
+      Fake::TimeoutPartial => {
+        write_rows(&path, request, 1, RowState::Pending);
+        return Ok(ScriptOutcome::TimedOut);
+      }
+    }
+    Ok(ScriptOutcome::Accepted { sent: parts as u64 })
+  });
+  Runner {
+    calls,
+    requests,
+    _guard: guard,
+  }
+}
+
+fn write_rows(path: &Path, request: &Value, parts: usize, state: RowState) {
+  let conn = Connection::open(path).expect("open fixture");
+  let chat = match request["chat_guid"].as_str() {
+    Some(guid) => conn
+      .query_row("SELECT ROWID FROM chat WHERE guid = ?1", params![guid], |row| {
+        row.get(0)
+      })
+      .expect("chat"),
+    None => new_direct_chat(&conn, request["to"].as_str().unwrap_or_default(), &request["service"]),
+  };
+  let chat_service: String = conn
+    .query_row("SELECT service_name FROM chat WHERE ROWID = ?1", params![chat], |row| {
+      row.get(0)
+    })
+    .unwrap_or_else(|_| "iMessage".to_owned());
+  let texts: Vec<String> = request["text"]
+    .as_str()
+    .map(str::to_owned)
+    .into_iter()
+    .chain(std::iter::repeat_n(
+      "\u{FFFC}".to_owned(),
+      parts.saturating_sub(usize::from(request["text"].is_string())),
+    ))
+    .collect();
+  for (index, text) in texts.iter().enumerate() {
+    let state = match state {
+      RowState::FirstPendingRestFailed if index == 0 => RowState::Pending,
+      RowState::FirstPendingRestFailed => RowState::Failed,
+      other => other,
+    };
+    let guid = format!("SENT-{chat}-{index}-{}", SENT_COUNTER.fetch_add(1, Ordering::SeqCst));
+    insert_message(
+      &conn,
+      &Msg {
+        guid: &guid,
+        chat,
+        text: Some(text),
+        minute: 100 + index as i64,
+        from_me: true,
+        delivered: state == RowState::Delivered,
+        error: if state == RowState::Failed { 22 } else { 0 },
+        pending: state == RowState::Pending,
+        service: &chat_service,
+        ..Msg::default()
+      },
+    );
+  }
+}
+
+fn new_direct_chat(conn: &Connection, handle: &str, service: &Value) -> i64 {
+  let service = if service == "sms" { "SMS" } else { "iMessage" };
+  let existing: Option<i64> = conn
+    .query_row(
+      "SELECT chj.chat_id FROM chat_handle_join chj JOIN handle h ON h.ROWID = chj.handle_id \
+       JOIN chat c ON c.ROWID = chj.chat_id WHERE h.id = ?1 AND h.service = ?2 AND c.style = 45 LIMIT 1",
+      params![handle, service],
+      |row| row.get(0),
+    )
+    .ok();
+  if let Some(chat) = existing {
+    return chat;
+  }
+  conn
+    .execute(
+      "INSERT INTO handle (id, service) VALUES (?1, ?2)",
+      params![handle, service],
+    )
+    .expect("handle");
+  let handle_rowid = conn.last_insert_rowid();
+  conn
+    .execute(
+      "INSERT INTO chat (guid, style, service_name, chat_identifier) VALUES (?1, 45, ?2, ?3)",
+      params![format!("{service};-;{handle}"), service, handle],
+    )
+    .expect("chat");
+  let chat = conn.last_insert_rowid();
+  conn
+    .execute(
+      "INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?1, ?2)",
+      params![chat, handle_rowid],
+    )
+    .expect("chat handle");
+  chat
+}
+
+/// A scripted outcome, the error code it maps to, and words its message must contain.
+type FailureCase = (fn() -> ScriptOutcome, &'static str, &'static str);
+
+fn send(store: &Fixture, arguments: Value) -> Result<Value, MessagesError> {
+  call_with_store(&store.path, "send_message", &arguments, &Context::store_only()).map(|output| output.payload)
+}
+
+fn home_file(store: &Fixture, name: &str, bytes: &[u8]) -> PathBuf {
+  let path = store
+    .path
+    .parent()
+    .and_then(Path::parent)
+    .and_then(Path::parent)
+    .map(|home| home.join(name))
+    .expect("home");
+  std::fs::write(&path, bytes).expect("write file");
+  path
+}
+
+#[test]
+fn sends_text_to_a_chat_and_returns_the_sent_message() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::Deliver);
+  let sent = send(&store, json!({ "chat_identifier": DIRECT, "text": "On my way" })).expect("sent");
+  assert_eq!(runner.calls(), 1);
+  assert_eq!(
+    runner.request(),
+    json!({ "chat_guid": DIRECT, "text": "On my way", "files": [], "service": null })
+  );
+  assert_eq!(sent["chat"]["chat_identifier"], DIRECT);
+  let messages = sent["messages"].as_array().expect("messages");
+  assert_eq!(messages.len(), 1);
+  assert_eq!(messages[0]["text"], "On my way");
+  assert_eq!(messages[0]["from_me"], true);
+  assert_eq!(messages[0]["status"], "delivered");
+}
+
+#[test]
+fn sends_text_and_a_staged_file_to_a_new_recipient() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::Deliver);
+  let file = home_file(&store, "receipt.pdf", b"%PDF-1.4 fixture");
+  let sent = send(
+    &store,
+    json!({ "to": "+1 (555) 555-0199", "service": "sms", "text": "Receipt attached", "file_paths": [file] }),
+  )
+  .expect("sent");
+  let request = runner.request();
+  assert_eq!(request["to"], "+15555550199");
+  assert_eq!(request["service"], "sms");
+  let staged = request["files"][0].as_str().unwrap_or_default().to_owned();
+  assert!(staged.contains("/Library/Messages/Attachments/abridge/"), "{staged}");
+  assert!(staged.ends_with("/receipt.pdf"));
+  assert_eq!(
+    std::fs::read(&staged).ok().as_deref(),
+    Some(b"%PDF-1.4 fixture".as_slice())
+  );
+  assert_eq!(sent["messages"].as_array().map(Vec::len), Some(2));
+  assert_eq!(sent["chat"]["chat_identifier"], "SMS;-;+15555550199");
+  assert_eq!(sent["chat"]["kind"], "direct");
+}
+
+#[test]
+fn a_row_marked_with_an_error_is_send_failed() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::Fail);
+  let error = send(&store, json!({ "to": JORDAN, "text": "Running late" })).expect_err("failed");
+  assert_eq!(error.code, "send_failed");
+  assert!(
+    error.message.contains("not delivered") && error.message.contains("0 part(s) were sent"),
+    "{}",
+    error.message
+  );
+}
+
+#[test]
+fn rows_that_never_appear_are_send_unconfirmed() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::Silent);
+  let _budget = set_test_budget(Duration::ZERO);
+  let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect_err("unconfirmed");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(error.message.contains("may have been sent") && error.message.contains("messages_list_messages"));
+}
+
+#[test]
+fn an_older_outgoing_row_does_not_confirm_a_new_send() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::Silent);
+  let _budget = set_test_budget(Duration::ZERO);
+  // The fixture already has outgoing rows in this chat; only rows after the baseline count.
+  let error = send(&store, json!({ "to": JORDAN, "text": "Running late" })).expect_err("unconfirmed");
+  assert_eq!(error.code, "send_unconfirmed");
+}
+
+#[test]
+fn maps_script_failures() {
+  let store = sample_store();
+  let cases: [FailureCase; 4] = [
+    (
+      || ScriptOutcome::NotStarted {
+        number: -1743,
+        no_account: false,
+      },
+      "automation_denied",
+      "Nothing was sent",
+    ),
+    (
+      || ScriptOutcome::NotStarted {
+        number: 0,
+        no_account: true,
+      },
+      "service_unavailable",
+      "nothing was sent",
+    ),
+    (
+      || ScriptOutcome::NotStarted {
+        number: -1728,
+        no_account: false,
+      },
+      "chat_not_found",
+      "nothing was sent",
+    ),
+    (
+      || ScriptOutcome::DispatchFailed { number: -1708, sent: 0 },
+      "send_unconfirmed",
+      "may have been sent",
+    ),
+  ];
+  for (outcome, code, says) in cases {
+    let _runner = fake(&store, Fake::Report(outcome));
+    let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hi" })).expect_err(code);
+    assert_eq!(error.code, code);
+    assert!(error.message.contains(says), "{}", error.message);
+  }
+  let denied = super::osascript::automation_denied();
+  assert!(denied.message.contains("Automation") && denied.message.contains("Messages"));
+}
+
+#[test]
+fn rejects_bad_requests_before_running_the_script() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::Deliver);
+  let file = home_file(&store, "note.txt", b"hi");
+  let directory = store.path.parent().map(Path::to_path_buf).unwrap_or_default();
+  let too_many: Vec<&PathBuf> = std::iter::repeat_n(&file, MAX_FILES + 1).collect();
+  let bad = [
+    json!({ "text": "Hi" }),
+    json!({ "chat_identifier": DIRECT, "to": JORDAN, "text": "Hi" }),
+    json!({ "chat_identifier": DIRECT }),
+    json!({ "chat_identifier": DIRECT, "text": "   " }),
+    json!({ "to": "not a number", "text": "Hi" }),
+    json!({ "to": JORDAN, "text": "Hi", "service": "fax" }),
+    json!({ "to": JORDAN, "file_paths": ["relative.txt"] }),
+    json!({ "to": JORDAN, "file_paths": ["/nonexistent/abridge/file.txt"] }),
+    json!({ "to": JORDAN, "file_paths": [directory] }),
+    json!({ "to": JORDAN, "file_paths": too_many }),
+    json!({ "to": JORDAN, "text": "x".repeat(super::send::MAX_TEXT_CHARS + 1) }),
+  ];
+  for arguments in bad {
+    let error = send(&store, arguments.clone()).expect_err("invalid");
+    assert_eq!(error.code, "invalid_arguments", "{arguments}");
+    assert!(error.message.contains("nothing was sent"), "{}", error.message);
+  }
+  let missing = send(&store, json!({ "chat_identifier": "iMessage;-;nobody", "text": "Hi" })).expect_err("missing");
+  assert_eq!(missing.code, "chat_not_found");
+  assert_eq!(runner.calls(), 0);
+}
+
+#[test]
+fn a_store_error_before_the_script_says_nothing_was_sent() {
+  let missing = std::env::temp_dir().join("abridge-messages-send-missing/Library/Messages/chat.db");
+  let error = call_with_store(
+    &missing,
+    "send_message",
+    &json!({ "to": JORDAN, "text": "Hi" }),
+    &Context::store_only(),
+  )
+  .expect_err("missing store");
+  assert_eq!(error.code, "messages_store_not_found");
+  assert!(error.message.ends_with("nothing was sent"), "{}", error.message);
+}
+
+#[test]
+fn a_store_error_after_acceptance_is_send_unconfirmed() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::RemoveStore);
+  let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hi" })).expect_err("unconfirmed");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(
+    error.message.contains("may have been sent") && error.message.contains("messages_list_messages"),
+    "{}",
+    error.message
+  );
+}
+
+#[test]
+fn a_failed_staging_removes_the_copies_already_made() {
+  let store = sample_store();
+  let first = home_file(&store, "first.txt", b"one");
+  let gone = store.path.with_file_name("missing-second.txt");
+  let error = super::send::stage_files(&store.path, &[first, gone]).expect_err("second copy fails");
+  assert_eq!(error.code, "send_failed");
+  assert!(error.message.contains("nothing was sent"));
+  let root = store
+    .path
+    .parent()
+    .map(|messages| messages.join("Attachments/abridge"))
+    .expect("root");
+  let left = std::fs::read_dir(&root).map(|entries| entries.count()).unwrap_or(0);
+  assert_eq!(left, 0, "staged folders must be removed");
+}
+
+#[test]
+fn a_send_reports_sending_until_messages_marks_it() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::Pending);
+  let _budget = set_test_budget(Duration::ZERO);
+  let sent = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect("sent");
+  assert_eq!(sent["messages"][0]["status"], "sending");
+}
+
+#[test]
+fn a_timeout_still_confirms_a_row_that_appeared() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::TimeoutDeliver);
+  let sent = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect("confirmed after timeout");
+  assert_eq!(sent["messages"][0]["status"], "delivered");
+}
+
+#[test]
+fn a_timeout_without_a_row_names_the_permission_prompt() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::TimeoutSilent);
+  let _budget = set_test_budget(Duration::ZERO);
+  let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect_err("unconfirmed");
+  assert_eq!(error.code, "send_unconfirmed");
+  for words in [
+    "permission",
+    "prompt",
+    "may still have been sent",
+    "messages_list_messages",
+  ] {
+    assert!(error.message.contains(words), "{words}: {}", error.message);
+  }
+}
+
+#[test]
+fn sends_to_a_chat_by_name_and_refuses_ambiguous_names() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::Deliver);
+  let sent = send(&store, json!({ "chat_name": "(555) 555-0101", "text": "Hi" })).expect("sent by handle");
+  assert_eq!(runner.request()["chat_guid"], DIRECT);
+  assert_eq!(sent["chat"]["chat_identifier"], DIRECT);
+  assert_eq!(sent["chat"]["participants"][0]["handle"], JORDAN);
+  assert!(sent["names_note"].as_str().is_some());
+
+  let conn = Connection::open(&store.path).expect("open fixture");
+  let sms_chat = new_direct_chat(&conn, "+15555550101", &json!("sms"));
+  insert_message(
+    &conn,
+    &Msg {
+      guid: "SMS-JORDAN-1",
+      chat: sms_chat,
+      text: Some("Old SMS thread"),
+      minute: 200,
+      service: "SMS",
+      ..Msg::default()
+    },
+  );
+  conn
+    .execute(
+      "INSERT INTO chat (guid, style, service_name, display_name, chat_identifier) \
+       VALUES ('iMessage;+;chat-trip-2', 43, 'iMessage', 'Trip Crew', 'chat-trip-2')",
+      [],
+    )
+    .expect("second group");
+  let second_group = conn.last_insert_rowid();
+  insert_message(
+    &conn,
+    &Msg {
+      guid: "TRIP-2-1",
+      chat: second_group,
+      handle: 2,
+      text: Some("Another trip"),
+      minute: 61,
+      ..Msg::default()
+    },
+  );
+  drop(conn);
+  // One handle on iMessage and SMS is one person: the send goes to the most recently active chat.
+  let sent = send(&store, json!({ "chat_name": "+1 555 555 0101", "text": "Hi again" })).expect("most recent chat");
+  assert_eq!(runner.request()["chat_guid"], "SMS;-;+15555550101");
+  assert_eq!(sent["chat"]["chat_identifier"], "SMS;-;+15555550101");
+  assert_eq!(sent["chat"]["service"], "sms");
+  assert_eq!(sent["chat"]["participants"][0]["handle"], JORDAN);
+
+  let before = runner.calls();
+  let error = send(&store, json!({ "chat_name": "Trip Crew", "text": "Hi" })).expect_err("two groups");
+  assert_eq!(error.code, "chat_name_ambiguous");
+  assert!(error.message.ends_with("nothing was sent"), "{}", error.message);
+  assert_eq!(error.json()["candidates"].as_array().map(Vec::len), Some(2));
+  let error = send(&store, json!({ "chat_name": "Nobody Here", "text": "Hi" })).expect_err("no chat");
+  assert_eq!(error.code, "chat_not_found");
+  assert!(error.message.ends_with("nothing was sent"));
+  let both = send(&store, json!({ "chat_name": "Trip Crew", "to": JORDAN, "text": "Hi" })).expect_err("both");
+  assert_eq!(both.code, "invalid_arguments");
+  assert_eq!(runner.calls(), before, "nothing reached Messages");
+}
+
+#[test]
+fn service_narrows_a_named_persons_chats() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::Deliver);
+  let conn = Connection::open(&store.path).expect("open fixture");
+  let sms_chat = new_direct_chat(&conn, "+15555550101", &json!("sms"));
+  insert_message(
+    &conn,
+    &Msg {
+      guid: "SMS-JORDAN-2",
+      chat: sms_chat,
+      text: Some("Newer SMS thread"),
+      minute: 300,
+      service: "SMS",
+      ..Msg::default()
+    },
+  );
+  drop(conn);
+  // The SMS chat is the most recent, but service imessage picks the iMessage chat.
+  send(
+    &store,
+    json!({ "chat_name": "+15555550101", "service": "imessage", "text": "On iMessage" }),
+  )
+  .expect("imessage chat");
+  assert_eq!(runner.request()["chat_guid"], DIRECT);
+  send(
+    &store,
+    json!({ "chat_identifier": DIRECT, "service": "imessage", "text": "Same service" }),
+  )
+  .expect("matching service");
+  let before = runner.calls();
+  let mismatch = send(
+    &store,
+    json!({ "chat_identifier": DIRECT, "service": "sms", "text": "Hi" }),
+  )
+  .expect_err("other");
+  assert_eq!(mismatch.code, "chat_service_mismatch");
+  assert!(mismatch.message.contains("this chat uses imessage") && mismatch.message.ends_with("nothing was sent"));
+  let none = send(
+    &store,
+    json!({ "chat_name": "Trip Crew", "service": "sms", "text": "Hi" }),
+  )
+  .expect_err("no sms");
+  assert_eq!(none.code, "chat_service_mismatch");
+  assert!(none.message.contains("their chats use imessage"), "{}", none.message);
+  assert_eq!(runner.calls(), before, "nothing reached Messages");
+}
+
+#[test]
+fn an_imessage_send_waits_for_delivery_and_sms_stops_at_sent() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::SentOnly);
+  // Delivery wait is the test budget (2 s): iMessage waits it out; SMS returns at once.
+  let _budget = set_test_budget(Duration::from_secs(2));
+  let started = std::time::Instant::now();
+  let sent = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect("sent");
+  assert_eq!(sent["messages"][0]["status"], "sent");
+  assert!(
+    started.elapsed() >= Duration::from_secs(2),
+    "iMessage waited for delivery"
+  );
+  let started = std::time::Instant::now();
+  let sms = send(
+    &store,
+    json!({ "chat_identifier": super::fixture::SMS, "text": "Hello" }),
+  )
+  .expect("sms");
+  assert_eq!(sms["messages"][0]["status"], "sent");
+  assert!(started.elapsed() < Duration::from_secs(2), "SMS stops at sent");
+}
+
+#[test]
+fn a_store_that_fails_after_the_row_appears_still_ends() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::Pending);
+  let _budget = set_test_budget(Duration::from_millis(200));
+  // The baseline read and the first confirmation read succeed; every later read fails as a locked store.
+  let faults = super::store::fail_snapshots_after(2);
+  let sent = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect("last good read");
+  assert_eq!(sent["messages"][0]["status"], "sending");
+  assert_eq!(sent["messages"][0]["text"], "Hello");
+  drop(faults);
+
+  let _faults = super::store::fail_snapshots_after(1);
+  let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Again" })).expect_err("never read");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(error.message.contains("may have been sent"));
+}
+
+#[test]
+fn a_failed_part_in_any_good_read_wins() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::FirstPendingRestFailed);
+  let _budget = set_test_budget(Duration::from_millis(200));
+  let file = home_file(&store, "card.txt", b"card");
+  // The first confirmation read shows the failed part; every later read fails.
+  let _faults = super::store::fail_snapshots_after(2);
+  let error = send(
+    &store,
+    json!({ "chat_identifier": DIRECT, "text": "Hello", "file_paths": [file] }),
+  )
+  .expect_err("a part failed");
+  assert_eq!(error.code, "send_failed");
+  assert!(error.message.contains("not delivered"), "{}", error.message);
+}
+
+#[test]
+fn a_timeout_after_rows_appeared_does_not_blame_a_permission_prompt() {
+  let store = sample_store();
+  let _runner = fake(&store, Fake::TimeoutPartial);
+  let _budget = set_test_budget(Duration::ZERO);
+  let file = home_file(&store, "card.txt", b"card");
+  let error = send(
+    &store,
+    json!({ "chat_identifier": DIRECT, "text": "Hello", "file_paths": [file] }),
+  )
+  .expect_err("one part missing");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(!error.message.contains("permission prompt"), "{}", error.message);
+  assert!(error.message.contains("1 of 2 part(s)"), "{}", error.message);
+}

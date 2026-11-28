@@ -72,11 +72,14 @@ struct PermissionsSettingsView: View {
             previousOSGrants.location = true
             applyAfterMutation()
         }
-        .onChange(of: appStore.notesFullDiskAccessStatus.grantsAccess) { _, _ in
-            reapplyIfNotesGrantChanged()
+        .onChange(of: appStore.fullDiskAccessStatus.grantsAccess) { _, _ in
+            reapplyIfScriptedAppGrantChanged()
         }
         .onChange(of: appStore.notesAutomationStatus.isDenied) { _, _ in
-            reapplyIfNotesGrantChanged()
+            reapplyIfScriptedAppGrantChanged()
+        }
+        .onChange(of: appStore.messagesAutomationStatus.isDenied) { _, _ in
+            reapplyIfScriptedAppGrantChanged()
         }
         .safeAreaInset(edge: .bottom) {
             if let lastError = appStore.lastError {
@@ -137,6 +140,8 @@ struct PermissionsSettingsView: View {
             [(header: nil, items: CapabilityCatalog.contactsCapabilities.filter(\.shipped))]
         case .notes:
             [(header: nil, items: CapabilityCatalog.notesCapabilities.filter(\.shipped))]
+        case .messages:
+            [(header: nil, items: CapabilityCatalog.messagesCapabilities.filter(\.shipped))]
         case .mapkit:
             [(header: nil, items: CapabilityCatalog.mapkitCapabilities.filter(\.shipped))]
         case .corelocation:
@@ -154,6 +159,7 @@ struct PermissionsSettingsView: View {
         case .calendarsAndEvents: calendarsOSWiring
         case .contacts: contactsOSWiring
         case .notes: notesFullDiskAccessOSWiring
+        case .messages: messagesFullDiskAccessOSWiring
         case .mapkit: mapkitOSWiring
         case .corelocation: corelocationOSWiring
         case .vision: visionOSWiring
@@ -161,7 +167,7 @@ struct PermissionsSettingsView: View {
         }
     }
 
-    private func osAccessLabel(granted: Bool, displayName: String) -> String {
+    func osAccessLabel(granted: Bool, displayName: String) -> String {
         granted ? "Granted" : displayName
     }
 
@@ -213,34 +219,46 @@ struct PermissionsSettingsView: View {
                 eventsAuthorized: appStore.calendarPermissionStatus.grantsReadAccess,
                 contactsAuthorized: appStore.contactsPermissionStatus.grantsReadAccess,
                 locationAuthorized: appStore.locationPermissionStatus.grantsReadAccess,
-                notesFullDiskAccessGranted: appStore.notesFullDiskAccessStatus.grantsAccess,
-                notesAutomationDenied: appStore.notesAutomationStatus.isDenied
+                fullDiskAccessGranted: appStore.fullDiskAccessStatus.grantsAccess,
+                notesAutomationDenied: appStore.notesAutomationStatus.isDenied,
+                messagesAutomationDenied: appStore.messagesAutomationStatus.isDenied
             )
         }
     }
 
-    /// Re-send saved caps when Full Disk Access or Automation changes in either direction.
-    private func reapplyIfNotesGrantChanged() {
+    /// Re-send saved caps when Full Disk Access or a scripted app's Automation changes in either direction.
+    private func reapplyIfScriptedAppGrantChanged() {
         let current = OSAccessGrantSnapshot(from: appStore)
-        let notesGrantChanged = notesGrantChanged(from: previousOSGrants, to: current)
-        previousOSGrants.notesFullDiskAccess = current.notesFullDiskAccess
+        let grantChanged = scriptedAppGrantChanged(from: previousOSGrants, to: current)
+        previousOSGrants.fullDiskAccess = current.fullDiskAccess
         previousOSGrants.notesAutomationAllowsWrite = current.notesAutomationAllowsWrite
-        guard notesGrantChanged else { return }
+        previousOSGrants.messagesAutomationAllowsWrite = current.messagesAutomationAllowsWrite
+        guard grantChanged else { return }
         applyAfterMutation()
     }
 
-    private func notesGrantChanged(from previous: OSAccessGrantSnapshot, to current: OSAccessGrantSnapshot) -> Bool {
-        NotesAccessGrantReconciliation.shouldReapply(
+    private func scriptedAppGrantChanged(
+        from previous: OSAccessGrantSnapshot,
+        to current: OSAccessGrantSnapshot
+    ) -> Bool {
+        let notesChanged = ScriptedAppAccessGrantReconciliation.shouldReapply(
             previous: previous.notesGrant,
             current: current.notesGrant,
-            requiresNotesAccess: permissionsStore.requiresAppleNotesAccess,
-            requiresNotesWriteAccess: permissionsStore.requiresAppleNotesWriteAccess
+            requiresAccess: permissionsStore.requiresAppleNotesAccess,
+            requiresWriteAccess: permissionsStore.requiresAppleNotesWriteAccess
         )
+        let messagesChanged = ScriptedAppAccessGrantReconciliation.shouldReapply(
+            previous: previous.messagesGrant,
+            current: current.messagesGrant,
+            requiresAccess: permissionsStore.requiresAppleMessagesAccess,
+            requiresWriteAccess: permissionsStore.requiresAppleMessagesWriteAccess
+        )
+        return notesChanged || messagesChanged
     }
 
     /// Refresh TCC status, then apply saved MCP caps when any required OS access newly became granted
-    /// (e.g. user returned from System Settings), and whenever the effective Notes grant changes in
-    /// either direction. Covers cases where SwiftUI `.onChange` may not fire.
+    /// (e.g. user returned from System Settings), and whenever the effective Notes or Messages grant
+    /// changes in either direction. Covers cases where SwiftUI `.onChange` may not fire.
     private func refreshStatusAndReapplyIfAccessGranted() {
         appStore.refreshStatus()
         let current = OSAccessGrantSnapshot(from: appStore)
@@ -249,9 +267,9 @@ struct PermissionsSettingsView: View {
                 || (!previousOSGrants.events && current.events && permissionsStore.requiresCalendarAccess)
                 || (!previousOSGrants.contacts && current.contacts && permissionsStore.requiresAppleContactsAccess)
                 || (!previousOSGrants.location && current.location && permissionsStore.requiresAppleLocationAccess)
-        let notesGrantChanged = notesGrantChanged(from: previousOSGrants, to: current)
+        let grantChanged = scriptedAppGrantChanged(from: previousOSGrants, to: current)
         previousOSGrants = current
-        guard becameAuthorized || notesGrantChanged else { return }
+        guard becameAuthorized || grantChanged else { return }
         applyAfterMutation()
     }
 }
@@ -343,45 +361,5 @@ private extension PermissionsSettingsView {
             onRequest: {},
             onOpenSettings: {}
         )
-    }
-
-    func secondaryOSAccess(for kind: ProviderPermissionKind) -> ProviderSecondaryOSAccess? {
-        guard kind == .notes else { return nil }
-        let status = appStore.notesAutomationStatus
-        return ProviderSecondaryOSAccess(
-            title: "Automation",
-            statusLabel: osAccessLabel(granted: status == .granted, displayName: status.displayName),
-            granted: status == .granted,
-            isDeniedOrRestricted: status.isDenied,
-            isRequesting: appStore.isRequestingNotesAutomation,
-            onRequest: { Task { await appStore.requestNotesAutomationAccess() } },
-            onOpenSystemSettings: { appStore.openAutomationPrivacySettings() }
-        )
-    }
-
-    var notesFullDiskAccessOSWiring: ProviderOSWiring {
-        let status = appStore.notesFullDiskAccessStatus
-        let access = NotesCapabilityGate.access(
-            for: notesCheckedCapabilityIDs,
-            fullDiskAccessGranted: status.grantsAccess,
-            automationDenied: appStore.notesAutomationStatus.isDenied
-        )
-        return ProviderOSWiring(
-            title: "Full Disk Access",
-            statusLabel: osAccessLabel(granted: status.grantsAccess, displayName: status.displayName),
-            grantsReadAccess: access.sendsAll,
-            isDeniedOrRestricted: access.blocksWrites,
-            isRequesting: false,
-            onRequest: {},
-            onOpenSettings: { appStore.openFullDiskAccessSettings() },
-            requestsAccess: false,
-            accessRowGranted: status.grantsAccess
-        )
-    }
-
-    var notesCheckedCapabilityIDs: [String] {
-        CapabilityCatalog.notesCapabilities
-            .filter { $0.shipped && permissionsStore.checkedCapabilityIDs.contains($0.id) }
-            .map(\.capabilityID)
     }
 }

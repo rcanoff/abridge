@@ -15,7 +15,7 @@ struct SettingsStoreLaunchAtLoginTests {
         let launchAtLoginMock = MockLaunchAtLoginService()
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             launchAtLoginService: launchAtLoginMock
@@ -41,7 +41,7 @@ struct SettingsStoreLaunchAtLoginTests {
         launchAtLoginMock.isRegistered = true
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             launchAtLoginService: launchAtLoginMock
@@ -64,7 +64,7 @@ struct SettingsStoreLaunchAtLoginTests {
 
         let launchAtLoginMock = MockLaunchAtLoginService()
         launchAtLoginMock.registerError = LaunchAtLoginError.registrationFailed
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: ServerStore(serverService: MockServerService()),
             launchAtLoginService: launchAtLoginMock
@@ -89,7 +89,7 @@ struct SettingsStoreLaunchAtLoginTests {
         let launchAtLoginMock = MockLaunchAtLoginService()
         launchAtLoginMock.isRegistered = true
         launchAtLoginMock.unregisterError = LaunchAtLoginError.unregistrationFailed
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: ServerStore(serverService: MockServerService()),
             launchAtLoginService: launchAtLoginMock
@@ -113,7 +113,7 @@ struct SettingsStoreLaunchAtLoginTests {
 
         let launchAtLoginMock = MockLaunchAtLoginService()
         launchAtLoginMock.isRegistered = false
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: ServerStore(serverService: MockServerService()),
             launchAtLoginService: launchAtLoginMock
@@ -135,7 +135,7 @@ struct SettingsStoreLaunchAtLoginTests {
 
         let launchAtLoginMock = MockLaunchAtLoginService()
         launchAtLoginMock.isRegistered = true
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: ServerStore(serverService: MockServerService()),
             launchAtLoginService: launchAtLoginMock
@@ -158,7 +158,7 @@ struct SettingsStoreLaunchAtLoginTests {
 
         let launchAtLoginMock = MockLaunchAtLoginService()
         launchAtLoginMock.isRegistered = false
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: ServerStore(serverService: MockServerService()),
             launchAtLoginService: launchAtLoginMock
@@ -185,7 +185,7 @@ struct SettingsStoreLaunchAtLoginTests {
         launchAtLoginMock.isRegistered = false
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             launchAtLoginService: launchAtLoginMock
@@ -212,7 +212,7 @@ struct SettingsStoreLaunchAtLoginTests {
         launchAtLoginMock.isRegistered = true
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = SettingsStore(
+        let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
             launchAtLoginService: launchAtLoginMock

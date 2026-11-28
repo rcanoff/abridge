@@ -20,15 +20,17 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
         let contactsPermissionService = ContactsPermissionService()
         // Shared with Core Location MCP gates so UI and tools see the same sticky location status.
         let locationPermissionService = LiveLocationPermission.service
-        let notesFullDiskAccessService = NotesFullDiskAccessService()
-        let notesAutomationService = NotesAutomationService()
+        let fullDiskAccessService = FullDiskAccessService()
+        let notesAutomationService = AutomationService(target: .notes)
+        let messagesAutomationService = AutomationService(target: .messages)
         let store = AppStore(
             permissionService: permissionService,
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
             locationPermissionService: locationPermissionService,
-            notesFullDiskAccessService: notesFullDiskAccessService,
-            notesAutomationService: notesAutomationService
+            fullDiskAccessService: fullDiskAccessService,
+            notesAutomationService: notesAutomationService,
+            messagesAutomationService: messagesAutomationService
         )
         let settingsStore = SettingsStore(
             appSettings: appSettings,
@@ -37,8 +39,9 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
             locationPermissionService: locationPermissionService,
-            notesFullDiskAccessService: notesFullDiskAccessService,
-            notesAutomationService: notesAutomationService
+            fullDiskAccessService: fullDiskAccessService,
+            notesAutomationService: notesAutomationService,
+            messagesAutomationService: messagesAutomationService
         )
         let permissionsStore = PermissionsStore(appSettings: appSettings)
         return ABridgeAppBootstrap.Stores(

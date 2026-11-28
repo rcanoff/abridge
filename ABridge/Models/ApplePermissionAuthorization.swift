@@ -5,6 +5,7 @@ struct ApplePermissionAuthorization: Equatable {
     var eventsAuthorized: Bool
     var contactsAuthorized: Bool
     var locationAuthorized: Bool
-    var notesFullDiskAccessGranted: Bool = false
+    var fullDiskAccessGranted: Bool = false
     var notesAutomationDenied: Bool = false
+    var messagesAutomationDenied: Bool = false
 }

@@ -1,6 +1,6 @@
-//! One search across notes, reminders, events, and mail.
+//! One search across notes, reminders, events, mail, and Messages.
 //!
-//! Notes and mail run in Rust, each on its own scoped thread. Reminders and events use the provider bridge,
+//! Notes, mail, and Messages run in Rust, each on its own scoped thread. Reminders and events use the provider bridge,
 //! sequentially, because EventKit is a single main-actor store. A store that fails or is denied is reported in
 //! `store_errors`; the other stores are still returned. `offset` skips merged hits after every store has supplied
 //! its top `offset + limit` candidates.
@@ -25,7 +25,9 @@ const NOTES_CANDIDATE_PAGE: usize = 100;
 const EVENTKIT_CANDIDATE_PAGE: usize = 200;
 /// Mail search rejects a limit above this.
 const MAIL_CANDIDATE_PAGE: usize = 100;
-const STORES: [&str; 4] = ["notes", "reminders", "events", "mail"];
+/// Messages search rejects a limit above this.
+const MESSAGES_CANDIDATE_PAGE: usize = 100;
+const STORES: [&str; 5] = ["notes", "reminders", "events", "mail", "messages"];
 
 /// Search the enabled stores. `Err` is an invalid argument, not a store failure.
 pub(super) fn search(
@@ -34,6 +36,7 @@ pub(super) fn search(
   provider_enabled: impl Fn(&str) -> bool,
   provider: &dyn ProviderBridge,
   notes_store: Option<&Path>,
+  messages_store: Option<&Path>,
   mail: Option<&MailRuntime>,
 ) -> Result<Value, String> {
   let query = arguments
@@ -81,16 +84,27 @@ pub(super) fn search(
   let notes_path = notes_store
     .map(Path::to_path_buf)
     .unwrap_or_else(crate::notes::default_store_path);
+  let messages_path = messages_store
+    .map(Path::to_path_buf)
+    .unwrap_or_else(crate::messages::default_store_path);
+  let messages_ctx = crate::messages::Context {
+    provider: Some(provider),
+    contacts: crate::messages::contact_names_allowed(enabled_capabilities, provider_enabled("contacts")),
+    vision: false,
+  };
   let notes_selected = selected.contains(&"notes");
   let mail_selected = selected.contains(&"mail");
+  let messages_selected = selected.contains(&"messages");
   let eventkit: Vec<&str> = selected
     .into_iter()
     .filter(|store| matches!(*store, "reminders" | "events"))
     .collect();
 
-  let (notes, mail_hits, eventkit_hits) = thread::scope(|scope| {
+  let (notes, mail_hits, messages_hits, eventkit_hits) = thread::scope(|scope| {
     let notes = notes_selected.then(|| scope.spawn(|| search_notes_window(&notes_path, query, window)));
     let mail_hits = mail_selected.then(|| scope.spawn(|| search_mail_window(mail, query, window)));
+    let messages_hits =
+      messages_selected.then(|| scope.spawn(|| search_messages_window(&messages_path, query, window, &messages_ctx)));
     let eventkit_hits = search_eventkit(&eventkit, query, window, arguments, provider);
     let notes = notes.map(|handle| {
       handle
@@ -102,7 +116,19 @@ pub(super) fn search(
         .join()
         .unwrap_or_else(|_| Err(store_error("mail", "mail_error", "mail search failed")))
     });
-    (notes, mail_hits, eventkit_hits)
+    let messages_hits = messages_hits.map(|handle| {
+      handle
+        .join()
+        .unwrap_or_else(|_| Err(store_error("messages", "messages_error", "messages search failed")))
+    });
+    (notes, mail_hits, messages_hits, eventkit_hits)
+  });
+  let mut messages_note = None;
+  let messages_hits = messages_hits.map(|outcome| {
+    outcome.map(|(items, note)| {
+      messages_note = note;
+      items
+    })
   });
 
   let mut hits = Vec::new();
@@ -111,6 +137,7 @@ pub(super) fn search(
     collect(Some(outcome), store_order(store), &mut hits, &mut errors);
   }
   collect(mail_hits, store_order("mail"), &mut hits, &mut errors);
+  collect(messages_hits, store_order("messages"), &mut hits, &mut errors);
   hits.sort_by(|left, right| right.score.cmp(&left.score).then(left.order.cmp(&right.order)));
   let page: Vec<Hit> = hits.into_iter().skip(offset).take(limit).collect();
 
@@ -124,12 +151,19 @@ pub(super) fn search(
   if !errors.is_empty() {
     object.insert("store_errors".into(), Value::Array(errors));
   }
+  let mut store_notes = Vec::new();
   if mail_selected
     && let Some(note) = mail.and_then(|mail| {
       crate::mail::tools::sync_note::sync_note(mail.accounts(), crate::mail::tools::sync_note::NoteFor::Search)
     })
   {
-    object.insert("store_notes".into(), json!([{ "store": "mail", "note": note }]));
+    store_notes.push(json!({ "store": "mail", "note": note }));
+  }
+  if let Some(note) = messages_note {
+    store_notes.push(json!({ "store": "messages", "note": note }));
+  }
+  if !store_notes.is_empty() {
+    object.insert("store_notes".into(), Value::Array(store_notes));
   }
   Ok(Value::Object(object))
 }
@@ -161,19 +195,19 @@ fn requested_stores(arguments: &Value) -> Result<(Vec<&'static str>, bool), Stri
     return Ok((STORES.to_vec(), false));
   };
   let Some(items) = value.as_array() else {
-    return Err("stores must be an array of notes, reminders, events, or mail".into());
+    return Err("stores must be an array of notes, reminders, events, mail, or messages".into());
   };
   if items.is_empty() {
-    return Err("stores must list notes, reminders, events, or mail".into());
+    return Err("stores must list notes, reminders, events, mail, or messages".into());
   }
   let mut selected = Vec::new();
   for item in items {
     let Some(name) = item.as_str() else {
-      return Err("stores must be an array of notes, reminders, events, or mail".into());
+      return Err("stores must be an array of notes, reminders, events, mail, or messages".into());
     };
     let Some(store) = STORES.into_iter().find(|store| *store == name) else {
       return Err(format!(
-        "stores entry '{name}' must be notes, reminders, events, or mail"
+        "stores entry '{name}' must be notes, reminders, events, mail, or messages"
       ));
     };
     if !selected.contains(&store) {
@@ -189,6 +223,7 @@ fn store_capability(store: &str) -> &'static str {
     "reminders" => capabilities::EVENTKIT_REMINDERS_SEARCH,
     "events" => capabilities::EVENTKIT_EVENTS_SEARCH,
     "mail" => capabilities::MAIL_SEARCH,
+    "messages" => capabilities::MESSAGES_SEARCH,
     _ => "abridge.search",
   }
 }
@@ -197,6 +232,7 @@ fn store_provider(store: &str) -> &'static str {
   match store {
     "notes" => "notes",
     "mail" => "mail",
+    "messages" => "messages",
     _ => "eventkit",
   }
 }
@@ -228,6 +264,36 @@ fn search_mail_window(mail: Option<&MailRuntime>, query: &str, window: usize) ->
       Err(error) => Err(store_error("mail", error.code, error.message)),
     }
   })
+}
+
+/// Ranked messages hits plus the provider's `names_note` when contact names were not resolved.
+fn search_messages_window(
+  path: &Path,
+  query: &str,
+  window: usize,
+  ctx: &crate::messages::Context<'_>,
+) -> Result<(Vec<Value>, Option<String>), Value> {
+  let mut note = None;
+  let items = collect_window(window, MESSAGES_CANDIDATE_PAGE, |offset, limit| {
+    let arguments = json!({ "query": query, "limit": limit, "offset": offset });
+    match crate::messages::call_with_store(path, "search_messages", &arguments, ctx) {
+      Ok(output) => {
+        if let Some(text) = output.payload.get("names_note").and_then(Value::as_str) {
+          note = Some(text.to_owned());
+        }
+        Ok(
+          output
+            .payload
+            .get("hits")
+            .and_then(Value::as_array)
+            .map(|items| items.iter().filter_map(|item| compact("messages", item)).collect())
+            .unwrap_or_default(),
+        )
+      }
+      Err(error) => Err(store_error("messages", error.code, error.message)),
+    }
+  })?;
+  Ok((items, note))
 }
 
 fn offset_argument(arguments: &Value) -> Result<usize, String> {
@@ -435,6 +501,30 @@ fn compact(store: &str, item: &Value) -> Option<Value> {
         object.insert("attachment_count".into(), Value::from(count));
       }
     }
+    "messages" => {
+      object.insert(
+        "message_identifier".into(),
+        Value::String(text(item, "message_identifier")?.to_string()),
+      );
+      if let Some(chat) = item.get("chat") {
+        copy_text(&mut object, chat, "chat_identifier");
+        if let Some(name) = text(chat, "name") {
+          object.insert("chat".into(), Value::String(name.to_string()));
+        }
+      }
+      if item.get("from_me").and_then(Value::as_bool) == Some(true) {
+        object.insert("from_me".into(), Value::Bool(true));
+      } else if let Some(sender) = item.get("sender")
+        && let Some(from) = text(sender, "name").or_else(|| text(sender, "handle"))
+      {
+        object.insert("from".into(), Value::String(from.to_string()));
+      }
+      copy_text(&mut object, item, "date");
+      let files = item.get("attachments").and_then(Value::as_array).map_or(0, Vec::len);
+      if files > 0 {
+        object.insert("attachment_count".into(), Value::from(files));
+      }
+    }
     _ => return None,
   }
   if let Some(score) = item.get("score").and_then(Value::as_u64) {
@@ -576,6 +666,7 @@ mod tests {
       &provider,
       Some(&path),
       None,
+      None,
     )
     .expect("search");
     let stores: Vec<_> = items(&found)
@@ -625,6 +716,7 @@ mod tests {
       &provider,
       None,
       None,
+      None,
     )
     .expect("search");
     let day = items(&found)
@@ -665,6 +757,7 @@ mod tests {
       &provider,
       Some(&path),
       None,
+      None,
     )
     .expect("search");
     assert_eq!(items(&found).len(), 1);
@@ -682,6 +775,7 @@ mod tests {
       providers_on,
       &provider,
       Some(&path),
+      None,
       None,
     )
     .expect("search");
@@ -710,6 +804,7 @@ mod tests {
       &provider,
       Some(&path),
       None,
+      None,
     )
     .expect("partial success");
     let stores: Vec<_> = items(&found)
@@ -734,11 +829,137 @@ mod tests {
       &provider,
       Some(&missing),
       None,
+      None,
     )
     .expect("partial success");
     assert_eq!(found["items"][0]["store"], "events");
     assert_eq!(found["store_errors"][0]["store"], "notes");
     assert_eq!(found["store_errors"][0]["code"], "notes_store_not_found");
+  }
+
+  fn messages_on(name: &str) -> bool {
+    name == "messages"
+  }
+
+  #[test]
+  fn searches_messages_with_compact_hits() {
+    let store = crate::messages::test_sample_store();
+    let provider = Scripted::ok(json!([]), json!([]));
+    let found = search(
+      &json!({ "query": "cabin" }),
+      &["messages.search".into()],
+      messages_on,
+      &provider,
+      None,
+      Some(&store.path),
+      None,
+    )
+    .expect("search");
+    assert_eq!(items(&found).len(), 1);
+    let hit = &found["items"][0];
+    assert_eq!(hit["store"], "messages");
+    assert_eq!(hit["message_identifier"], "G-003");
+    assert_eq!(hit["chat_identifier"], crate::messages::test_group_chat());
+    assert_eq!(hit["chat"], "Trip Crew");
+    assert_eq!(hit["from"], "rbrooks@example.com");
+    assert_eq!(hit["date"], "2026-11-01T00:22:00Z");
+    assert!(hit["score"].as_u64().is_some_and(|score| score > 0));
+    assert!(
+      hit["excerpt"]
+        .as_str()
+        .is_some_and(|excerpt| excerpt.contains("«cabin»"))
+    );
+    assert!(hit.get("text").is_none() && hit.get("reactions").is_none());
+    assert!(provider.calls().is_empty(), "contacts disabled: no bridge call");
+    assert_eq!(found["store_notes"][0]["store"], "messages");
+    assert!(
+      found["store_notes"][0]["note"]
+        .as_str()
+        .is_some_and(|note| note.contains("Contacts read is off"))
+    );
+  }
+
+  struct ContactsBridge {
+    calls: Mutex<Vec<String>>,
+  }
+
+  impl ProviderBridge for ContactsBridge {
+    fn call_provider(&self, request: ProviderRequest) -> ProviderResponse {
+      self
+        .calls
+        .lock()
+        .expect("calls")
+        .push(format!("{}.{}", request.provider, request.operation));
+      ProviderResponse {
+        ok: true,
+        payload_json: crate::messages::test_contacts_payload(),
+        error_json: None,
+      }
+    }
+  }
+
+  #[test]
+  fn messages_names_need_the_contacts_read_capability() {
+    let store = crate::messages::test_sample_store();
+    let bridge = ContactsBridge {
+      calls: Mutex::new(Vec::new()),
+    };
+    let with_contacts_provider = |name: &str| name == "messages" || name == "contacts";
+    let run = |capabilities: Vec<String>| {
+      search(
+        &json!({ "query": "cabin" }),
+        &capabilities,
+        with_contacts_provider,
+        &bridge,
+        None,
+        Some(&store.path),
+        None,
+      )
+      .expect("search")
+    };
+    let off = run(vec!["messages.search".into()]);
+    assert_eq!(off["items"][0]["from"], "rbrooks@example.com");
+    assert!(
+      bridge.calls.lock().expect("calls").is_empty(),
+      "no list_contacts without contacts.read"
+    );
+    let on = run(vec!["messages.search".into(), "contacts.read".into()]);
+    assert_eq!(on["items"][0]["from"], "Riley Brooks");
+    assert!(on.get("store_notes").is_none(), "names resolved: no note");
+    assert_eq!(
+      *bridge.calls.lock().expect("calls"),
+      vec!["contacts.list_contacts".to_string()]
+    );
+  }
+
+  #[test]
+  fn a_missing_messages_store_is_a_store_error() {
+    let provider = Scripted::ok(json!([]), json!([]));
+    let missing = std::env::temp_dir().join("abridge-cross-search-missing/Library/Messages/chat.db");
+    let found = search(
+      &json!({ "query": "cabin", "stores": ["messages"] }),
+      &["messages.search".into()],
+      messages_on,
+      &provider,
+      None,
+      Some(&missing),
+      None,
+    )
+    .expect("search");
+    assert!(found.get("items").is_none());
+    assert_eq!(found["store_errors"][0]["store"], "messages");
+    assert_eq!(found["store_errors"][0]["code"], "messages_store_not_found");
+    let unknown = search(
+      &json!({ "query": "cabin", "stores": ["texts"] }),
+      &["messages.search".into()],
+      messages_on,
+      &provider,
+      None,
+      None,
+      None,
+    )
+    .expect_err("unknown store");
+    assert!(unknown.contains("messages"), "{unknown}");
   }
 
   #[test]
@@ -749,6 +970,7 @@ mod tests {
       &["eventkit.events.search".into()],
       providers_on,
       &provider,
+      None,
       None,
       None,
     )
@@ -769,6 +991,7 @@ mod tests {
       &provider,
       None,
       None,
+      None,
     )
     .expect("search");
     let tool = crate::tools::resolve_tool(crate::tools::TOOL_SEARCH_EVENTS).expect("tool");
@@ -786,6 +1009,7 @@ mod tests {
       &enabled_all(),
       providers_on,
       &provider,
+      None,
       None,
       None,
     )
@@ -835,6 +1059,7 @@ mod tests {
         &provider,
         Some(&path),
         None,
+        None,
       )
       .expect("search");
       assert!(found.get("store_errors").is_none(), "{found}");
@@ -876,6 +1101,7 @@ mod tests {
       &provider,
       None,
       None,
+      None,
     )
     .expect("search");
     assert!(found.get("items").is_none(), "{found}");
@@ -906,6 +1132,7 @@ mod tests {
       &enabled_all(),
       providers_on,
       &provider,
+      None,
       None,
       None,
     )

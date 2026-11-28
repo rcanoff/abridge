@@ -1,16 +1,14 @@
 //! Runs the fixed Notes JXA script and maps its failures to Notes error codes.
 
 use serde_json::Value;
-use std::io::{ErrorKind, Read, Write};
-use std::process::{Command, Stdio};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::io::ErrorKind;
+use std::time::Duration;
 
 use super::error::NotesError;
 use super::script::{FOLDER_NOT_EMPTY, JXA_SCRIPT, NOTE_CHANGED, NOTE_IN_RECENTLY_DELETED};
+use crate::osascript::{RunError, bounded_message, run_jxa};
 
 const OSASCRIPT_TIMEOUT: Duration = Duration::from_secs(30);
-const EXIT_POLL_STEP: Duration = Duration::from_millis(50);
 
 pub(crate) const NOTE_IN_RECENTLY_DELETED_MESSAGE: &str = "the note is already in Recently Deleted; Notes erases it from there on its own, and permanent deletion is not available";
 
@@ -22,68 +20,16 @@ pub(crate) fn run(payload: &Value) -> Result<Value, NotesError> {
   }
   let json =
     serde_json::to_string(payload).map_err(|_| NotesError::new("notes_error", "failed to encode notes request"))?;
-  let mut child = Command::new("/usr/bin/osascript")
-    .args(["-l", "JavaScript", "-e", JXA_SCRIPT])
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()
-    .map_err(map_spawn)?;
-  let mut stdin = child
-    .stdin
-    .take()
-    .ok_or_else(|| NotesError::new("notes_error", "osascript stdin was not available"))?;
-  let stdout = child.stdout.take();
-  let stderr = child.stderr.take();
-  // A note body can be larger than the pipe buffer. Write it off this thread, and drain both
-  // outputs at the same time, so neither side blocks the other.
-  let writer = thread::spawn(move || {
-    let result = stdin.write_all(json.as_bytes()).and_then(|_| stdin.flush());
-    drop(stdin);
-    result
-  });
-  let stdout_thread = thread::spawn(move || read_pipe(stdout));
-  let stderr_thread = thread::spawn(move || read_pipe(stderr));
-  let deadline = Instant::now() + OSASCRIPT_TIMEOUT;
-  let status = loop {
-    match child.try_wait() {
-      Ok(Some(status)) => break status,
-      Ok(None) if Instant::now() >= deadline => {
-        let _ = child.kill();
-        let _ = child.wait();
-        let _ = writer.join();
-        let _ = stdout_thread.join();
-        let _ = stderr_thread.join();
-        return Err(timed_out());
-      }
-      Ok(None) => thread::sleep(EXIT_POLL_STEP),
-      Err(err) => {
-        let _ = child.kill();
-        let _ = writer.join();
-        let _ = stdout_thread.join();
-        let _ = stderr_thread.join();
-        return Err(NotesError::new("notes_error", format!("osascript failed: {err}")));
-      }
-    }
-  };
-  // BrokenPipe means the script exited before reading a trailing byte. The exit status is the
-  // outcome; a write error before that is not.
-  if let Err(err) = writer
-    .join()
-    .unwrap_or_else(|_| Err(std::io::Error::other("stdin writer panicked")))
-    && err.kind() != ErrorKind::BrokenPipe
-  {
-    let _ = stdout_thread.join();
-    let _ = stderr_thread.join();
-    return Err(map_spawn(err));
-  }
-  let stdout = stdout_thread.join().unwrap_or_default();
-  let stderr = stderr_thread.join().unwrap_or_default();
-  if status.success() {
-    return serde_json::from_str(stdout.trim())
+  let finished = run_jxa(JXA_SCRIPT, json, OSASCRIPT_TIMEOUT).map_err(|error| match error {
+    RunError::Spawn(err) => map_spawn(err),
+    RunError::TimedOut => timed_out(),
+    RunError::Wait(err) => NotesError::new("notes_error", format!("osascript failed: {err}")),
+  })?;
+  if finished.success {
+    return serde_json::from_str(finished.stdout.trim())
       .map_err(|_| NotesError::new("notes_error", "osascript returned invalid JSON"));
   }
-  Err(map_failure(&stderr))
+  Err(map_failure(&finished.stderr))
 }
 
 fn map_spawn(err: std::io::Error) -> NotesError {
@@ -124,23 +70,6 @@ pub(crate) fn map_failure(stderr: &str) -> NotesError {
     NotesError::new("folder_name_taken", message)
   } else {
     NotesError::new("notes_error", message)
-  }
-}
-
-fn read_pipe(pipe: Option<impl Read>) -> String {
-  let mut output = String::new();
-  if let Some(mut pipe) = pipe {
-    let _ = pipe.read_to_string(&mut output);
-  }
-  output
-}
-
-fn bounded_message(stderr: &str) -> String {
-  let trimmed = stderr.trim();
-  if trimmed.is_empty() {
-    "osascript failed".to_string()
-  } else {
-    trimmed.chars().take(500).collect()
   }
 }
 

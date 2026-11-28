@@ -21,7 +21,7 @@ struct AppSettingsNotesTests {
         #expect(notesSent(by: appSettings, fullDiskAccessGranted: false, automationDenied: false).isEmpty)
         #expect(
             notesSent(by: appSettings, fullDiskAccessGranted: true, automationDenied: true)
-                == NotesCapabilityGate.serverCapabilityIDs(
+                == ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                     enabled: enabled,
                     fullDiskAccessGranted: true,
                     automationDenied: true
@@ -29,7 +29,7 @@ struct AppSettingsNotesTests {
         )
         #expect(
             notesSent(by: appSettings, fullDiskAccessGranted: true, automationDenied: false)
-                == NotesCapabilityGate.serverCapabilityIDs(
+                == ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                     enabled: enabled,
                     fullDiskAccessGranted: true,
                     automationDenied: false
@@ -48,7 +48,7 @@ struct AppSettingsNotesTests {
             eventsAuthorized: false,
             contactsAuthorized: false,
             locationAuthorized: false,
-            notesFullDiskAccessGranted: fullDiskAccessGranted,
+            fullDiskAccessGranted: fullDiskAccessGranted,
             notesAutomationDenied: automationDenied
         ).filter { $0.hasPrefix("notes.") }
     }

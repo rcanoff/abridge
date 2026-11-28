@@ -1,0 +1,63 @@
+//! Fixed Messages JXA for sending. User input arrives only as JSON on stdin:
+//! `{chat_guid?, to?, service, text?, files: [absolute paths]}`. It answers one JSON line on stdout:
+//! `{"ok": true, "sent": n}`, or `{"ok": false, "phase", "number", "sent"}` where `phase` is `not_started` (no send
+//! was attempted) or `dispatch_started` (a send was handed to Messages and its outcome is unknown), and `sent` counts
+//! the sends Messages accepted before the error.
+
+pub(crate) const SEND_SCRIPT: &str = r#"function run(argv) {
+  var phase = 'not_started';
+  var sent = 0;
+  try {
+    var request = JSON.parse(readRequest());
+    var app = Application('Messages');
+    var target;
+    if (request.chat_guid) {
+      target = app.chats.byId(request.chat_guid);
+      // Resolve now: a missing chat fails here, before anything is sent.
+      target.id();
+    } else {
+      var wanted = request.service === 'sms' ? 'SMS' : 'iMessage';
+      var account = null;
+      var accounts = app.accounts();
+      for (var i = 0; i < accounts.length; i++) {
+        if (String(accounts[i].serviceType()) === wanted && accounts[i].enabled()) {
+          account = accounts[i];
+          break;
+        }
+      }
+      if (!account) {
+        return JSON.stringify({ok: false, phase: 'not_started', number: 0, reason: 'no_account', sent: 0});
+      }
+      var known = account.participants.whose({handle: request.to})();
+      target = known.length > 0 ? known[0] : account.participants.byName(request.to);
+    }
+    if (request.text) {
+      phase = 'dispatch_started';
+      app.send(request.text, {to: target});
+      sent++;
+    }
+    for (var j = 0; j < request.files.length; j++) {
+      phase = 'dispatch_started';
+      app.send(Path(request.files[j]), {to: target});
+      sent++;
+    }
+    return JSON.stringify({ok: true, sent: sent});
+  } catch (error) {
+    var number = (error && typeof error.errorNumber === 'number') ? error.errorNumber : 0;
+    return JSON.stringify({ok: false, phase: phase, number: number, sent: sent});
+  }
+}
+
+function readRequest() {
+  ObjC.import('Foundation');
+  var data = $.NSFileHandle.fileHandleWithStandardInput.readDataToEndOfFile;
+  if (!data || data.isNil() || data.length === 0) {
+    throw new Error('empty messages request');
+  }
+  var text = $.NSString.alloc.initWithDataEncoding(data, $.NSUTF8StringEncoding);
+  if (!text || text.isNil()) {
+    throw new Error('messages request is not UTF-8');
+  }
+  return text.js;
+}
+"#;

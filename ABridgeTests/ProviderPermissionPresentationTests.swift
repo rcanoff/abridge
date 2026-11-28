@@ -67,6 +67,19 @@ struct ProviderPermissionPresentationTests {
     }
 
     @Test
+    func messagesProviderNeedsOSAccessAndExplainsBothGrants() {
+        #expect(ProviderPermissionKind.messages.title == "Messages")
+        #expect(ProviderPermissionKind.messages.id == "messages")
+        #expect(ProviderPermissionKind.messages.needsOSAccess)
+        #expect(ProviderPermissionKind.messages.calendarSharingKind == nil)
+        #expect(
+            ProviderPermissionKind.messages.accessSummary
+                == "Reading needs Full Disk Access. Sending asks to control Messages."
+        )
+        #expect(ProviderPermissionKind.mail.accessSummary == nil)
+    }
+
+    @Test
     func mailProviderNeedsNoOSAccess() {
         #expect(ProviderPermissionKind.mail.title == "Mail")
         #expect(ProviderPermissionKind.mail.id == "mail")
@@ -96,8 +109,17 @@ struct ProviderPermissionPresentationTests {
 
     @Test
     func enableStateOffOnMixed() {
-        #expect(ProviderEnableState.compute(checked: 0, totalShipped: 5) == .off)
-        #expect(ProviderEnableState.compute(checked: 5, totalShipped: 5) == .on)
-        #expect(ProviderEnableState.compute(checked: 2, totalShipped: 5) == .mixed)
+        #expect(ProviderEnableState.compute(checked: 0, checkedDefaultOn: 0, totalDefaultOn: 5) == .off)
+        #expect(ProviderEnableState.compute(checked: 5, checkedDefaultOn: 5, totalDefaultOn: 5) == .on)
+        #expect(ProviderEnableState.compute(checked: 2, checkedDefaultOn: 2, totalDefaultOn: 5) == .mixed)
+    }
+
+    @Test
+    func enableStateIgnoresUncheckedOptInCapabilities() {
+        // Read and Search checked, Send (opt-in) not: the switch still reads on.
+        #expect(ProviderEnableState.compute(checked: 2, checkedDefaultOn: 2, totalDefaultOn: 2) == .on)
+        // Only the opt-in capability checked: some tools are on, but not what the switch turns on.
+        #expect(ProviderEnableState.compute(checked: 1, checkedDefaultOn: 0, totalDefaultOn: 2) == .mixed)
+        #expect(ProviderEnableState.compute(checked: 0, checkedDefaultOn: 0, totalDefaultOn: 0) == .off)
     }
 }
