@@ -20,6 +20,8 @@ fn eventkit_config(port: u16, capabilities: Vec<String>) -> ServerConfig {
       enabled: true,
     }],
     enabled_capabilities: capabilities,
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   }
 }
 

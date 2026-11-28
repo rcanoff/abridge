@@ -12,6 +12,7 @@ final class AppSettings {
         static let savedCapabilityIDs = "savedCapabilityIDs"
         static let useKeychainForAPIKey = "useKeychainForAPIKey"
         static let appIconMode = "appIconMode"
+        static let mailAccounts = "mailAccounts"
     }
 
     private let defaults: UserDefaults
@@ -64,6 +65,16 @@ final class AppSettings {
         }
     }
 
+    /// Non-secret mail account settings. Passwords and database keys stay in the Keychain.
+    var mailAccounts: [MailAccount] {
+        didSet {
+            guard mailAccounts != oldValue else { return }
+            if let data = try? JSONEncoder().encode(mailAccounts) {
+                defaults.set(data, forKey: Keys.mailAccounts)
+            }
+        }
+    }
+
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
 
@@ -92,6 +103,9 @@ final class AppSettings {
         } else {
             savedCapabilityIDs = []
         }
+
+        mailAccounts = defaults.data(forKey: Keys.mailAccounts)
+            .flatMap { try? JSONDecoder().decode([MailAccount].self, from: $0) } ?? []
     }
 
     func saveCapabilityIDs(_ ids: Set<String>) {
@@ -153,6 +167,12 @@ final class AppSettings {
             .map(\.capabilityID)
     }
 
+    var enabledMailCapabilityIDs: [String] {
+        CapabilityCatalog.mailCapabilities
+            .filter { $0.shipped && savedCapabilityIDs.contains($0.id) }
+            .map(\.capabilityID)
+    }
+
     func serverEnabledMCPCapabilityIDs(
         remindersAuthorized: Bool,
         eventsAuthorized: Bool,
@@ -184,6 +204,10 @@ final class AppSettings {
             capabilities.append(contentsOf: enabledCoreLocationCapabilityIDs)
         }
         capabilities.append(contentsOf: enabledVisionCapabilityIDs)
+        // Mail tools exist only for configured accounts.
+        if !mailAccounts.isEmpty {
+            capabilities.append(contentsOf: enabledMailCapabilityIDs)
+        }
         return capabilities
     }
 }

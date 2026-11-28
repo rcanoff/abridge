@@ -62,9 +62,9 @@ extension VisionProvider {
     func requiredDouble(in dictionary: [String: Any], key: String, label: String) throws -> Double {
         switch dictionary[key] {
         case let value as Double:
-            return value
+            value
         case let value as Int:
-            return Double(value)
+            Double(value)
         default:
             throw VisionProviderError.invalidArguments("\(label) must be a number")
         }

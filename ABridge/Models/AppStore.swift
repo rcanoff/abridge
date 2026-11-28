@@ -157,8 +157,7 @@ final class AppStore {
     /// Reminders → Calendars → Contacts → Location → Notes automation.
     /// Skips already decided statuses; stops on first error (`lastError`). Does not change MCP capability toggles.
     func requestAllPendingAccess() async {
-        guard !isRequestingAllPendingAccess else { return }
-        guard hasPendingOSAccessRequest else { return }
+        guard !isRequestingAllPendingAccess, hasPendingOSAccessRequest else { return }
 
         isRequestingAllPendingAccess = true
         defer { isRequestingAllPendingAccess = false }
@@ -218,12 +217,7 @@ final class AppStore {
     func openRemindersPrivacySettings() {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Reminders"
-        ) else {
-            lastError = "Unable to open Reminders privacy settings."
-            return
-        }
-
-        guard urlOpener.open(url) else {
+        ), urlOpener.open(url) else {
             lastError = "Unable to open Reminders privacy settings."
             return
         }
@@ -234,12 +228,7 @@ final class AppStore {
     func openCalendarPrivacySettings() {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Calendars"
-        ) else {
-            lastError = "Unable to open Calendars privacy settings."
-            return
-        }
-
-        guard urlOpener.open(url) else {
+        ), urlOpener.open(url) else {
             lastError = "Unable to open Calendars privacy settings."
             return
         }
@@ -250,12 +239,7 @@ final class AppStore {
     func openContactsPrivacySettings() {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_Contacts"
-        ) else {
-            lastError = "Unable to open Contacts privacy settings."
-            return
-        }
-
-        guard urlOpener.open(url) else {
+        ), urlOpener.open(url) else {
             lastError = "Unable to open Contacts privacy settings."
             return
         }
@@ -266,12 +250,7 @@ final class AppStore {
     func openLocationPrivacySettings() {
         guard let url = URL(
             string: "x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension?Privacy_LocationServices"
-        ) else {
-            lastError = "Unable to open Location privacy settings."
-            return
-        }
-
-        guard urlOpener.open(url) else {
+        ), urlOpener.open(url) else {
             lastError = "Unable to open Location privacy settings."
             return
         }

@@ -1,0 +1,413 @@
+//! The mail write tools end to end against the fake IMAP/SMTP server: drafts, replies, forwards, sending, batch
+//! writes, argument rules, and account permissions.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use abridge_mail_store::MailboxRole;
+use serde_json::{Value, json};
+
+use super::fixture::{JORDAN, KEY_HEX, RILEY, account_config, eventually, message, runtime, tuning};
+use crate::config::{ProviderRequest, ProviderResponse};
+use crate::mail::config::MailAccountConfig;
+use crate::mail::error::MailError;
+use crate::mail::fake::{FakeServer, FakeTransport, PASSWORD};
+use crate::mail::runtime::MailRuntime;
+use crate::mail::status::MailAccountState;
+use crate::providers::ProviderBridge;
+
+struct NoProvider;
+
+impl ProviderBridge for NoProvider {
+  fn call_provider(&self, _request: ProviderRequest) -> ProviderResponse {
+    ProviderResponse {
+      ok: false,
+      payload_json: "{}".into(),
+      error_json: None,
+    }
+  }
+}
+
+const WITH_ATTACHMENT: &str = "Message-ID: <m2@example.com>\r\nDate: 10 Nov 2026 10:00:00 +0000\r\nFrom: Riley Brooks <rbrooks@example.com>\r\nTo: Jordan Park <jpark@example.com>\r\nSubject: Trip notes\r\nMIME-Version: 1.0\r\nContent-Type: multipart/mixed; boundary=\"b1\"\r\n\r\n--b1\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nNotes from the trip are attached.\r\n--b1\r\nContent-Type: text/plain; name=\"packing-list.txt\"\r\nContent-Disposition: attachment; filename=\"packing-list.txt\"\r\n\r\nTent, stove, map.\r\n--b1--\r\n";
+
+struct Env {
+  rt: tokio::runtime::Runtime,
+  _dir: tempfile::TempDir,
+  server: Arc<FakeServer>,
+  mail: Arc<MailRuntime>,
+}
+
+impl Env {
+  fn new(configure: impl FnOnce(&mut MailAccountConfig)) -> Self {
+    let server = FakeServer::new(true);
+    server.add(
+      "INBOX",
+      &message("m1", RILEY, "Lunch on Friday", "Shall we try the new noodle place?", 9),
+      &[],
+    );
+    server.add("INBOX", WITH_ATTACHMENT, &[]);
+    let rt = runtime();
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = account_config("acct0001", PASSWORD, KEY_HEX);
+    configure(&mut config);
+    let mail = MailRuntime::start_with(
+      vec![config],
+      dir.path().to_str().unwrap(),
+      rt.handle(),
+      Arc::new(FakeTransport { server: server.clone() }),
+      tuning(),
+    )
+    .unwrap();
+    let account = mail.accounts()[0].clone();
+    assert!(eventually(Duration::from_secs(10), || {
+      let status = account.status();
+      status.state == MailAccountState::Idle && status.message_count == 2
+    }));
+    Self {
+      rt,
+      _dir: dir,
+      server,
+      mail,
+    }
+  }
+
+  fn call(&self, operation: &str, arguments: Value) -> Result<Value, MailError> {
+    crate::mail::tools::call(&self.mail, operation, &arguments, &NoProvider, false).map(|output| output.payload)
+  }
+
+  /// `acct0001.m<row>` of the INBOX message at `uid`.
+  fn inbox_id(&self, uid: u32) -> String {
+    let account = &self.mail.accounts()[0];
+    let row = account
+      .read(|s| {
+        let inbox = s.mailbox_by_role(MailboxRole::Inbox)?.unwrap();
+        s.message_at(inbox.id, uid)
+      })
+      .unwrap()
+      .unwrap();
+    format!("acct0001.m{row}")
+  }
+
+  fn raw(&self, mailbox: &str, index: usize) -> String {
+    let state = self.server.state();
+    let mailbox = state.mailboxes.iter().find(|m| m.name == mailbox).unwrap();
+    String::from_utf8_lossy(&mailbox.messages[index].raw).into_owned()
+  }
+
+  fn count(&self, mailbox: &str) -> usize {
+    self.server.uids(mailbox).len()
+  }
+}
+
+impl Drop for Env {
+  fn drop(&mut self) {
+    let mail = self.mail.clone();
+    self.rt.block_on(async move { mail.shutdown().await });
+  }
+}
+
+#[test]
+fn new_draft_is_saved_and_readable() {
+  let env = Env::new(|_| {});
+  let dir = tempfile::tempdir().unwrap();
+  let agenda = dir.path().join("agenda.txt");
+  std::fs::write(&agenda, "1. Route\n2. Food\n").unwrap();
+  let draft = env
+    .call(
+      "create_draft",
+      json!({
+        "to": [RILEY],
+        "subject": "Friday plans",
+        "body": "See you **Friday**.",
+        "attachment_paths": [agenda.to_str().unwrap()],
+      }),
+    )
+    .unwrap();
+  assert_eq!(draft["recipients"], json!({ "to": [RILEY] }));
+  assert_eq!(env.count("Drafts"), 1);
+  let raw = env.raw("Drafts", 0);
+  assert!(raw.contains("Subject: Friday plans"));
+  assert!(raw.contains("rbrooks@example.com"));
+  assert!(raw.contains("agenda.txt"));
+  assert!(raw.contains("jpark@example.com"));
+  let identifier = draft["message_identifier"].as_str().unwrap();
+  let row: i64 = identifier.rsplit_once(".m").unwrap().1.parse().unwrap();
+  let detail = env.mail.accounts()[0].message_detail(row).unwrap();
+  assert!(detail.flags.draft);
+  assert_eq!(detail.envelope.subject, "Friday plans");
+
+  let deleted = env
+    .call("delete_draft", json!({ "message_identifier": identifier }))
+    .unwrap();
+  assert_eq!(deleted, json!({ "deleted": identifier }));
+  assert_eq!(env.count("Drafts"), 0);
+}
+
+#[test]
+fn attached_files_get_types_from_their_extension() {
+  let env = Env::new(|_| {});
+  let dir = tempfile::tempdir().unwrap();
+  let docx = dir.path().join("itinerary.docx");
+  std::fs::write(&docx, b"PK\x03\x04\x14\x00\x06\x00word/document.xml").unwrap();
+  let csv = dir.path().join("budget.csv");
+  std::fs::write(&csv, "item,cost\ntent,120\n").unwrap();
+  env
+    .call(
+      "create_draft",
+      json!({
+        "to": [RILEY],
+        "subject": "Trip files",
+        "body": "Both attached.",
+        "attachment_paths": [docx.to_str().unwrap(), csv.to_str().unwrap()],
+      }),
+    )
+    .unwrap();
+  let raw = env.raw("Drafts", 0);
+  assert!(
+    raw.contains("application/vnd.openxmlformats-officedocument.wordprocessingml.document"),
+    "{raw}"
+  );
+  assert!(raw.contains("text/csv"), "{raw}");
+  assert!(!raw.contains("application/octet-stream"), "{raw}");
+}
+
+#[test]
+fn reply_draft_takes_recipients_and_threading_from_the_original() {
+  let env = Env::new(|_| {});
+  let draft = env
+    .call(
+      "create_draft",
+      json!({ "reply_to_message_identifier": env.inbox_id(1), "body": "Noodles it is." }),
+    )
+    .unwrap();
+  assert_eq!(draft["recipients"], json!({ "to": [RILEY] }));
+  let raw = env.raw("Drafts", 0);
+  assert!(raw.contains("In-Reply-To: <m1@example.com>"), "{raw}");
+  assert!(raw.contains("References: <m1@example.com>"));
+  assert!(raw.contains("Subject: Re: Lunch on Friday"));
+  assert!(!raw.contains("Re: Re:"));
+  assert!(raw.contains("> Shall we try the new noodle place?"));
+  assert!(raw.contains("Noodles it is."));
+}
+
+#[test]
+fn forward_carries_attachments_unless_asked_not_to() {
+  let env = Env::new(|_| {});
+  let original = env.inbox_id(2);
+  env
+    .call(
+      "create_draft",
+      json!({ "forward_message_identifier": original, "to": [JORDAN], "body": "For the next trip." }),
+    )
+    .unwrap();
+  let with = env.raw("Drafts", 0);
+  assert!(with.contains("Subject: Fwd: Trip notes"));
+  assert!(with.contains("Notes from the trip are attached."));
+  assert!(with.contains("packing-list.txt"));
+
+  env
+    .call(
+      "create_draft",
+      json!({
+        "forward_message_identifier": original,
+        "to": [JORDAN],
+        "body": "Text only.",
+        "include_attachments": false,
+      }),
+    )
+    .unwrap();
+  let without = env.raw("Drafts", 1);
+  assert!(without.contains("Notes from the trip are attached."));
+  assert!(!without.contains("packing-list.txt"));
+}
+
+#[test]
+fn argument_rules_refuse_before_anything_is_saved() {
+  let env = Env::new(|_| {});
+  let original = env.inbox_id(1);
+  let cases = [
+    json!({ "reply_to_message_identifier": original, "forward_message_identifier": original, "to": [RILEY], "body": "x" }),
+    json!({ "reply_to_message_identifier": original, "to": [RILEY], "body": "x" }),
+    json!({ "reply_to_message_identifier": original, "subject": "Other", "body": "x" }),
+    json!({ "forward_message_identifier": original, "body": "x" }),
+    json!({ "forward_message_identifier": original, "to": [RILEY], "subject": "Other", "body": "x" }),
+    json!({ "subject": "No one", "body": "x" }),
+    json!({ "to": [RILEY], "body": "x" }),
+    json!({ "to": [RILEY], "subject": "Hi", "body": "x", "reply_all": true }),
+    json!({ "to": [RILEY], "subject": "Hi", "body": "x", "include_attachments": true }),
+    json!({ "to": [RILEY], "subject": "Hi" }),
+    json!({ "to": [RILEY], "subject": "Hi", "body": "x", "attachment_paths": ["relative/file.txt"] }),
+  ];
+  for case in cases {
+    for operation in ["create_draft", "send_message"] {
+      let error = env.call(operation, case.clone()).unwrap_err();
+      assert!(
+        matches!(error.code, "invalid_arguments" | "attachment_unreadable"),
+        "{case}: {error:?}"
+      );
+      assert!(error.message.contains("Nothing was saved or sent"), "{}", error.message);
+    }
+  }
+  assert_eq!(env.count("Drafts"), 0);
+  assert!(env.server.state().sent.is_empty());
+}
+
+#[test]
+fn header_injection_is_refused() {
+  let env = Env::new(|_| {});
+  let address = env
+    .call(
+      "send_message",
+      json!({ "to": ["Riley Brooks <rbrooks@example.com>\r\nBcc: jpark@example.com"], "subject": "Hi", "body": "x" }),
+    )
+    .unwrap_err();
+  assert_eq!(address.code, "header_injection");
+  assert!(address.message.contains("nothing was sent"));
+  let subject = env
+    .call(
+      "send_message",
+      json!({ "to": [RILEY], "subject": "Hi\r\nBcc: jpark@example.com", "body": "x" }),
+    )
+    .unwrap_err();
+  assert_eq!(subject.code, "header_injection");
+  assert!(env.server.state().sent.is_empty());
+}
+
+#[test]
+fn send_message_files_a_sent_copy() {
+  let env = Env::new(|_| {});
+  let sent = env
+    .call(
+      "send_message",
+      json!({ "to": [RILEY], "subject": "Train times", "body": "The 8:15 is cancelled." }),
+    )
+    .unwrap();
+  assert_eq!(sent["status"], "sent");
+  assert_eq!(sent["sent_copy"], "appended");
+  assert_eq!(sent["recipients"], json!({ "to": [RILEY] }));
+  assert!(sent.get("refused").is_none());
+  let state = env.server.state();
+  assert_eq!(state.sent.len(), 1);
+  assert_eq!(state.sent[0].recipients, vec!["rbrooks@example.com".to_owned()]);
+  drop(state);
+  assert_eq!(env.count("Sent"), 1);
+  assert!(env.raw("Sent", 0).contains("Subject: Train times"));
+}
+
+#[test]
+fn send_draft_sends_as_saved_without_bcc_header() {
+  let env = Env::new(|_| {});
+  let draft = env
+    .call(
+      "create_draft",
+      json!({ "to": [RILEY], "bcc": [JORDAN], "subject": "Friday", "body": "Friday works for me." }),
+    )
+    .unwrap();
+  assert!(env.raw("Drafts", 0).contains("Bcc:"));
+  let identifier = draft["message_identifier"].as_str().unwrap();
+  let sent = env
+    .call("send_draft", json!({ "message_identifier": identifier }))
+    .unwrap();
+  assert_eq!(sent["status"], "sent");
+  assert_eq!(sent["draft_removed"], true);
+  assert_eq!(sent["recipients"], json!({ "to": [RILEY], "bcc": [JORDAN] }));
+  let state = env.server.state();
+  assert_eq!(state.sent.len(), 1);
+  let bytes = String::from_utf8_lossy(&state.sent[0].bytes).into_owned();
+  assert!(!bytes.contains("Bcc:"));
+  assert!(bytes.contains("Friday works for me."));
+  assert!(state.sent[0].recipients.contains(&"jpark@example.com".to_owned()));
+  assert!(state.sent[0].recipients.contains(&"rbrooks@example.com".to_owned()));
+  drop(state);
+  assert_eq!(env.count("Drafts"), 0);
+  assert_eq!(env.count("Sent"), 1);
+
+  let not_draft = env
+    .call("send_draft", json!({ "message_identifier": env.inbox_id(1) }))
+    .unwrap_err();
+  assert_eq!(not_draft.code, "not_a_draft");
+}
+
+#[test]
+fn batch_writes_report_each_message() {
+  let env = Env::new(|_| {});
+  let good = env.inbox_id(1);
+  let bad = "acct0001.m9999";
+  let updated = env
+    .call(
+      "update_messages",
+      json!({ "message_identifiers": [good, bad], "read": true, "flagged": true }),
+    )
+    .unwrap();
+  assert_eq!(updated["updated"], json!([good]));
+  assert_eq!(updated["failed"][0]["identifier"], bad);
+  assert_eq!(updated["failed"][0]["code"], "message_not_found");
+  assert!(updated.get("unchanged").is_none());
+  assert!(
+    env
+      .server
+      .flags_of("INBOX", 1)
+      .unwrap()
+      .contains(&"\\Flagged".to_owned())
+  );
+
+  let moved = env
+    .call(
+      "move_messages",
+      json!({ "message_identifiers": [good, bad], "mailbox": "archive" }),
+    )
+    .unwrap();
+  assert_eq!(moved["moved"], json!([good]));
+  assert_eq!(moved["failed"][0]["identifier"], bad);
+  assert_eq!(env.count("Archive"), 1);
+  let again = env
+    .call(
+      "move_messages",
+      json!({ "message_identifiers": [good], "mailbox": "Archive" }),
+    )
+    .unwrap();
+  assert_eq!(again, json!({ "unchanged": [good] }));
+
+  let deleted = env
+    .call("delete_messages", json!({ "message_identifiers": [good, bad] }))
+    .unwrap();
+  assert_eq!(deleted["deleted"], json!([good]));
+  assert_eq!(deleted["deletion"], "trash");
+  assert_eq!(env.count("Trash"), 1);
+
+  let none = env
+    .call("delete_messages", json!({ "message_identifiers": [bad] }))
+    .unwrap_err();
+  assert_eq!(none.code, "message_not_found");
+  let no_flags = env
+    .call("update_messages", json!({ "message_identifiers": [good] }))
+    .unwrap_err();
+  assert_eq!(no_flags.code, "invalid_arguments");
+}
+
+#[test]
+fn permissions_refuse_with_nothing_sent() {
+  let env = Env::new(|config| {
+    config.allow_send = false;
+    config.allow_write = false;
+  });
+  let send = env
+    .call("send_message", json!({ "to": [RILEY], "subject": "Hi", "body": "x" }))
+    .unwrap_err();
+  assert_eq!(send.code, "account_send_disabled");
+  assert!(send.message.contains("Allow sending") && send.message.contains("Nothing was sent"));
+  let draft = env
+    .call("create_draft", json!({ "to": [RILEY], "subject": "Hi", "body": "x" }))
+    .unwrap_err();
+  assert_eq!(draft.code, "account_write_disabled");
+  assert!(draft.message.contains("Allow drafts and changes"));
+  let flags = env
+    .call(
+      "update_messages",
+      json!({ "message_identifiers": [env.inbox_id(1)], "read": true }),
+    )
+    .unwrap_err();
+  assert_eq!(flags.code, "account_write_disabled");
+  assert!(env.server.state().sent.is_empty());
+  assert_eq!(env.count("Drafts"), 0);
+}

@@ -1,0 +1,83 @@
+import Foundation
+
+/// How the SMTP connection is secured. Mirrors the FFI `MailSmtpSecurity` for persistence.
+enum MailSMTPSecurity: String, Codable, CaseIterable, Identifiable, Sendable {
+    case startTLS
+    case implicitTLS
+
+    var id: String {
+        rawValue
+    }
+
+    var title: String {
+        switch self {
+        case .startTLS: "STARTTLS"
+        case .implicitTLS: "SSL/TLS"
+        }
+    }
+
+    var ffiValue: MailSmtpSecurity {
+        switch self {
+        case .startTLS: .startTls
+        case .implicitTLS: .implicitTls
+        }
+    }
+}
+
+/// Non-secret mail account settings, persisted in UserDefaults. The password and the database key
+/// live only in the Keychain (`MailCredentialStoring`).
+struct MailAccount: Codable, Equatable, Identifiable, Sendable {
+    let identifier: String
+    var address: String
+    var displayName: String
+    var imapHost: String
+    var imapPort: UInt16
+    var smtpHost: String
+    var smtpPort: UInt16
+    var smtpSecurity: MailSMTPSecurity
+    var username: String
+    var allowWrite: Bool
+    var allowSend: Bool
+
+    var id: String {
+        identifier
+    }
+
+    func config(password: String, databaseKey: String) -> MailAccountConfig {
+        MailAccountConfig(
+            identifier: identifier,
+            address: address,
+            displayName: displayName,
+            imapHost: imapHost,
+            imapPort: imapPort,
+            smtpHost: smtpHost,
+            smtpPort: smtpPort,
+            smtpSecurity: smtpSecurity.ffiValue,
+            username: username,
+            password: password,
+            databaseKey: databaseKey,
+            allowWrite: allowWrite,
+            allowSend: allowSend
+        )
+    }
+}
+
+enum MailAccountIdentifier {
+    static let length = 8
+    static let alphabet = Array("abcdefghijklmnopqrstuvwxyz0123456789")
+
+    /// 8 random characters of `[a-z0-9]`, unique among `existing`.
+    static func make(excluding existing: Set<String>) -> String {
+        var generator = SystemRandomNumberGenerator()
+        return make(excluding: existing, using: &generator)
+    }
+
+    static func make(excluding existing: Set<String>, using generator: inout some RandomNumberGenerator) -> String {
+        while true {
+            let candidate = String((0 ..< length).map { _ in alphabet.randomElement(using: &generator) ?? "a" })
+            if !existing.contains(candidate) {
+                return candidate
+            }
+        }
+    }
+}

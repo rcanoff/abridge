@@ -127,8 +127,8 @@ extension MapKitSerialization {
             return coordinate
         }
 
-        guard let nsValue = value as? NSValue else { return nil }
-        guard String(cString: nsValue.objCType) == "{CLLocationCoordinate2D=dd}" else { return nil }
+        guard let nsValue = value as? NSValue,
+              String(cString: nsValue.objCType) == "{CLLocationCoordinate2D=dd}" else { return nil }
 
         var coordinate = CLLocationCoordinate2D()
         nsValue.getValue(&coordinate)

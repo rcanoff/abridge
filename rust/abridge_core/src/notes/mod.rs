@@ -10,7 +10,6 @@ mod markdown;
 mod markdown_html;
 mod note_attributes;
 mod osascript;
-mod pdf_text;
 mod project;
 mod proto_note;
 mod proto_table;
@@ -30,25 +29,12 @@ use serde_json::Value;
 use std::path::Path;
 
 use crate::providers::ProviderBridge;
+use crate::tool_output::ToolOutput;
 
 pub use error::NotesError;
 pub(crate) use resolve::{ACCOUNT_ONLY_WITH_PATH, CREATE_FOLDER_PARENT, FOLDER_EXACTLY_ONE, NOTE_EXACTLY_ONE};
 
-/// A tool result: the JSON payload, plus the attachment file `get_attachment` reads.
-#[derive(Debug)]
-pub struct NotesOutput {
-  pub payload: Value,
-  pub file: Option<AttachmentFile>,
-}
-
-#[derive(Debug)]
-pub struct AttachmentFile {
-  pub bytes: Vec<u8>,
-  pub mime_type: &'static str,
-  pub uri: String,
-}
-
-pub fn call(operation: &str, arguments: &Value) -> Result<NotesOutput, NotesError> {
+pub fn call(operation: &str, arguments: &Value) -> Result<ToolOutput, NotesError> {
   call_output(&default_store_path(), operation, arguments)
 }
 
@@ -57,15 +43,15 @@ pub fn get_attachment(
   arguments: &Value,
   provider: &dyn ProviderBridge,
   vision_enabled: bool,
-) -> Result<NotesOutput, NotesError> {
+) -> Result<ToolOutput, NotesError> {
   attachment_file::get_attachment(&default_store_path(), arguments, Some(provider), vision_enabled)
 }
 
-pub(crate) fn call_output(path: &Path, operation: &str, arguments: &Value) -> Result<NotesOutput, NotesError> {
+pub(crate) fn call_output(path: &Path, operation: &str, arguments: &Value) -> Result<ToolOutput, NotesError> {
   if operation == "get_attachment" {
     return attachment_file::get_attachment(path, arguments, None, false);
   }
-  call_with_store(path, operation, arguments).map(|payload| NotesOutput { payload, file: None })
+  call_with_store(path, operation, arguments).map(ToolOutput::json)
 }
 
 pub fn call_with_store(path: &Path, operation: &str, arguments: &Value) -> Result<Value, NotesError> {

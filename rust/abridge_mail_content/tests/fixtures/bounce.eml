@@ -1,0 +1,47 @@
+From: Mail Delivery System <MAILER-DAEMON@mx.example.com>
+To: jpark@example.com
+Subject: Undelivered Mail Returned to Sender
+Date: Thu, 26 Nov 2026 07:12:00 +0000
+Message-ID: <bounce-1@mx.example.com>
+Auto-Submitted: auto-replied
+MIME-Version: 1.0
+Content-Type: multipart/report; report-type=delivery-status; boundary="bnd"
+
+--bnd
+Content-Description: Notification
+Content-Type: text/plain; charset=us-ascii
+
+This is the mail system at host mx.example.com.
+
+I'm sorry to have to inform you that your message could not
+be delivered to one or more recipients.
+
+<rbrooks@example.net>: host mx.example.net said: 550 5.1.1 User unknown
+
+--bnd
+Content-Description: Delivery report
+Content-Type: message/delivery-status
+
+Reporting-MTA: dns; mx.example.com
+Arrival-Date: Thu, 26 Nov 2026 07:11:58 +0000
+
+Final-Recipient: rfc822; rbrooks@example.net
+Original-Recipient: rfc822;rbrooks@example.net
+Action: failed
+Status: 5.1.1
+Remote-MTA: dns; mx.example.net
+Diagnostic-Code: smtp; 550 5.1.1 User unknown
+
+--bnd
+Content-Description: Undelivered Message
+Content-Type: message/rfc822
+
+From: Jordan Park <jpark@example.com>
+To: rbrooks@example.net
+Subject: Budget draft
+Date: Thu, 26 Nov 2026 07:11:50 +0000
+Message-ID: <budget-1@example.com>
+
+Here is the budget draft.
+
+--bnd--

@@ -41,6 +41,12 @@ pub const NOTES_SEARCH: &str = "notes.search";
 pub const NOTES_CREATE: &str = "notes.create";
 pub const NOTES_EDIT: &str = "notes.edit";
 pub const NOTES_DELETE: &str = "notes.delete";
+pub const MAIL_READ: &str = "mail.read";
+pub const MAIL_SEARCH: &str = "mail.search";
+pub const MAIL_DRAFT: &str = "mail.draft";
+pub const MAIL_SEND: &str = "mail.send";
+pub const MAIL_EDIT: &str = "mail.edit";
+pub const MAIL_DELETE: &str = "mail.delete";
 
 pub fn is_valid_capability_id(id: &str) -> bool {
   if id == CONTACTS_READ
@@ -64,6 +70,12 @@ pub fn is_valid_capability_id(id: &str) -> bool {
     || id == NOTES_CREATE
     || id == NOTES_EDIT
     || id == NOTES_DELETE
+    || id == MAIL_READ
+    || id == MAIL_SEARCH
+    || id == MAIL_DRAFT
+    || id == MAIL_SEND
+    || id == MAIL_EDIT
+    || id == MAIL_DELETE
   {
     return true;
   }
@@ -121,6 +133,12 @@ pub fn is_allowed_in_v1(id: &str) -> bool {
       | NOTES_CREATE
       | NOTES_EDIT
       | NOTES_DELETE
+      | MAIL_READ
+      | MAIL_SEARCH
+      | MAIL_DRAFT
+      | MAIL_SEND
+      | MAIL_EDIT
+      | MAIL_DELETE
   )
 }
 
@@ -133,9 +151,10 @@ mod tests {
     EVENTKIT_EVENTS_EDIT, EVENTKIT_EVENTS_INVITATIONS, EVENTKIT_EVENTS_READ, EVENTKIT_EVENTS_RECURRENCE,
     EVENTKIT_EVENTS_SEARCH, EVENTKIT_REMINDERS_ALARMS, EVENTKIT_REMINDERS_COMPLETE, EVENTKIT_REMINDERS_CREATE,
     EVENTKIT_REMINDERS_DELETE, EVENTKIT_REMINDERS_EDIT, EVENTKIT_REMINDERS_READ, EVENTKIT_REMINDERS_RECURRENCE,
-    EVENTKIT_REMINDERS_SEARCH, MAPKIT_GEOCODE, MAPKIT_NAVIGATION, MAPKIT_READ, MAPKIT_ROUTING, MAPKIT_SEARCH,
-    NOTES_CREATE, NOTES_DELETE, NOTES_EDIT, NOTES_READ, NOTES_SEARCH, VISION_BARCODES, VISION_DOCUMENT, VISION_FACES,
-    VISION_TEXT, is_allowed_in_v1, is_valid_capability_id,
+    EVENTKIT_REMINDERS_SEARCH, MAIL_DELETE, MAIL_DRAFT, MAIL_EDIT, MAIL_READ, MAIL_SEARCH, MAIL_SEND, MAPKIT_GEOCODE,
+    MAPKIT_NAVIGATION, MAPKIT_READ, MAPKIT_ROUTING, MAPKIT_SEARCH, NOTES_CREATE, NOTES_DELETE, NOTES_EDIT, NOTES_READ,
+    NOTES_SEARCH, VISION_BARCODES, VISION_DOCUMENT, VISION_FACES, VISION_TEXT, is_allowed_in_v1,
+    is_valid_capability_id,
   };
 
   #[test]
@@ -242,6 +261,14 @@ mod tests {
   }
 
   #[test]
+  fn accepts_mail_capability_shapes() {
+    for id in [MAIL_READ, MAIL_SEARCH, MAIL_DRAFT, MAIL_SEND, MAIL_EDIT, MAIL_DELETE] {
+      assert!(is_valid_capability_id(id), "{id}");
+      assert!(is_allowed_in_v1(id), "{id}");
+    }
+  }
+
+  #[test]
   fn rejects_uppercase_capability() {
     assert!(!is_valid_capability_id("EventKit.Reminders.Read"));
   }
@@ -284,6 +311,8 @@ mod tests {
     assert!(is_allowed_in_v1(NOTES_CREATE));
     assert!(is_allowed_in_v1(NOTES_EDIT));
     assert!(is_allowed_in_v1(NOTES_DELETE));
+    assert!(is_allowed_in_v1(MAIL_READ));
+    assert!(is_allowed_in_v1(MAIL_DELETE));
     assert!(is_allowed_in_v1(MAPKIT_SEARCH));
     assert!(is_allowed_in_v1(CORELOCATION_READ));
     assert!(!is_allowed_in_v1("eventkit.reminders.write"));
@@ -299,6 +328,7 @@ pub const SETTINGS_GROUP_MAPKIT: &str = "mapkit";
 pub const SETTINGS_GROUP_CORELOCATION: &str = "corelocation";
 pub const SETTINGS_GROUP_VISION: &str = "vision";
 pub const SETTINGS_GROUP_NOTES: &str = "notes";
+pub const SETTINGS_GROUP_MAIL: &str = "mail";
 
 /// Settings catalog entry — single source of truth for capability IDs shown in the app.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
@@ -515,6 +545,13 @@ pub fn settings_capability_catalog() -> Vec<SettingsCapabilityDefinition> {
     settings_entry(SETTINGS_GROUP_NOTES, "notes-create", NOTES_CREATE, "Create", true),
     settings_entry(SETTINGS_GROUP_NOTES, "notes-edit", NOTES_EDIT, "Edit", true),
     settings_entry(SETTINGS_GROUP_NOTES, "notes-delete", NOTES_DELETE, "Delete", true),
+    // mail
+    settings_entry(SETTINGS_GROUP_MAIL, "mail-read", MAIL_READ, "Read", true),
+    settings_entry(SETTINGS_GROUP_MAIL, "mail-search", MAIL_SEARCH, "Search", true),
+    settings_entry(SETTINGS_GROUP_MAIL, "mail-draft", MAIL_DRAFT, "Drafts", true),
+    settings_entry(SETTINGS_GROUP_MAIL, "mail-send", MAIL_SEND, "Send", true),
+    settings_entry(SETTINGS_GROUP_MAIL, "mail-edit", MAIL_EDIT, "Edit", true),
+    settings_entry(SETTINGS_GROUP_MAIL, "mail-delete", MAIL_DELETE, "Delete", true),
   ]
 }
 
@@ -527,8 +564,8 @@ pub fn list_settings_capabilities() -> Vec<SettingsCapabilityDefinition> {
 #[cfg(test)]
 mod catalog_tests {
   use super::{
-    EVENTKIT_EVENTS_INVITATIONS, EVENTKIT_REMINDERS_READ, SETTINGS_GROUP_REMINDERS, is_allowed_in_v1,
-    list_settings_capabilities, settings_capability_catalog,
+    EVENTKIT_EVENTS_INVITATIONS, EVENTKIT_REMINDERS_READ, MAIL_DRAFT, SETTINGS_GROUP_MAIL, SETTINGS_GROUP_REMINDERS,
+    is_allowed_in_v1, list_settings_capabilities, settings_capability_catalog,
   };
 
   #[test]
@@ -546,11 +583,27 @@ mod catalog_tests {
   #[test]
   fn catalog_has_expected_count_and_unique_capability_ids() {
     let catalog = settings_capability_catalog();
-    assert_eq!(catalog.len(), 40);
+    assert_eq!(catalog.len(), 46);
     let mut ids: Vec<_> = catalog.iter().map(|e| e.capability_id.clone()).collect();
     ids.sort();
     ids.dedup();
-    assert_eq!(ids.len(), 40);
+    assert_eq!(ids.len(), 46);
+  }
+
+  #[test]
+  fn catalog_lists_mail_group() {
+    let mail: Vec<_> = settings_capability_catalog()
+      .into_iter()
+      .filter(|e| e.group == SETTINGS_GROUP_MAIL)
+      .collect();
+    let labels: Vec<_> = mail.iter().map(|e| e.label.as_str()).collect();
+    assert_eq!(labels, ["Read", "Search", "Drafts", "Send", "Edit", "Delete"]);
+    assert!(mail.iter().all(|e| e.shipped));
+    assert!(
+      mail
+        .iter()
+        .any(|e| e.capability_id == MAIL_DRAFT && e.id == "mail-draft")
+    );
   }
 
   #[test]

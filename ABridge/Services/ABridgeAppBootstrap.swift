@@ -8,6 +8,7 @@ enum ABridgeAppBootstrap {
         let permissionsStore: PermissionsStore
         let settingsStore: SettingsStore
         let calendarSharingStore: CalendarSharingStore
+        let mailAccountsStore: MailAccountsStore
     }
 
     enum EntryResult {

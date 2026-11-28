@@ -19,9 +19,8 @@
 //! A JPEG rendition is not subject to the 20 MiB cap that still applies when an image cannot be
 //! rendered.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
-use crate::config::ProviderRequest;
 use crate::providers::ProviderBridge;
 use std::collections::HashMap;
 use std::io::{ErrorKind, Read};
@@ -34,8 +33,16 @@ use super::markdown;
 use super::query;
 use super::shape;
 use super::store::{self, EntityRow, Snapshot};
-use super::{AttachmentFile, NotesOutput};
+use crate::attachment::export::{self, component};
+use crate::attachment::extract::{self, EXTRACTION_HEADER, EXTRACTION_MAX_BYTES};
+use crate::attachment::paging::{DEFAULT_CONTENT_CHARS, MAX_CONTENT_CHARS, page_text};
+use crate::attachment::sniff::{mime_type, sniff_bytes, sniff_mime};
+use crate::attachment::vision::{
+  self, PagePlan, TextChoice, VisionMiss, pdf_page_count, recognize_pages, validate_pdf_bytes,
+};
+use crate::attachment::{self, absolute_path, file_uri};
 use crate::rendition;
+use crate::tool_output::{OutputFile, ToolOutput};
 
 const NO_FILE: &str = "this attachment has no file: tables, link previews, and galleries have none (a gallery's pages \
                        are attachments whose parent_attachment is the gallery), and Notes may not have rendered a \
@@ -48,14 +55,6 @@ const PAGE_PREVIEW_UTIS: [&str; 3] = ["com.apple.paper.doc.scan", "com.apple.pap
 const IMAGE_HINT: &str = "The image is available with format `image`.";
 const PAGE_HINT: &str = "No recognized text. The page image is available with format `image`.";
 const ORIGINAL_HINT: &str = "The original file is available with format `original`.";
-const DEFAULT_CONTENT_CHARS: u64 = 15_000;
-const MAX_CONTENT_CHARS: u64 = 100_000;
-const EXPORT_TTL: Duration = Duration::from_secs(24 * 60 * 60);
-/// Largest attachment `anydoc` is asked to read. Larger files return `extraction_too_large`.
-const EXTRACTION_MAX_BYTES: u64 = 50 * 1024 * 1024;
-/// Most PDF pages one markdown call sends to Vision. Further pages set `pages_truncated`.
-const MAX_VISION_PAGES: u32 = 20;
-const EXTRACTION_HEADER: usize = 1024;
 const TEXT_KEYS: [&str; 8] = [
   "text",
   "text_truncated",
@@ -89,22 +88,12 @@ enum Delivery {
   Original,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum TextChoice {
-  /// Saved text when Notes has it; Vision only when nothing is saved and Vision is enabled.
-  Auto,
-  /// Never calls Vision.
-  Saved,
-  /// Vision only. No fallback to saved text.
-  Vision,
-}
-
 pub(crate) fn get_attachment(
   path: &Path,
   arguments: &Value,
   provider: Option<&dyn ProviderBridge>,
   vision_enabled: bool,
-) -> Result<NotesOutput, NotesError> {
+) -> Result<ToolOutput, NotesError> {
   let identifier = query::required_identifier(arguments, "attachment_identifier")?;
   let delivery = delivery(arguments)?;
   let window = content_page(arguments)?;
@@ -179,29 +168,7 @@ fn requested_text_source(arguments: &Value, delivery: &Delivery, page: bool) -> 
       "ocr was removed; use text_source saved or vision",
     ));
   }
-  match arguments.get("text_source") {
-    None | Some(Value::Null) => Ok(TextChoice::Auto),
-    Some(_) if !matches!(delivery, Delivery::Markdown) => Err(NotesError::new(
-      "invalid_arguments",
-      "text_source applies only to format markdown",
-    )),
-    Some(Value::String(value)) => match value.as_str() {
-      "saved" if page => Err(NotesError::new(
-        "invalid_arguments",
-        "page reads one page with Vision, so it cannot be combined with text_source saved",
-      )),
-      "saved" => Ok(TextChoice::Saved),
-      "vision" => Ok(TextChoice::Vision),
-      _ => Err(NotesError::new(
-        "invalid_arguments",
-        "text_source must be saved or vision",
-      )),
-    },
-    _ => Err(NotesError::new(
-      "invalid_arguments",
-      "text_source must be saved or vision",
-    )),
-  }
+  vision::text_source(arguments, matches!(delivery, Delivery::Markdown), page).map_err(NotesError::from)
 }
 
 fn delivery(arguments: &Value) -> Result<Delivery, NotesError> {
@@ -226,7 +193,7 @@ fn markdown_output(
   row: &EntityRow,
   window: (usize, usize),
   ctx: &VisionCtx<'_>,
-) -> Result<NotesOutput, NotesError> {
+) -> Result<ToolOutput, NotesError> {
   let uti = store::text(row, "typeUTI").unwrap_or("");
   let view = if uti == GALLERY_UTI {
     if ctx.page.is_some() {
@@ -381,7 +348,7 @@ fn file_markdown(path: &Path, row: &EntityRow, ctx: Option<&VisionCtx<'_>>) -> R
   if sniff_bytes(header).is_some_and(|mime| mime.starts_with("image/")) {
     return visual_view(row, Some(path), true, ctx);
   }
-  if !should_extract(uti, path, header) {
+  if !extract::should_extract(header, path, uti_is_document(uti)) {
     if ctx.is_some_and(|ctx| ctx.choice == TextChoice::Vision) {
       return Err(vision_not_applicable());
     }
@@ -396,7 +363,7 @@ fn file_markdown(path: &Path, row: &EntityRow, ctx: Option<&VisionCtx<'_>>) -> R
   if bytes.len() as u64 > EXTRACTION_MAX_BYTES {
     return Err(extraction_too_large());
   }
-  let format = anydoc::Format::from_bytes(&bytes).or_else(|| anydoc::Format::from_path(path));
+  let format = extract::format_of(&bytes, path);
   let pdf = format == Some(anydoc::Format::Pdf);
   let choice = ctx.map(|ctx| ctx.choice).unwrap_or(TextChoice::Auto);
   if page.is_some() && !pdf {
@@ -408,10 +375,9 @@ fn file_markdown(path: &Path, row: &EntityRow, ctx: Option<&VisionCtx<'_>>) -> R
   if pdf && (choice == TextChoice::Vision || page.is_some()) {
     return vision_pdf_choice(&bytes, ctx);
   }
-  match anydoc::to_markdown_bytes(&bytes, format) {
+  match extract::to_markdown(&bytes, format) {
     Ok(markdown) => {
-      let trimmed = markdown.trim();
-      if trimmed.is_empty() {
+      if markdown.is_empty() {
         let ocr = shape::recognized_text(row);
         if ocr.is_empty() {
           Err(unreadable("empty"))
@@ -420,21 +386,14 @@ fn file_markdown(path: &Path, row: &EntityRow, ctx: Option<&VisionCtx<'_>>) -> R
         } else {
           Ok(MarkdownView::saved(ocr))
         }
-      } else if pdf {
-        Ok(MarkdownView::document(super::pdf_text::repair_tracked_markdown(
-          trimmed, &bytes,
-        )))
       } else {
-        Ok(MarkdownView::document(trimmed.to_string()))
+        Ok(MarkdownView::document(markdown))
       }
     }
     Err(error) => match error {
       anydoc::ConvertError::NeedsOcr { .. } => image_only_pdf(row, &bytes, ctx),
       anydoc::ConvertError::Unsupported(_) => unsupported_view(row, page),
-      anydoc::ConvertError::Encrypted => Err(NotesError::new(
-        "attachment_encrypted",
-        "the file is encrypted, so its text cannot be read",
-      )),
+      anydoc::ConvertError::Encrypted => Err(extract::encrypted().into()),
       anydoc::ConvertError::Io(_) => Err(unavailable()),
       other => {
         let ocr = shape::recognized_text(row);
@@ -491,30 +450,7 @@ fn image_only_pdf(row: &EntityRow, bytes: &[u8], ctx: Option<&VisionCtx<'_>>) ->
 }
 
 fn extraction_too_large() -> NotesError {
-  NotesError::new(
-    "extraction_too_large",
-    format!(
-      "the file is larger than {} MiB, so its text was not read",
-      EXTRACTION_MAX_BYTES / 1024 / 1024
-    ),
-  )
-}
-
-/// Documents anydoc can convert. Video and audio headers are refused before the rest of the file
-/// is read; a document signature still wins when the extension or UTI is wrong.
-fn should_extract(uti: &str, path: &Path, header: &[u8]) -> bool {
-  if sniff_bytes(header).is_some_and(|mime| mime.starts_with("video/") || mime.starts_with("audio/")) {
-    return false;
-  }
-  header_is_document(header) || anydoc::Format::from_path(path).is_some() || uti_is_document(uti)
-}
-
-fn header_is_document(bytes: &[u8]) -> bool {
-  bytes.starts_with(b"%PDF")
-    || bytes.starts_with(b"{\\rtf")
-    || bytes.starts_with(&[0xD0, 0xCF, 0x11, 0xE0, 0xA1, 0xB1, 0x1A, 0xE1])
-    || bytes.starts_with(b"PK\x03\x04")
-    || bytes.windows(5).any(|window| window == b"%PDF-")
+  extract::extraction_too_large().into()
 }
 
 fn uti_is_document(uti: &str) -> bool {
@@ -633,7 +569,7 @@ fn escape_label(text: &str) -> String {
   out
 }
 
-fn image_output(path: &Path, snap: &Snapshot, row: &EntityRow, page: Option<u32>) -> Result<NotesOutput, NotesError> {
+fn image_output(path: &Path, snap: &Snapshot, row: &EntityRow, page: Option<u32>) -> Result<ToolOutput, NotesError> {
   let file_path = locate(path, snap, row)?;
   let uti = store::text(row, "typeUTI").unwrap_or("");
   let source_type = mime_type(&file_path);
@@ -673,7 +609,7 @@ fn image_output(path: &Path, snap: &Snapshot, row: &EntityRow, page: Option<u32>
       format: "image",
       content: None,
       rendition: rendition_kind,
-      file: Some(AttachmentFile {
+      file: Some(OutputFile {
         bytes,
         mime_type,
         uri: file_uri(&file_path),
@@ -699,7 +635,7 @@ fn pdf_page_output(
   row: &EntityRow,
   file_path: &Path,
   page: u32,
-) -> Result<NotesOutput, NotesError> {
+) -> Result<ToolOutput, NotesError> {
   let pdf = read_pdf(file_path, page)?;
   let rendered = match pdf.as_deref() {
     Some(bytes) => rendition::jpeg_pdf_page(bytes, page),
@@ -724,7 +660,7 @@ fn pdf_page_output(
   };
   let (file, rendition_kind) = match jpeg {
     Some(bytes) => (
-      AttachmentFile {
+      OutputFile {
         bytes,
         mime_type: "image/jpeg",
         uri: file_uri(file_path),
@@ -780,7 +716,7 @@ fn read_pdf(file_path: &Path, page: u32) -> Result<Option<Vec<u8>>, NotesError> 
   Ok(Some(bytes))
 }
 
-fn original_output(path: &Path, snap: &Snapshot, row: &EntityRow) -> Result<NotesOutput, NotesError> {
+fn original_output(path: &Path, snap: &Snapshot, row: &EntityRow) -> Result<ToolOutput, NotesError> {
   let source = locate(path, snap, row)?;
   let identifier = store::text(row, "identifier")
     .and_then(component)
@@ -812,7 +748,7 @@ struct Payload<'a> {
   format: &'a str,
   content: Option<String>,
   rendition: Option<&'a str>,
-  file: Option<AttachmentFile>,
+  file: Option<OutputFile>,
   source_path: Option<&'a Path>,
   export_path: Option<&'a Path>,
   page: Option<(usize, usize)>,
@@ -826,7 +762,7 @@ struct Payload<'a> {
   compact: bool,
 }
 
-fn payload_output(path: &Path, snap: &Snapshot, row: &EntityRow, delivered: Payload<'_>) -> NotesOutput {
+fn payload_output(path: &Path, snap: &Snapshot, row: &EntityRow, delivered: Payload<'_>) -> ToolOutput {
   let Payload {
     format,
     content,
@@ -904,14 +840,14 @@ fn payload_output(path: &Path, snap: &Snapshot, row: &EntityRow, delivered: Payl
       object.insert("file_path".into(), Value::String(absolute_path(path)));
     }
   }
-  NotesOutput { payload, file }
+  ToolOutput { payload, file }
 }
 
 /// Copies `source` to `$TMPDIR/abridge-attachments/<identifier>/<file name>` (directory 0700, file
 /// 0600) and deletes export entries older than 24 hours. The root is rejected when it is a symlink
 /// or not a directory. Cleanup and the copy do not follow links. The copy has no size cap.
 fn export_original(identifier: &str, source: &Path) -> Result<PathBuf, NotesError> {
-  export_original_in(&std::env::temp_dir().join("abridge-attachments"), identifier, source)
+  export_original_in(&crate::attachment::export::export_root(), identifier, source)
 }
 
 fn export_original_in(root: &Path, identifier: &str, source: &Path) -> Result<PathBuf, NotesError> {
@@ -920,43 +856,15 @@ fn export_original_in(root: &Path, identifier: &str, source: &Path) -> Result<Pa
     .and_then(|name| name.to_str())
     .and_then(component)
     .ok_or_else(export_failed)?;
-  let dir = crate::private_dir::OpenDir::establish(root).map_err(|_| export_failed())?;
-  dir.remove_older_than(EXPORT_TTL);
-  let child = dir.ensure_child(identifier).map_err(|_| export_failed())?;
-  child.write_file(name, source).map_err(|_| export_failed())
+  export::export_file_in(root, identifier, name, source).map_err(|_| export_failed())
 }
 
 fn export_failed() -> NotesError {
   NotesError::new("notes_error", "could not copy the attachment out of the Notes store")
 }
 
-fn page_text(text: &str, offset: usize, max_characters: usize) -> (String, bool, Option<usize>) {
-  let indices: Vec<usize> = text.char_indices().map(|(index, _)| index).collect();
-  let total = indices.len();
-  if offset >= total {
-    return (String::new(), false, None);
-  }
-  let start = indices[offset];
-  let end_char = offset.saturating_add(max_characters);
-  if end_char >= total {
-    return (text[start..].to_string(), false, None);
-  }
-  (text[start..indices[end_char]].to_string(), true, Some(end_char))
-}
-
-fn absolute_path(path: &Path) -> String {
-  if path.is_absolute() {
-    return path.to_string_lossy().into_owned();
-  }
-  std::env::current_dir()
-    .map(|cwd| cwd.join(path))
-    .unwrap_or_else(|_| path.to_path_buf())
-    .to_string_lossy()
-    .into_owned()
-}
-
-fn raw_file(path: &Path) -> Result<AttachmentFile, NotesError> {
-  Ok(AttachmentFile {
+fn raw_file(path: &Path) -> Result<OutputFile, NotesError> {
+  Ok(OutputFile {
     bytes: read_bounded(path)?,
     mime_type: mime_type(path),
     uri: file_uri(path),
@@ -993,10 +901,7 @@ fn page_preview(uti: Option<&str>) -> bool {
 }
 
 fn unreadable(code: &str) -> NotesError {
-  NotesError::new(
-    "attachment_unreadable",
-    format!("the file could not be converted to Markdown ({code})"),
-  )
+  extract::unreadable(code).into()
 }
 
 /// Byte length of the attachment file on disk, when Notes has downloaded it.
@@ -1049,12 +954,6 @@ fn account_dir(store_path: &Path, snap: &Snapshot, attachment: &EntityRow) -> Op
   Some(store_path.parent()?.join("Accounts").join(identifier))
 }
 
-/// One path component from store text; anything that could leave the account folder is refused.
-fn component(value: &str) -> Option<&str> {
-  let safe = !value.is_empty() && value != "." && value != ".." && !value.contains(['/', '\0']);
-  safe.then_some(value)
-}
-
 fn no_file() -> NotesError {
   NotesError::new("attachment_has_no_file", NO_FILE)
 }
@@ -1084,129 +983,7 @@ fn read_bounded(path: &Path) -> Result<Vec<u8>, NotesError> {
 }
 
 fn too_large() -> NotesError {
-  NotesError::new(
-    "attachment_too_large",
-    format!(
-      "the attachment's file is larger than {} MiB, the most one call returns",
-      rendition::MAX_RESOURCE_BYTES / 1024 / 1024
-    ),
-  )
-}
-
-fn mime_type(path: &Path) -> &'static str {
-  sniff_mime(path).unwrap_or_else(|| mime_from_extension(path))
-}
-
-/// MIME type from the file header. Extension is not consulted.
-fn sniff_mime(path: &Path) -> Option<&'static str> {
-  let mut header = [0u8; 64];
-  let mut file = crate::private_dir::open_regular(path).ok()?;
-  let read = std::io::Read::read(&mut file, &mut header).ok()?;
-  sniff_bytes(&header[..read])
-}
-
-fn sniff_bytes(bytes: &[u8]) -> Option<&'static str> {
-  if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
-    return Some("image/jpeg");
-  }
-  if bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]) {
-    return Some("image/png");
-  }
-  if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
-    return Some("image/gif");
-  }
-  if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
-    return Some("image/webp");
-  }
-  if bytes.starts_with(b"%PDF") {
-    return Some("application/pdf");
-  }
-  if bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*") {
-    return Some("image/tiff");
-  }
-  ftyp_mime(bytes)
-}
-
-/// ISO BMFF `ftyp` brands. HEIF/HEIC wins over a compatible MP4 brand in the same box.
-fn ftyp_mime(bytes: &[u8]) -> Option<&'static str> {
-  if bytes.len() < 12 || &bytes[4..8] != b"ftyp" {
-    return None;
-  }
-  let declared = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-  let end = if declared < 16 {
-    bytes.len()
-  } else {
-    declared.min(bytes.len())
-  };
-  let mut heic = false;
-  let mut heif = false;
-  let mut quicktime = false;
-  let mut audio = false;
-  let mut mp4 = false;
-  let mut offset = 8;
-  while offset + 4 <= end {
-    if offset != 12 {
-      match &bytes[offset..offset + 4] {
-        b"heic" | b"heix" => heic = true,
-        b"mif1" | b"msf1" | b"hevc" => heif = true,
-        b"qt  " => quicktime = true,
-        b"M4A " | b"M4B " => audio = true,
-        b"isom" | b"iso2" | b"mp41" | b"mp42" | b"avc1" | b"mp71" | b"M4V " | b"dash" | b"iso5" | b"iso6" => mp4 = true,
-        _ => {}
-      }
-    }
-    offset += 4;
-  }
-  if heic {
-    Some("image/heic")
-  } else if heif {
-    Some("image/heif")
-  } else if quicktime {
-    Some("video/quicktime")
-  } else if audio {
-    Some("audio/mp4")
-  } else if mp4 {
-    Some("video/mp4")
-  } else {
-    Some("application/octet-stream")
-  }
-}
-
-fn mime_from_extension(path: &Path) -> &'static str {
-  let extension = path
-    .extension()
-    .and_then(|value| value.to_str())
-    .map(str::to_ascii_lowercase);
-  match extension.as_deref() {
-    Some("jpg" | "jpeg") => "image/jpeg",
-    Some("png") => "image/png",
-    Some("gif") => "image/gif",
-    Some("webp") => "image/webp",
-    Some("heic") => "image/heic",
-    Some("heif") => "image/heif",
-    Some("tif" | "tiff") => "image/tiff",
-    Some("bmp") => "image/bmp",
-    Some("pdf") => "application/pdf",
-    Some("mov") => "video/quicktime",
-    Some("mp4") => "video/mp4",
-    Some("m4a") => "audio/mp4",
-    Some("mp3") => "audio/mpeg",
-    Some("wav") => "audio/wav",
-    Some("txt") => "text/plain",
-    _ => "application/octet-stream",
-  }
-}
-
-fn file_uri(path: &Path) -> String {
-  let mut uri = String::from("file://");
-  for byte in path.to_string_lossy().bytes() {
-    if byte.is_ascii_alphanumeric() || b"/-._~".contains(&byte) {
-      uri.push(byte as char);
-    } else {
-      uri.push_str(&format!("%{byte:02X}"));
-    }
-  }
-  uri
+  attachment::too_large().into()
 }
 
 struct VisionCtx<'a> {
@@ -1285,13 +1062,6 @@ impl MarkdownView {
       next_page: plan.next_page,
     }
   }
-}
-
-#[derive(Debug)]
-pub(super) struct PagePlan {
-  pub(super) numbers: Vec<u32>,
-  pub(super) truncated: bool,
-  pub(super) next_page: Option<u32>,
 }
 
 fn stored_view(row: &EntityRow, uti: &str, error: NotesError) -> Result<MarkdownView, NotesError> {
@@ -1383,146 +1153,22 @@ fn vision_pdf_file(path: &Path, page: Option<u32>, provider: &dyn ProviderBridge
 }
 
 fn vision_pdf_bytes(bytes: &[u8], page: Option<u32>, provider: &dyn ProviderBridge) -> Result<PdfVision, NotesError> {
-  let Some(count) = pdf_page_count(bytes) else {
-    if let Some(page) = page.filter(|page| *page > 1) {
-      return Err(page_unrendered(page));
-    }
-    return Ok(PdfVision::NotCalled);
-  };
-  let plan = plan_pages(count, page)?;
-  let mut rendered = Vec::with_capacity(plan.numbers.len());
-  for number in &plan.numbers {
-    match rendition::pdf_single_page(bytes, *number) {
-      rendition::PdfSinglePage::Page { bytes, .. } => rendered.push((*number, bytes)),
-      rendition::PdfSinglePage::OutOfRange { page_count } => return Err(page_out_of_range(*number, page_count)),
-      rendition::PdfSinglePage::Unrendered { .. } => return Ok(PdfVision::NotCalled),
-    }
-  }
-  match recognize_pages(&rendered, provider) {
-    Ok(content) => Ok(PdfVision::Text(MarkdownView::vision_pdf(content, page, count, &plan))),
-    Err(cause) => Ok(PdfVision::Missed {
-      cause,
-      pages: Some(count),
-    }),
-  }
+  Ok(match vision::vision_pdf_bytes(bytes, page, provider)? {
+    vision::PdfVision::Text {
+      content,
+      page_count,
+      plan,
+    } => PdfVision::Text(MarkdownView::vision_pdf(content, page, page_count, &plan)),
+    vision::PdfVision::Missed { cause, pages } => PdfVision::Missed { cause, pages },
+    vision::PdfVision::NotCalled => PdfVision::NotCalled,
+  })
 }
 
 fn validate_pdf_file(path: &Path, page: u32) -> Result<(), NotesError> {
   match read_pdf(path, page)? {
-    Some(bytes) => validate_pdf_bytes(&bytes, page),
+    Some(bytes) => validate_pdf_bytes(&bytes, page).map_err(NotesError::from),
     None => Ok(()),
   }
-}
-
-fn validate_pdf_bytes(bytes: &[u8], page: u32) -> Result<(), NotesError> {
-  match pdf_page_count(bytes) {
-    Some(count) if page == 0 || page > count => Err(page_out_of_range(page, count)),
-    Some(_) => Ok(()),
-    None if page > 1 => Err(page_unrendered(page)),
-    None => Ok(()),
-  }
-}
-
-fn pdf_page_count(pdf: &[u8]) -> Option<u32> {
-  let document = lopdf::Document::load_mem(pdf).ok()?;
-  let count = u32::try_from(document.get_pages().len()).unwrap_or(0);
-  (count > 0).then_some(count)
-}
-
-pub(super) fn plan_pages(page_count: u32, requested: Option<u32>) -> Result<PagePlan, NotesError> {
-  if let Some(page) = requested {
-    if page == 0 || page > page_count {
-      return Err(page_out_of_range(page, page_count));
-    }
-    return Ok(PagePlan {
-      numbers: vec![page],
-      truncated: false,
-      next_page: None,
-    });
-  }
-  if page_count == 0 {
-    return Err(page_unrendered(1));
-  }
-  let last = page_count.min(MAX_VISION_PAGES);
-  let truncated = page_count > MAX_VISION_PAGES;
-  Ok(PagePlan {
-    numbers: (1..=last).collect(),
-    truncated,
-    next_page: truncated.then_some(last + 1),
-  })
-}
-
-pub(super) fn recognize_pages(
-  pages: &[(u32, Vec<u8>)],
-  provider: &dyn ProviderBridge,
-) -> Result<String, Option<String>> {
-  if pages.is_empty() {
-    return Err(None);
-  }
-  let mut gathered = Vec::with_capacity(pages.len());
-  for (number, image) in pages {
-    gathered.push((*number, recognize_one(image, provider)?));
-  }
-  let text = assemble_pages(&gathered);
-  if text.is_empty() { Err(None) } else { Ok(text) }
-}
-
-fn assemble_pages(pages: &[(u32, String)]) -> String {
-  let sections: Vec<(u32, &str)> = pages
-    .iter()
-    .map(|(number, text)| (*number, text.trim()))
-    .filter(|(_, text)| !text.is_empty())
-    .collect();
-  if sections.is_empty() {
-    return String::new();
-  }
-  if pages.len() == 1 {
-    return sections[0].1.to_string();
-  }
-  sections
-    .into_iter()
-    .map(|(number, text)| format!("## Page {number}\n\n{text}"))
-    .collect::<Vec<_>>()
-    .join("\n\n")
-}
-
-fn recognize_one(image: &[u8], provider: &dyn ProviderBridge) -> Result<String, Option<String>> {
-  let image_data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, image);
-  let response = provider.call_provider(ProviderRequest {
-    provider: "vision".into(),
-    operation: "recognize_text".into(),
-    payload_json: json!({ "image_data": image_data }).to_string(),
-  });
-  if !response.ok {
-    return Err(bridge_error_message(&response));
-  }
-  let text = serde_json::from_str::<Value>(&response.payload_json)
-    .map(|raw| crate::agent_shape::vision_text(&raw))
-    .unwrap_or_default();
-  let text = text.trim().to_string();
-  if text.is_empty() { Err(None) } else { Ok(text) }
-}
-
-fn bridge_error_message(response: &crate::config::ProviderResponse) -> Option<String> {
-  let raw = response.error_json.as_deref()?;
-  let parsed = serde_json::from_str::<Value>(raw).ok();
-  let message = parsed
-    .as_ref()
-    .and_then(|value| value.get("message"))
-    .and_then(Value::as_str)
-    .unwrap_or("")
-    .trim()
-    .trim_end_matches('.');
-  if message.is_empty() {
-    None
-  } else {
-    Some(message.to_string())
-  }
-}
-
-struct VisionMiss {
-  cause: Option<String>,
-  called: bool,
 }
 
 enum PdfVision {
@@ -1538,32 +1184,15 @@ fn automatic_vision_miss(cause: Option<String>, pages: Option<u32>) -> MarkdownV
 }
 
 fn vision_tried_message(cause: Option<&str>, pages: Option<u32>) -> String {
-  vision_outcome_message("Vision was tried and could not read it", cause, pages)
+  vision::vision_tried_message(cause, pages)
 }
 
 fn vision_failed(cause: Option<&str>, pages: Option<u32>) -> NotesError {
-  NotesError::new(
-    "vision_failed",
-    vision_outcome_message("Vision did not return text", cause, pages),
-  )
-}
-
-fn vision_outcome_message(lead: &str, cause: Option<&str>, pages: Option<u32>) -> String {
-  let next = match pages.filter(|count| *count > 0) {
-    Some(count) => format!("View it with format image (page 1 of {count})."),
-    None => "View it with format image.".to_string(),
-  };
-  match cause.map(str::trim).filter(|cause| !cause.is_empty()) {
-    Some(cause) => format!("{lead}: {cause}. {next}"),
-    None => format!("{lead}. {next}"),
-  }
+  vision::vision_failed(cause, pages).into()
 }
 
 fn vision_unavailable() -> NotesError {
-  NotesError::new(
-    "vision_unavailable",
-    "Vision is disabled, so this attachment cannot be read with text_source vision",
-  )
+  vision::vision_unavailable().into()
 }
 
 fn vision_not_applicable() -> NotesError {
@@ -1887,18 +1516,8 @@ fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
   haystack.windows(needle.len()).position(|window| window == needle)
 }
 
-fn page_out_of_range(page: u32, page_count: u32) -> NotesError {
-  NotesError::new(
-    "page_out_of_range",
-    format!("page {page} does not exist; the PDF has {page_count} page(s)"),
-  )
-}
-
 fn page_unrendered(page: u32) -> NotesError {
-  NotesError::new(
-    "page_unrendered",
-    format!("page {page} could not be rendered; use format original for the whole PDF"),
-  )
+  vision::page_unrendered(page).into()
 }
 
 fn single_image_page() -> NotesError {

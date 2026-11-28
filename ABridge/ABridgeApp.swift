@@ -15,6 +15,7 @@ struct ABridgeApp: App {
     @State private var permissionsStore: PermissionsStore
     @State private var settingsStore: SettingsStore
     @State private var calendarSharingStore: CalendarSharingStore
+    @State private var mailAccountsStore: MailAccountsStore
     @State private var updaterService: SparkleUpdaterService
     @State private var presentationStore: AppPresentationStore
     @NSApplicationDelegateAdaptor(ABridgeAppDelegate.self) private var appDelegate
@@ -60,6 +61,7 @@ struct ABridgeApp: App {
             _permissionsStore = State(initialValue: stores.permissionsStore)
             _settingsStore = State(initialValue: stores.settingsStore)
             _calendarSharingStore = State(initialValue: stores.calendarSharingStore)
+            _mailAccountsStore = State(initialValue: stores.mailAccountsStore)
             _store = State(initialValue: stores.store)
             _updaterService = State(initialValue: SparkleUpdaterService(startsUpdater: !isRunningUnitTests))
             let presentationStore = AppPresentationStore(appSettings: stores.appSettings)
@@ -107,6 +109,7 @@ struct ABridgeApp: App {
                 serverStore: serverStore,
                 appStore: store,
                 calendarSharingStore: calendarSharingStore,
+                mailAccountsStore: mailAccountsStore,
                 presentationStore: presentationStore
             )
         }

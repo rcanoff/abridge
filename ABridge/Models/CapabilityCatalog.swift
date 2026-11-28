@@ -61,4 +61,8 @@ enum CapabilityCatalog {
     static var visionCapabilities: [CapabilityDefinition] {
         definitions(in: "vision")
     }
+
+    static var mailCapabilities: [CapabilityDefinition] {
+        definitions(in: "mail")
+    }
 }

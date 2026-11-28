@@ -1,5 +1,5 @@
 [workspace]
-members = ["abridge_core"]
+members = ["abridge_core", "abridge_mail_content", "abridge_mail_net", "abridge_mail_store"]
 resolver = "2"
 
 [workspace.package]

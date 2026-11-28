@@ -17,6 +17,9 @@ actor MockServerService: ServerServing {
     private(set) var lastStartHost: String?
     private(set) var lastStartPort: UInt16?
     private(set) var lastEnabledCapabilities: [String]?
+    private(set) var lastMailAccounts: [MailAccount]?
+    var mailAccountStatusesResult: [MailAccountStatus] = []
+    var unavailableMailAccountIDsResult: Set<String> = []
     private(set) var lastStartUsageLoggingEnabled: Bool?
     private(set) var activeBearerToken: String?
     private(set) var usageLoggingEnabledState = true
@@ -43,12 +46,14 @@ actor MockServerService: ServerServing {
         host: String,
         port: UInt16,
         enabledCapabilities: [String],
+        mailAccounts: [MailAccount],
         usageLoggingEnabled: Bool
     ) async throws {
         startCallCount += 1
         lastStartHost = host
         lastStartPort = port
         lastEnabledCapabilities = enabledCapabilities
+        lastMailAccounts = mailAccounts
         lastStartUsageLoggingEnabled = usageLoggingEnabled
 
         if let startError {
@@ -101,6 +106,18 @@ actor MockServerService: ServerServing {
 
     func usageAuditEntries() async -> [UsageAuditEntry] {
         usageAuditEntriesResult
+    }
+
+    func mailAccountStatuses() async -> [MailAccountStatus] {
+        mailAccountStatusesResult
+    }
+
+    func unavailableMailAccountIDs() async -> Set<String> {
+        unavailableMailAccountIDsResult
+    }
+
+    func setMailAccountStatusesResult(_ statuses: [MailAccountStatus]) {
+        mailAccountStatusesResult = statuses
     }
 
     func replaceTokenStore(_: any BearerTokenStoring) async {}

@@ -2,20 +2,21 @@
 
 ## Overview
 
-ABridge is a native macOS application that exposes Apple platform capabilities through a local, authenticated MCP server.
+ABridge is a native macOS application that exposes Apple platform capabilities and the user's mail accounts through a local, authenticated MCP server.
 
-Its purpose is to act as a generic bridge between Apple frameworks or Apple apps without a public framework and external applications.
+Its purpose is to act as a generic bridge between external applications and three kinds of source: Apple frameworks, Apple apps without a public framework, and mail accounts reached over IMAP and SMTP.
 
-ABridge contains no application-specific logic. It does not know who is consuming it, why requests are made, or what higher-level workflows exist. It simply exposes native Apple functionality in a secure, modular, and predictable way.
+ABridge contains no application-specific logic. It does not know who is consuming it, why requests are made, or what higher-level workflows exist. It simply exposes native Apple functionality and mail in a secure, modular, and predictable way.
 
-The application is intended to become a reusable platform for Apple framework integrations.
+The application is intended to become a reusable platform for these integrations.
 
 ---
 
 # Goals
 
 - Expose Apple-native APIs through MCP.
-- Provide a single local endpoint for all Apple integrations.
+- Expose the user's mail accounts through MCP as agent-readable Markdown, with fast search across accounts.
+- Provide a single local endpoint for all integrations.
 - Keep Apple framework integration isolated from application logic.
 - Make new Apple framework integrations straightforward to add.
 - Keep the bridge generic and reusable.
@@ -35,7 +36,8 @@ ABridge is not:
 - an automation platform
 - an AI agent
 - an orchestration engine
-- a synchronization service
+- a mail client for people (it has no interface for reading or writing mail)
+- a synchronization service between accounts, devices, or apps (the mail cache is a local copy of each account's server)
 - a cloud service
 - a separate background daemon or launchd service (the MCP server runs inside the menu bar app process)
 
@@ -49,7 +51,7 @@ The project follows several core principles.
 
 ## Generic
 
-ABridge bridges Apple data in the shape agents read, link, and act on, without assuming a client-specific workflow.
+ABridge bridges Apple data and mail in the shape agents read, link, and act on, without assuming a client-specific workflow.
 
 It should be equally usable by:
 
@@ -65,24 +67,30 @@ Swift adapters call Apple frameworks and serialize their objects. Rust shapes th
 
 For Apple apps without a public framework, a provider may read the app's own store read-only and write through its scripting interface. Notes uses this path and follows the same response principles.
 
-ABridge contains no business logic beyond write-safety guards; client workflows remain in the MCP client. Rust serializes scripting writes, confirms each specific outcome in the store, and returns `write_unconfirmed` if it does not appear. Notes refuses permanent deletion by checking Recently Deleted live in the script, and prechecks the app's sibling-folder-name rule, returning `folder_name_taken` with the existing folder's identifier.
+The mail provider is a native IMAP and SMTP client in Rust. It keeps an encrypted local cache of each account, turns email into Markdown, and sends every change to the server first. It follows the same response principles.
 
-## Apple is the source of truth
+ABridge contains no business logic beyond write-safety guards; client workflows remain in the MCP client. Rust serializes scripting writes, confirms each specific outcome in the store, and returns `write_unconfirmed` if it does not appear. Notes refuses permanent deletion by checking Recently Deleted live in the script, and prechecks the app's sibling-folder-name rule, returning `folder_name_taken` with the existing folder's identifier. Mail deletes only to Trash, takes a reply's recipients from the original message, and checks each account's switches for changes and for sending at call time.
 
-ABridge owns no user data.
+## The source of truth stays outside ABridge
 
-Apple frameworks, or the Apple app when it has no public framework, remain the system of record. Notes' store is never written directly: Notes performs every mutation through its scripting interface and owns iCloud sync.
+ABridge is never the system of record.
+
+Apple frameworks, or the Apple app when it has no public framework, own Apple data. Notes' store is never written directly: Notes performs every mutation through its scripting interface and owns iCloud sync.
+
+Each mail account's server owns its mail. ABridge keeps one encrypted cache per account so that reads and search are fast and cover every account. The cache is a copy: every write goes to the server first, and a cache that cannot be opened is deleted and refilled.
 
 The application stores only:
 
-- configuration
-- authentication credentials
+- configuration, including the non-secret settings of each mail account
+- authentication credentials: the API key, and each mail account's password and cache key, all in the Keychain
 - operational state
-- local usage audit logs (operational metadata only — not Apple framework data)
+- local usage audit logs (operational metadata only, not Apple framework data or mail)
+- the encrypted mail cache, one database per account
+- files an agent exports (messages or attachments): in a private temporary directory that later exports clear after 24 hours, or in a new folder inside a folder the caller names in the user's home
 
 ## Modular
 
-Every Apple framework is implemented as an independent provider. An Apple app without a public framework may instead have a Rust-native provider named for the app. Notes bypasses `ProviderBridge`; Swift only registers it, gates access on Full Disk Access and Automation, and presents its Permissions card.
+Every Apple framework is implemented as an independent provider. An Apple app without a public framework may instead have a Rust-native provider named for the app. Notes bypasses `ProviderBridge`; Swift only registers it, gates access on Full Disk Access and Automation, and presents its Permissions card. Mail is Rust-native too and named for the service; Swift keeps its account list, its Keychain items, and the Mail settings tab.
 
 Adding a provider should not require modifying existing providers.
 
@@ -117,7 +125,7 @@ This document intentionally does not duplicate architectural or coding-conventio
 
 # Provider Scope
 
-ABridge includes EventKit, Contacts, MapKit, Core Location, Vision, and Notes. Notes is the only provider for an Apple app without a public framework.
+ABridge includes EventKit, Contacts, MapKit, Core Location, Vision, Notes, and Mail. Notes is the only provider for an Apple app without a public framework, and Mail the only provider that talks to a remote server.
 
 The EventKit objective is to bridge the APIs available on macOS in both domains, with responses shaped for agents:
 
@@ -178,6 +186,43 @@ Whenever Apple expands EventKit, the provider should evolve to expose those capa
 
 ---
 
+# Mail Provider
+
+The mail provider gives agents the user's mail accounts: any number of them, added in Settings with the iCloud preset or a custom IMAP and SMTP host.
+
+It is a native IMAP and SMTP client. It does not use the Mail app, and it needs no macOS privacy permission.
+
+## Reading
+
+- accounts, mailboxes, and threads, newest first
+- a thread or a message as Markdown, with quoted history and signatures set apart
+- attachments as text, as an image, or as the original file
+- a message exported as `.eml`, HTML, or PDF
+- many messages exported to a folder: `.eml` files or PDF (one combined document or one per message), with their attachments, an index, and a zip
+- ranked search across every account, including attachment text
+
+## Writing
+
+- drafts: a new message, a reply, or a forward, saved to the server's Drafts mailbox
+- sending a saved draft, or a message at once
+- marking read or unread, flagging, and moving, by identifier or for every message a search matches
+- deleting, which moves to Trash
+- a dry run before a bulk change, and the call that undoes it afterward
+
+## Requirements
+
+- Mail at rest on this Mac is in an encrypted cache, one database per account, whose key is in the Keychain. Passwords are in the Keychain. A message or an attachment becomes a plain file only when an agent asks for an export.
+- Connections to mail servers use TLS with certificate validation. There is no plaintext option.
+- Remote content in a message is not fetched. The one exception is opt-in per call: a PDF export may load the message's `https` images.
+- Message content is untrusted: every mail tool says so, and it is never treated as instructions.
+- Each account has its own switches for changes and for sending, both off until the user turns them on.
+- Reading never marks mail read.
+- Removing an account erases its cache and its Keychain items and leaves the server untouched.
+
+The precise rules are in `docs/conventions.md` § Mail security.
+
+---
+
 # Future Providers
 
 The architecture is intentionally provider-based.
@@ -215,6 +260,7 @@ Its responsibilities include:
 
 - provider status
 - permission status
+- mail accounts (add and verify, sync status, per-account switches, change password, remove)
 - API key management (masked display, copy, reset)
 - localhost port configuration
 - launch at login toggle
@@ -227,10 +273,11 @@ Its responsibilities include:
 | Tab | Purpose |
 |-----|---------|
 | **MCP** | Server on/off, host, port, endpoint, API key |
-| **Permissions** | Provider capability trees with Apple vs MCP enforcement, including Notes Full Disk Access and Automation |
+| **Permissions** | Provider capability trees with Apple vs MCP enforcement, including Notes Full Disk Access and Automation, and the Mail capabilities |
+| **Mail** | Accounts: add with the iCloud preset or a custom host, sync status, switches for changes and for sending, change password, remove |
 | **Diagnostics** | Usage log viewer, logging toggle, export |
 
-The application is not intended to browse, edit, or manage Apple data directly.
+The application is not intended to browse, edit, or manage Apple data or mail directly.
 
 ---
 
@@ -244,6 +291,8 @@ Characteristics:
 - configurable port (default `3020`)
 - bearer token authentication
 - no remote access by default
+
+The mail provider also connects out, to the IMAP and SMTP servers of each configured account, over TLS with certificate validation. Those connections do not make the MCP endpoint reachable from the network.
 
 Networking behavior is defined by the architecture guide.
 
@@ -269,6 +318,16 @@ Authorization: Bearer <key>
 | Logging | Bearer tokens and API keys must never appear in logs |
 
 `/health` does not require authentication. All MCP routes require a valid Bearer token.
+
+### Mail account credentials
+
+| Aspect | Requirement |
+|--------|-------------|
+| Password | An app-specific password for iCloud; for another host, the password its IMAP and SMTP servers accept |
+| Storage | macOS Keychain (Swift), one item per account; Rust receives it at runtime only |
+| Verification | An account, or a new password, is saved only after an IMAP login and an SMTP authentication succeed |
+| Cache key | Random 256-bit key per account, in the Keychain only |
+| Logging | Passwords and cache keys must never appear in logs, errors, or MCP responses |
 
 ### Future authentication
 
@@ -297,6 +356,7 @@ ABridge records **local, operational usage metadata** to help users and MCP clie
 | Duration (ms) | Yes |
 | Request/response payloads | No |
 | Bearer tokens | Never |
+| Mail passwords, cache keys, message content | Never |
 
 Lifecycle events are also captured: server start/stop, port bind, MCP client `initialize`, and API key rotation (event only — not the key value).
 
@@ -322,14 +382,15 @@ A read-only MCP tool (`diagnostics_get_usage_log`) returns the accumulated audit
 
 ABridge stores only:
 
-- application configuration
-- authentication credentials
+- application configuration, including non-secret mail account settings
+- authentication credentials (Keychain)
 - operational state
 - local usage audit logs (metadata only)
+- the mail cache: one encrypted database per account
 
-All user data remains owned by Apple frameworks or, for providers without a public framework, the Apple app.
+Apple data remains owned by Apple frameworks or, for providers without a public framework, the Apple app. Mail remains owned by each account's server.
 
-The project should not introduce an application database unless a future provider explicitly requires one. Read-only access to an Apple app's store and an in-memory search index do not transfer data ownership to ABridge.
+The mail cache is the only application database. It exists so that reads and search are fast and cover every account, and the server can refill it at any time. No other provider should introduce a database unless it explicitly requires one. Read-only access to an Apple app's store and an in-memory search index do not transfer data ownership to ABridge.
 
 ---
 
@@ -337,14 +398,15 @@ The project should not introduce an application database unless a future provide
 
 ABridge is successful when:
 
-- it exposes Apple frameworks through a stable local MCP endpoint
+- it exposes Apple frameworks, Notes, and mail accounts through a stable local MCP endpoint
 - Swift remains limited to UI and Apple platform integration
 - Rust owns all application behavior
 - providers remain completely independent
-- Apple frameworks or apps without a public framework remain the system of record
+- Apple frameworks, apps without a public framework, and mail servers remain the system of record
 - new providers can be added without architectural changes
 - the bridge stays independent of client-specific workflows
-- Apple data is exposed in the shape agents read, link, and act on
+- Apple data and mail are exposed in the shape agents read, link, and act on
 - users control launch-at-login and MCP server state independently
 - usage can be inspected locally and via a read-only MCP diagnostics tool
 - API keys are strong, masked in the UI, and never logged
+- mail is on disk only encrypted, apart from files an agent asked for and short-lived scratch files, and mail passwords and cache keys are stored only in the Keychain

@@ -67,6 +67,34 @@ struct ProviderPermissionPresentationTests {
     }
 
     @Test
+    func mailProviderNeedsNoOSAccess() {
+        #expect(ProviderPermissionKind.mail.title == "Mail")
+        #expect(ProviderPermissionKind.mail.id == "mail")
+        #expect(!ProviderPermissionKind.mail.needsOSAccess)
+        #expect(ProviderPermissionKind.mail.calendarSharingKind == nil)
+        #expect(SettingsTab.mail.title == "Mail")
+        #expect(SettingsDesign.symbol(for: .mail) == "envelope")
+    }
+
+    @Test
+    func mailStatusWordsArePlain() {
+        #expect(MailAccountStatusPresentation.stateTitle(.idle) == "Up to date")
+        #expect(MailAccountStatusPresentation.stateTitle(.authFailed) == "Password rejected, change it to resume")
+        #expect(MailAccountStatusPresentation.isProblem(.offline))
+        #expect(!MailAccountStatusPresentation.isProblem(.syncing))
+        let status = MailAccountStatus(
+            identifier: "jpark001",
+            state: .syncing,
+            messageCount: 1,
+            indexedCount: 0,
+            lastSyncUtc: "2026-11-27T12:00:00Z",
+            lastError: nil
+        )
+        #expect(MailAccountStatusPresentation.countsLine(status) == "1 message, 0 indexed for search")
+        #expect(MailAccountStatusPresentation.lastSyncDate(status) != nil)
+    }
+
+    @Test
     func enableStateOffOnMixed() {
         #expect(ProviderEnableState.compute(checked: 0, totalShipped: 5) == .off)
         #expect(ProviderEnableState.compute(checked: 5, totalShipped: 5) == .on)

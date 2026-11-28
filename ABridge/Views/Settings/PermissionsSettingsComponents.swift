@@ -110,6 +110,8 @@ struct ProviderPermissionsCard: View {
     var requestsAccess: Bool = true
     var accessRowGranted: Bool?
     var secondaryOSAccess: ProviderSecondaryOSAccess?
+    /// When set, the provider can't be used yet: its switches are disabled and this says why.
+    var unavailableHint: String?
     let calendarSharingStore: CalendarSharingStore
 
     var body: some View {
@@ -128,6 +130,7 @@ struct ProviderPermissionsCard: View {
 
                 VStack(alignment: .trailing, spacing: 8) {
                     useWithMCPToggle
+                        .disabled(unavailableHint != nil)
 
                     if kind.needsOSAccess, let osAccessTitle {
                         HStack(spacing: 8) {
@@ -171,6 +174,7 @@ struct ProviderPermissionsCard: View {
                 onEnableAll: onEnableAll,
                 onDisableAll: onDisableAll
             )
+            .disabled(unavailableHint != nil)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .accessibilityElement(children: .contain)
@@ -254,7 +258,7 @@ struct ProviderPermissionsCard: View {
     private var statusDetail: String {
         switch status {
         case .notInUse:
-            return "Turn on to expose tools to MCP clients."
+            return unavailableHint ?? "Turn on to expose tools to MCP clients."
         case .needsAccess:
             return "Saved for MCP; inactive until macOS access is granted."
         case .blocked:
@@ -286,6 +290,7 @@ struct ProviderPermissionsCard: View {
         case .mapkit: "mappin.and.ellipse"
         case .corelocation: "location"
         case .vision: "eye"
+        case .mail: "envelope"
         }
     }
 }

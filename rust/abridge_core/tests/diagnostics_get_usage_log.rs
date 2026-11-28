@@ -19,6 +19,8 @@ fn diagnostics_config(port: u16) -> ServerConfig {
       enabled: true,
     }],
     enabled_capabilities: vec!["diagnostics.read".into()],
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   }
 }
 

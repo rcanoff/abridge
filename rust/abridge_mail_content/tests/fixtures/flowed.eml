@@ -1,0 +1,19 @@
+From: Jordan Park <jpark@example.com>
+To: Riley Brooks <rbrooks@example.com>
+Subject: Re: Server move
+Date: Sat, 21 Nov 2026 08:00:00 +0000
+Message-ID: <flowed-1@example.com>
+In-Reply-To: <flowed-0@example.com>
+MIME-Version: 1.0
+Content-Type: text/plain; charset=UTF-8; format=flowed; delsp=yes
+Content-Transfer-Encoding: 8bit
+
+The move is scheduled for Saturday morning. Expect about twenty minutes  
+of downtime while DNS propagates.
+
+Riley Brooks wrote on 2026-11-20 17:00:
+> Do we know how long the outage will be? Customers keep asking  
+> about it.
+
+-- 
+Jordan

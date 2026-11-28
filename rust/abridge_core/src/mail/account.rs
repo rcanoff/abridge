@@ -1,0 +1,215 @@
+//! One configured account at runtime: its settings (secrets already in zeroizing types), its cache, its live status,
+//! and the on-demand IMAP session tool calls share.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use abridge_mail_net::{Credentials, ImapEndpoint, SmtpEndpoint, Timeouts};
+use abridge_mail_store::DatabaseKey;
+use tokio::sync::watch;
+
+use super::config::MailAccountConfig;
+use super::error::{MailError, MailResult};
+use super::status::{MailAccountState, MailAccountStatus, StatusCell};
+use super::store_cell::StoreCell;
+use super::sync::SyncTuning;
+use super::sync::fresh::Freshness;
+use super::transport::{self, MailTransport, Session};
+use crate::error::CoreError;
+
+/// Database file of an account inside the mail data directory.
+pub(crate) fn database_path(data_dir: &Path, identifier: &str) -> PathBuf {
+  data_dir.join(format!("{identifier}.db"))
+}
+
+/// Domains an iCloud mailbox answers on with the same local part.
+const ICLOUD_DOMAINS: [&str; 3] = ["icloud.com", "me.com", "mac.com"];
+
+/// The account's own addresses for threading: its address, plus the same local part at every iCloud domain when the
+/// address itself is on one. A custom domain hosted by iCloud gets only its own address.
+pub(crate) fn owner_addresses(address: &str) -> Vec<String> {
+  let address = address.trim().to_lowercase();
+  let mut owner = vec![address.clone()];
+  if let Some((local, domain)) = address.rsplit_once('@')
+    && !local.is_empty()
+    && ICLOUD_DOMAINS.contains(&domain)
+  {
+    for domain in ICLOUD_DOMAINS {
+      let variant = format!("{local}@{domain}");
+      if variant != address {
+        owner.push(variant);
+      }
+    }
+  }
+  owner
+}
+
+/// What the runtime needs to reach an account. `Debug` redacts the password and key.
+#[derive(Debug)]
+pub(crate) struct AccountSettings {
+  pub(crate) identifier: String,
+  pub(crate) address: String,
+  pub(crate) display_name: String,
+  pub(crate) imap: ImapEndpoint,
+  pub(crate) smtp: SmtpEndpoint,
+  pub(crate) credentials: Credentials,
+  pub(crate) timeouts: Timeouts,
+  pub(crate) allow_write: bool,
+  pub(crate) allow_send: bool,
+  pub(crate) database_path: PathBuf,
+  pub(crate) key: DatabaseKey,
+}
+
+impl AccountSettings {
+  /// Takes the secrets out of `config` into the mail crates' zeroizing types; `config` is dropped (and wiped) here.
+  pub(crate) fn from_config(config: MailAccountConfig, data_dir: &Path) -> Result<Self, CoreError> {
+    let key = DatabaseKey::from_hex(config.database_key.expose()).map_err(|_| CoreError::InvalidConfig {
+      message: format!(
+        "mail account {}: database key must be 64 hexadecimal characters",
+        config.identifier
+      ),
+    })?;
+    let (imap, smtp) = transport::endpoints(
+      &config.imap_host,
+      config.imap_port,
+      &config.smtp_host,
+      config.smtp_port,
+      config.smtp_security,
+    );
+    let credentials = Credentials::new(config.username.clone(), config.password.expose().to_owned());
+    Ok(Self {
+      database_path: database_path(data_dir, &config.identifier),
+      identifier: config.identifier.clone(),
+      address: config.address.trim().to_owned(),
+      display_name: config.display_name.trim().to_owned(),
+      imap,
+      smtp,
+      credentials,
+      timeouts: transport::default_timeouts(),
+      allow_write: config.allow_write,
+      allow_send: config.allow_send,
+      key,
+    })
+  }
+}
+
+/// A running account, shared by its sync task and tool calls.
+pub(crate) struct MailAccount {
+  pub(crate) settings: AccountSettings,
+  pub(crate) cache: StoreCell,
+  pub(crate) status: StatusCell,
+  pub(crate) transport: Arc<dyn MailTransport>,
+  pub(crate) runtime: tokio::runtime::Handle,
+  pub(crate) cancel: watch::Receiver<bool>,
+  pub(crate) tuning: SyncTuning,
+  /// The session tool calls use, so on-demand fetches and writes never wait behind IDLE.
+  pub(crate) ops_session: tokio::sync::Mutex<Option<Session>>,
+  /// When each mailbox was last checked against the server, and probe requests.
+  pub(crate) fresh: Freshness,
+}
+
+impl MailAccount {
+  pub(crate) fn new(
+    settings: AccountSettings,
+    transport: Arc<dyn MailTransport>,
+    runtime: tokio::runtime::Handle,
+    cancel: watch::Receiver<bool>,
+    tuning: SyncTuning,
+  ) -> Self {
+    let owner = owner_addresses(&settings.address);
+    let cache = StoreCell::new(settings.database_path.clone(), settings.key.clone(), owner);
+    let status = StatusCell::new(&settings.identifier);
+    Self {
+      settings,
+      cache,
+      status,
+      transport,
+      runtime,
+      cancel,
+      tuning,
+      ops_session: tokio::sync::Mutex::new(None),
+      fresh: Freshness::default(),
+    }
+  }
+
+  pub(crate) fn identifier(&self) -> &str {
+    &self.settings.identifier
+  }
+
+  pub(crate) fn address(&self) -> &str {
+    &self.settings.address
+  }
+
+  pub(crate) fn display_name(&self) -> &str {
+    &self.settings.display_name
+  }
+
+  pub(crate) fn allow_write(&self) -> bool {
+    self.settings.allow_write
+  }
+
+  pub(crate) fn allow_send(&self) -> bool {
+    self.settings.allow_send
+  }
+
+  /// The account's status with its message and cached-body counts read now from the cache
+  /// ([`abridge_mail_store::Store::stats`], the one counter every tool, note, and the FFI status use); while the
+  /// cache is not open, the counts of the last read.
+  pub(crate) fn status(&self) -> MailAccountStatus {
+    if let Ok(stats) = self.cache.read(|store| store.stats()) {
+      self.status.set_counts(stats);
+    }
+    self.status.snapshot()
+  }
+
+  /// Whether every mailbox's message list has been loaded once since the account started.
+  pub(crate) fn headers_loaded(&self) -> bool {
+    self.status.headers_loaded()
+  }
+
+  /// Whether `reference` names this account (identifier, or address case-insensitively).
+  pub(crate) fn matches(&self, reference: &str) -> bool {
+    let reference = reference.trim();
+    reference == self.settings.identifier || reference.eq_ignore_ascii_case(&self.settings.address)
+  }
+
+  pub(crate) fn require_write(&self) -> MailResult<()> {
+    if self.settings.allow_write {
+      Ok(())
+    } else {
+      Err(MailError::write_disabled(&self.settings.address))
+    }
+  }
+
+  pub(crate) fn require_send(&self) -> MailResult<()> {
+    if self.settings.allow_send {
+      Ok(())
+    } else {
+      Err(MailError::send_disabled(&self.settings.address))
+    }
+  }
+
+  pub(crate) fn is_cancelled(&self) -> bool {
+    *self.cancel.borrow()
+  }
+
+  pub(crate) fn auth_failed(&self) -> bool {
+    self.status.state() == MailAccountState::AuthFailed
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::owner_addresses;
+
+  #[test]
+  fn icloud_addresses_own_every_icloud_domain() {
+    assert_eq!(
+      owner_addresses("JPark@me.com"),
+      ["jpark@me.com", "jpark@icloud.com", "jpark@mac.com"]
+    );
+    // A custom domain, even one iCloud hosts, is only itself.
+    assert_eq!(owner_addresses("jpark@example.com"), ["jpark@example.com"]);
+    assert_eq!(owner_addresses("jpark@notme.com"), ["jpark@notme.com"]);
+  }
+}

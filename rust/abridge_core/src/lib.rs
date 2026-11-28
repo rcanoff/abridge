@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 mod agent_shape;
 mod arg_validation;
+mod attachment;
 mod auth;
 mod capabilities;
 mod config;
@@ -11,12 +12,14 @@ mod error;
 pub(crate) mod fuzzy;
 mod http;
 mod logging;
+mod mail;
 mod mcp;
 mod notes;
 mod private_dir;
 mod providers;
 mod rendition;
 mod server;
+mod tool_output;
 mod tools;
 mod typed_args;
 mod usage_audit;
@@ -24,6 +27,10 @@ mod usage_audit;
 pub use config::{ProviderConfig, ProviderRequest, ProviderResponse, ServerConfig, validate_config};
 pub use diagnostics::{ProviderStatus, ServerStatus};
 pub use error::CoreError;
+pub use mail::{
+  MailAccountConfig, MailAccountState, MailAccountStatus, MailAccountVerification, MailSecret, MailSmtpSecurity,
+  delete_mail_account_data, verify_mail_account,
+};
 pub use providers::ProviderBridge;
 pub use server::ServerHandle;
 pub use usage_audit::UsageAuditEntry;
@@ -56,6 +63,12 @@ pub fn server_status(handle: Arc<ServerHandle>) -> ServerStatus {
 #[cfg(any(test, feature = "test-sync"))]
 pub mod test_sync {
   pub use crate::server::start_test_sync::*;
+
+  /// The in-process IMAP/SMTP fake integration tests route a mail data directory to.
+  #[cfg(feature = "test-sync")]
+  pub mod mail {
+    pub use crate::mail::test_hook::*;
+  }
 }
 
 uniffi::setup_scaffolding!();

@@ -1,0 +1,36 @@
+From: Riley Brooks <rbrooks@example.com>
+To: Jordan Park <jpark@example.com>
+Subject: New office layout
+Date: Wed, 25 Nov 2026 09:00:00 +0000
+Message-ID: <cid-1@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt"
+
+--alt
+Content-Type: text/plain; charset=utf-8
+
+Here is the new layout:
+
+[image: floor-plan.png]
+
+Desks by the window are first come, first served.
+
+--alt
+Content-Type: multipart/related; boundary="rel"; type="text/html"
+
+--rel
+Content-Type: text/html; charset=utf-8
+
+<div dir="ltr">Here is the new layout:<div><img src="cid:ii_floorplan01" alt="floor-plan.png" width="562" height="300"><br></div><div>Desks by the <i>window</i> are first come, first served.</div></div>
+
+--rel
+Content-Type: image/png; name="floor-plan.png"
+Content-Disposition: inline; filename="floor-plan.png"
+Content-Transfer-Encoding: base64
+Content-ID: <ii_floorplan01>
+
+iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==
+
+--rel--
+
+--alt--

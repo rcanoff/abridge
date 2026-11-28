@@ -10,8 +10,7 @@ enum AppLaunchGuard {
         isRunningUnitTests: Bool,
         singleInstanceChecker: any SingleInstanceChecking
     ) -> Action {
-        guard !isRunningUnitTests else { return .continueLaunch }
-        guard singleInstanceChecker.isDuplicateLaunch() else { return .continueLaunch }
+        guard !isRunningUnitTests, singleInstanceChecker.isDuplicateLaunch() else { return .continueLaunch }
         return .exitDuplicate
     }
 }

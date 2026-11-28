@@ -1,0 +1,23 @@
+From: Northwind Market <orders@northwind.example>
+To: Jordan Park <jpark@example.com>
+Subject: Your order #10482
+Date: Thu, 26 Nov 2026 18:30:00 +0000
+Message-ID: <order-10482@northwind.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<html><body>
+<table width="100%" role="presentation"><tr><td>
+<p>Thanks for your order, Jordan!</p>
+<p>Order <b>#10482</b> &middot; placed Nov 26, 2026</p>
+<table class="items" cellpadding="4" style="border-collapse:collapse">
+  <thead><tr><th align="left">Item</th><th>Qty</th><th align="right">Price</th></tr></thead>
+  <tbody>
+    <tr><td>Cold brew concentrate | 1L</td><td>2</td><td align="right">$24.00</td></tr>
+    <tr><td>Oat milk</td><td>1</td><td align="right">$4.50</td></tr>
+    <tr><td colspan="2"><b>Total</b></td><td align="right"><b>$28.50</b></td></tr>
+  </tbody>
+</table>
+<p>Questions? <a href="mailto:help@northwind.example">help@northwind.example</a></p>
+</td></tr></table>
+</body></html>

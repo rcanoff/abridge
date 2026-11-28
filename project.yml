@@ -30,6 +30,9 @@ targets:
       - framework: ABridgeCore/abridge_core.xcframework
         embed: false
       - sdk: ServiceManagement.framework
+      # The Rust core's SQLCipher uses Security (SecRandomCopyBytes, CommonCrypto provider).
+      - sdk: Security.framework
+      - sdk: WebKit.framework
       - package: Sparkle
     postBuildScripts:
       - name: Stamp Git Version

@@ -97,6 +97,11 @@ final class PermissionsStore {
             return true
         }
 
+        // Mail needs no OS access; the server receives it once an account exists.
+        if CapabilityCatalog.mailCapabilities.contains(where: { $0.id == capabilityID && $0.shipped }) {
+            return true
+        }
+
         if let notes = CapabilityCatalog.notesCapabilities.first(where: { $0.id == capabilityID && $0.shipped }) {
             return NotesCapabilityGate.shouldSend(
                 capabilityID: notes.capabilityID,
@@ -136,6 +141,8 @@ final class PermissionsStore {
             CapabilityCatalog.corelocationCapabilities.filter(\.shipped).map(\.id)
         case .vision:
             CapabilityCatalog.visionCapabilities.filter(\.shipped).map(\.id)
+        case .mail:
+            CapabilityCatalog.mailCapabilities.filter(\.shipped).map(\.id)
         }
     }
 

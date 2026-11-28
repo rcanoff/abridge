@@ -6,21 +6,28 @@ struct ServerOperationError: Error, Equatable {
 
 actor ServerService: ServerServing {
     private var handle: ServerHandle?
-    private var currentHost: String?
-    private var currentPort: UInt16?
+    private var currentSignature: ServerLaunchSignature?
     private var currentBearerToken: String?
-    private var currentCapabilities: [String]?
     private var hasInitializedLogging = false
 
     private let providerBridge: AppleProviderBridge
     private var tokenStore: any BearerTokenStoring
+    private let mailCredentials: any MailCredentialStoring
+    private let mailDataDir: String
+    private let fingerprinter = MailSecretsFingerprinter()
+    /// Accounts left out of the last start because their Keychain items could not be read.
+    private var unavailableMailIdentifiers: Set<String> = []
 
     init(
         providerBridge: AppleProviderBridge = AppleProviderBridge(),
-        tokenStore: any BearerTokenStoring = KeychainService()
+        tokenStore: any BearerTokenStoring = KeychainService(),
+        mailCredentials: any MailCredentialStoring = MailKeychainCredentialStore(),
+        mailDataDir: String = MailDataDirectory.path
     ) {
         self.providerBridge = providerBridge
         self.tokenStore = tokenStore
+        self.mailCredentials = mailCredentials
+        self.mailDataDir = mailDataDir
     }
 
     func replaceTokenStore(_ store: any BearerTokenStoring) async {
@@ -60,6 +67,7 @@ actor ServerService: ServerServing {
         host: String,
         port: UInt16,
         enabledCapabilities: [String],
+        mailAccounts: [MailAccount],
         usageLoggingEnabled: Bool
     ) async throws {
         if !hasInitializedLogging {
@@ -68,39 +76,41 @@ actor ServerService: ServerServing {
         }
 
         let token = try await loadBearerToken()
+        // Secrets stay in this local only until `createServer` has copied them into Rust.
+        var launch = ServerLaunchConfig.mailLaunchAccounts(for: mailAccounts, credentials: mailCredentials)
+        defer { launch.configs.removeAll() }
+        unavailableMailIdentifiers = launch.unavailableIdentifiers
+        let signature = ServerLaunchSignature(
+            host: host,
+            port: port,
+            bearerToken: token,
+            capabilities: ServerLaunchConfig.capabilities(
+                enabledCapabilities,
+                usableMailAccounts: launch.configs.count
+            ),
+            mailAccounts: mailAccounts,
+            mailSecretsFingerprint: fingerprinter.fingerprint(launch.configs)
+        )
 
-        if handle != nil,
-           currentHost != host || currentPort != port || currentBearerToken != token
-           || currentCapabilities != enabledCapabilities
-        {
+        if handle != nil, currentSignature != signature {
             try await stop()
         }
 
         if handle == nil {
-            let config = ServerConfig(
-                host: host,
-                port: port,
-                bearerToken: token,
+            let config = ServerLaunchConfig.makeServerConfig(
+                signature: signature,
                 // MCP clients see the app's marketing version as serverInfo.version.
                 appVersion: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "",
-                // Capability allowlist gates tools; providers must be registered for tools that
-                // declare them (eventkit, contacts, notes, mapkit, corelocation, vision, diagnostics).
-                enabledProviders: [
-                    ProviderConfig(name: "eventkit", enabled: true),
-                    ProviderConfig(name: "contacts", enabled: true),
-                    ProviderConfig(name: "notes", enabled: true),
-                    ProviderConfig(name: "mapkit", enabled: true),
-                    ProviderConfig(name: "corelocation", enabled: true),
-                    ProviderConfig(name: "vision", enabled: true),
-                    ProviderConfig(name: "diagnostics", enabled: true),
-                ],
-                enabledCapabilities: enabledCapabilities
+                mailAccounts: launch.configs,
+                mailDataDir: mailDataDir
             )
-            handle = try createServer(config: config, provider: providerBridge)
-            currentHost = host
-            currentPort = port
+            do {
+                handle = try createServer(config: config, provider: providerBridge)
+            } catch let error as CoreError {
+                throw ServerOperationError(message: ServerService.userMessage(for: error))
+            }
+            currentSignature = signature
             currentBearerToken = token
-            currentCapabilities = enabledCapabilities
         }
 
         guard let handle else {
@@ -126,10 +136,8 @@ actor ServerService: ServerServing {
         }
 
         self.handle = nil
-        currentHost = nil
-        currentPort = nil
+        currentSignature = nil
         currentBearerToken = nil
-        currentCapabilities = nil
     }
 
     func resetBearerToken() async throws -> String {
@@ -162,6 +170,15 @@ actor ServerService: ServerServing {
         guard let handle else { return [] }
         return handle.usageAuditEntries()
     }
+
+    func mailAccountStatuses() async -> [MailAccountStatus] {
+        guard let handle else { return [] }
+        return handle.mailAccountStatuses()
+    }
+
+    func unavailableMailAccountIDs() async -> Set<String> {
+        unavailableMailIdentifiers
+    }
 }
 
 extension ServerService {
@@ -179,6 +196,8 @@ extension ServerService {
             "Server error: \(message)"
         case .StartCancelled:
             "Server start was cancelled."
+        case let .StorageFailed(message):
+            "Mail storage error: \(message)"
         }
     }
 }

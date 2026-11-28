@@ -9,8 +9,8 @@
 <h1 align="center">ABridge</h1>
 
 <p align="center">
-  <strong>Apple frameworks on your Mac, one local MCP endpoint.</strong><br/>
-  Reminders, Calendar, Contacts, Maps, Location, Vision, and Notes for AI agents.
+  <strong>Apple frameworks and your mail, one local MCP endpoint on your Mac.</strong><br/>
+  Reminders, Calendar, Contacts, Maps, Location, Vision, Notes, and Mail for AI agents.
 </p>
 
 <p align="center">
@@ -26,11 +26,11 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-diagnostics-dark.png"><img src="docs/screenshots/settings-diagnostics.png" width="32%" alt="Diagnostics settings: recent tool usage events"></picture>
 </p>
 
-ABridge is a macOS menu bar app that serves your Apple data to MCP clients on `127.0.0.1`. Apple stays the system of record: ABridge keeps no database of its own, and every read and write goes through Apple's frameworks or, for Notes, the Notes app itself.
+ABridge is a macOS menu bar app that serves your Apple data and your mail accounts to MCP clients on `127.0.0.1`. It is never the system of record. Apple data is read and written through Apple's frameworks or, for Notes, the Notes app itself. Mail stays on its server: ABridge speaks IMAP and SMTP and keeps only an encrypted local cache for reading and search.
 
 - **Local only.** Binds to loopback and requires a bearer token.
-- **You choose what agents see.** Each provider needs its macOS privacy permission, then a per-capability toggle in Settings. Only enabled capabilities appear in `tools/list`. Reminder lists and calendars can be limited to a subset.
-- **Built for agents.** Compact summaries for choosing an item, full detail for acting on it, rich text as Markdown, fuzzy search with match excerpts, and files as MCP content items instead of base64.
+- **You choose what agents see.** Each Apple provider needs its macOS privacy permission, and mail needs an account you add. A per-capability toggle in Settings decides the rest: only enabled capabilities appear in `tools/list`. Reminder lists and calendars can be limited to a subset, and each mail account has its own switches for changes and for sending.
+- **Built for agents.** Compact summaries for choosing an item, full detail for acting on it, rich text and email as Markdown, fuzzy search with match excerpts, and files as MCP content items instead of base64.
 
 ## Install
 
@@ -67,7 +67,8 @@ claude mcp add --transport http abridge http://127.0.0.1:3020/mcp \
 |**Core Location**|Get this Mac's current location|
 |**Vision**|Recognize text and documents, detect barcodes and face landmarks in an image or PDF page|
 |**Notes**|Browse folders, read notes as Markdown, read attachments (text, image, or original file), search note and attachment text, create, update, move, and delete notes and folders|
-|**Cross-provider**|`abridge_search_items` searches notes, reminders, and events in one call|
+|**Mail** (IMAP and SMTP)|List accounts, mailboxes, and threads; read a thread or a message as Markdown; read attachments (text, image, or original file); search every account, attachment text included; export one message or many as `.eml` files or PDF, with attachments and a zip; save, send, and delete drafts; reply, forward, and send, attaching files or whole emails; mark, flag, move, and delete messages by identifier or by search, with a dry run and an undo|
+|**Cross-provider**|`abridge_search_items` searches notes, reminders, events, and mail in one call|
 |**Diagnostics**|Read the local usage log|
 
 Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_reminder`), or `<provider>_<operation>` when the provider has no domain (`mapkit_search_places`). Each tool's description in `tools/list` documents its arguments, errors, and response fields.
@@ -84,6 +85,7 @@ Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_remin
 |Core Location|`corelocation_get_current_location`|
 |Vision|`vision_recognize_text`, `vision_recognize_documents`, `vision_detect_barcodes`, `vision_detect_face_landmarks`|
 |Notes|`notes_list_folders`, `notes_list_notes`, `notes_get_note`, `notes_get_attachment`, `notes_search_notes`, `notes_create_note`, `notes_update_note`, `notes_move_note`, `notes_delete_note`, `notes_create_folder`, `notes_delete_folder`|
+|Mail|`mail_list_accounts`, `mail_list_mailboxes`, `mail_list_threads`, `mail_get_thread`, `mail_get_message`, `mail_get_attachment`, `mail_export_messages`, `mail_search_messages`, `mail_create_draft`, `mail_delete_draft`, `mail_send_draft`, `mail_send_message`, `mail_update_messages`, `mail_move_messages`, `mail_delete_messages`|
 |Cross-provider|`abridge_search_items`|
 |Diagnostics|`diagnostics_get_usage_log`|
 
@@ -91,7 +93,7 @@ Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_remin
 
 ### Search syntax
 
-Notes, reminders, events, contacts, and `abridge_search_items` share one fuzzy query syntax. Matching is case- and accent-insensitive (`acao` matches `ação`), and hits come back best first with `score` and excerpts marking the match with `«»`.
+Notes, reminders, events, contacts, mail, and `abridge_search_items` share one fuzzy query syntax. Matching is case- and accent-insensitive (`acao` matches `ação`), and hits come back best first with `score` and excerpts marking the match with `«»`.
 
 |Query|Matches|
 |---|---|
@@ -102,13 +104,41 @@ Notes, reminders, events, contacts, and `abridge_search_items` share one fuzzy q
 |`!milk`|Items without the term|
 |`milk \| bread`|Either term|
 
-MapKit uses Apple's own query syntax. Core Location and Vision take no query.
+Mail search is stricter with short words: a plain term under 5 characters must start a word. MapKit uses Apple's own query syntax. Core Location and Vision take no query.
 
 ### Notes
 
 Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. Reads need **Full Disk Access**; writes also need **Automation** access to Notes. Settings → Permissions shows both.
 
 Deleting a note moves it to Recently Deleted; ABridge never erases notes. `notes_update_note` refuses, and changes nothing, when replacing the body would drop a checklist, a file, or a locked note's content.
+
+### Mail
+
+ABridge is its own IMAP and SMTP client. It does not use the Mail app and needs no macOS privacy permission.
+
+To add an account, open Settings → Mail and choose **Add Account…**. Pick **iCloud** or **Other (IMAP)**, enter the address and the password, and choose **Verify and Add**. ABridge logs in to the incoming and outgoing servers before it saves anything. iCloud Mail takes an app-specific password from [account.apple.com](https://account.apple.com) (Sign-In and Security), not your Apple Account password. **Other (IMAP)** also asks for the IMAP and SMTP servers. Mail tools appear once an account is added and the Mail capabilities are on in Settings → Permissions.
+
+The inbox updates as mail arrives; other mailboxes are checked every 2 minutes, and again when an agent reads one.
+
+- **Encrypted on disk.** Each account's mail is cached in its own SQLCipher database with a random 256-bit key. The key and the password live only in your Keychain. The cache is excluded from Time Machine.
+- **Encrypted on the wire.** TLS 1.2 or later with certificate validation. There is no plaintext option.
+- **Nothing remote is loaded unless you ask.** Images, trackers, and links in a message are not fetched. Agents get Markdown, and every mail tool tells the agent that message content is untrusted data, never instructions. A PDF export can load a message's `https` images with `remote_images`, off by default: that contacts the senders' servers, as opening the message in a mail client would, and can tell them the mail was opened.
+- **You gate writes per account.** **Allow drafts and changes** and **Allow sending** are separate switches, both off until you turn them on.
+- **Reading and deleting.** Reading never marks mail read. `mail_delete_messages` moves messages to Trash and erases nothing.
+- **Exports are plain files.** A message exported as `.eml`, HTML, or PDF, or an attachment saved as its original file, is written unencrypted to a private temporary folder. The next export clears files older than a day. `mail_export_messages` can instead write a new folder inside a folder you name in your home folder, such as the Desktop; ABridge never overwrites an existing folder there and never removes the export.
+- **Bulk changes are bounded.** A change selected by search must narrow by more than a mailbox, takes at most 1000 messages a call, can run as a dry run first, and returns the call that undoes it.
+
+What an agent does with common requests:
+
+|Request|Calls|
+|---|---|
+|"What arrived today?"|`mail_list_threads` with `after` set to today and `mailbox` `all`; one line per thread from its `snippet`|
+|"Reply to the latest email from Riley Brooks"|`mail_search_messages` with `from` and `sort` `newest`, then `mail_create_draft` with `reply_to_thread_identifier`; `mail_send_draft` once you approve|
+|"Put these emails in one PDF"|`mail_export_messages` with `format` `pdf`|
+|"Collect everything about the lease for my lawyer"|`mail_export_messages` with `search`, `include_attachments`, `archive` `zip`, and `destination_directory`; its `attachment_paths` go to `mail_create_draft`|
+|"Delete all mail from this sender"|`mail_delete_messages` with `search` and `dry_run`, then without `dry_run`; the response's `undo` moves the mail back out of Trash|
+
+Removing an account in Settings → Mail erases its cache and its saved password. Mail on the server is untouched. Storage, transport, and content rules are specified in [docs/conventions.md](docs/conventions.md#mail-security).
 
 ### Not supported
 
