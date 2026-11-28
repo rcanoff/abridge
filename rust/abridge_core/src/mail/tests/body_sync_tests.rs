@@ -138,15 +138,19 @@ fn resumes_without_refetching_stored_bodies() {
   let mut session = h.session();
   let inbox = h.full_pass_metadata_only(&mut session);
   server.state().command_delay = Duration::from_millis(15);
-  // Interrupt the pass part way, as a shutdown or a dropped connection would.
+  // Interrupt the pass part way (once some bodies are stored), as a shutdown or a dropped connection would.
   let interrupted = h.rt.block_on(async {
-    tokio::time::timeout(
-      Duration::from_millis(150),
-      crate::mail::sync::body_pass(&h.account, &mut session, inbox),
-    )
-    .await
+    let some_stored = async {
+      while bodies_stored(&h) < 20 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+      }
+    };
+    tokio::select! {
+      result = crate::mail::sync::body_pass(&h.account, &mut session, inbox) => Some(result.is_ok()),
+      () = some_stored => None,
+    }
   });
-  assert!(interrupted.is_err(), "the pass should still have been running");
+  assert!(interrupted.is_none(), "the pass should still have been running");
   let stored_before = bodies_stored(&h);
   assert!(stored_before > 0 && stored_before < 400, "stored {stored_before}");
   let mailbox = h.mailbox(abridge_mail_store::MailboxRole::Inbox);

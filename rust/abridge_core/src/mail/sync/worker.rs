@@ -77,6 +77,7 @@ async fn open_cache(account: &Arc<MailAccount>, delay: &mut Duration) -> bool {
         if rebuilt {
           tracing::info!("mail cache was unreadable and has been rebuilt");
         }
+        let _ = blocking(account, |a| a.load_server_kind()).await;
         return true;
       }
       Ok(Err(error)) => {

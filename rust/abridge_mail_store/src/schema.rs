@@ -10,7 +10,7 @@ use crate::error::{StoreError, StoreResult};
 /// listed from `BODYSTRUCTURE` before bodies are fetched. Version 4: replies join threads by subject across 90 days,
 /// threads merged away keep resolving through `thread_aliases`, and thread ids are never reused. Version 5: thread
 /// counts leave out drafts whose only location is Trash.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 const SCHEMA: &str = r"
 CREATE TABLE mailboxes (

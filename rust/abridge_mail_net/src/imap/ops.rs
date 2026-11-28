@@ -14,8 +14,8 @@ use super::role::assign_roles;
 use super::session::{Code, ImapSession, Tagged, Untagged, member_ranges, text_code};
 use super::structure::{body_part, internal_date};
 use super::types::{
-  AppendOutcome, Flag, FlagChanges, FlagUpdate, Flags, Mailbox, MailboxRole, MailboxStatus, MessageMetadata,
-  MoveOutcome, QresyncState, Selected,
+  AppendOutcome, BodyPart, Flag, FlagChanges, FlagUpdate, Flags, GmailEntry, Mailbox, MailboxRole, MailboxStatus,
+  MessageMetadata, MoveOutcome, QresyncState, Selected,
 };
 use super::uid_set::{MAX_SET_CHARS, UidSet};
 use super::utf7;
@@ -303,18 +303,32 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
   }
 
   /// Metadata for `uids`: flags, MODSEQ, INTERNALDATE, size, envelope headers (`HEADER_FIELDS`,
-  /// at most `MAX_HEADER_BYTES`), and BODYSTRUCTURE. `changed_since` adds `CHANGEDSINCE` when
-  /// CONDSTORE is offered (ignored otherwise). A message whose BODYSTRUCTURE cannot be parsed is
-  /// fetched again without it and returned with `structure: None`.
+  /// at most `MAX_HEADER_BYTES`), BODYSTRUCTURE, and on Gmail `X-GM-MSGID`/`X-GM-THRID`. `changed_since` adds
+  /// `CHANGEDSINCE` when CONDSTORE is offered (ignored otherwise). A message whose BODYSTRUCTURE cannot be parsed
+  /// is fetched again without it and returned with `structure: None`.
   ///
   /// # Errors
   /// `connection_closed`, `command_timeout`, `command_rejected`, `protocol_error`.
   pub async fn fetch_metadata(&mut self, uids: &UidSet, changed_since: Option<u64>) -> Result<Vec<MessageMetadata>> {
+    self.fetch_metadata_with(uids, changed_since, true).await
+  }
+
+  /// [`Self::fetch_metadata`], leaving BODYSTRUCTURE out when `structure` is false (for messages whose body may
+  /// already be cached under another mailbox; fetch it later with [`Self::fetch_structures`]).
+  ///
+  /// # Errors
+  /// As [`Self::fetch_metadata`].
+  pub async fn fetch_metadata_with(
+    &mut self,
+    uids: &UidSet,
+    changed_since: Option<u64>,
+    structure: bool,
+  ) -> Result<Vec<MessageMetadata>> {
     let mut messages = Vec::new();
     let mut unparsed = Vec::new();
     for chunk in uids.chunks(MAX_SET_CHARS) {
       self
-        .fetch_metadata_chunk(&chunk, changed_since, true, &mut messages, &mut unparsed)
+        .fetch_metadata_chunk(&chunk, changed_since, structure, &mut messages, &mut unparsed)
         .await?;
     }
     if !unparsed.is_empty() {
@@ -354,6 +368,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     if condstore {
       items.push_str(" MODSEQ");
     }
+    if self.capabilities.gmail() {
+      items.push_str(" X-GM-MSGID X-GM-THRID");
+    }
     items.push_str(&format!(
       " BODY.PEEK[HEADER.FIELDS ({})]<0.{MAX_HEADER_BYTES}>",
       HEADER_FIELDS.join(" ")
@@ -384,6 +401,108 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
       .await?
       .require_ok("FETCH")?;
     Ok(())
+  }
+
+  /// BODYSTRUCTURE of `uids`, as `(uid, structure)`; `None` for one this client cannot parse.
+  ///
+  /// # Errors
+  /// `connection_closed`, `command_timeout`, `command_rejected`.
+  pub async fn fetch_structures(&mut self, uids: &UidSet) -> Result<Vec<(u32, Option<BodyPart>)>> {
+    let mut out = Vec::new();
+    for chunk in uids.chunks(MAX_SET_CHARS) {
+      let command = format!("UID FETCH {chunk} (UID BODYSTRUCTURE)");
+      self
+        .run(
+          &command,
+          "FETCH",
+          self.timeouts.transfer,
+          MAX_RESPONSE_BYTES,
+          |untagged| match untagged {
+            Untagged::Parsed(Response::Fetch(_, attributes)) => uid_of(attributes).is_some_and(|uid| {
+              let structure = attributes.iter().find_map(|a| match a {
+                AttributeValue::BodyStructure(structure) => Some(body_part(structure)),
+                _ => None,
+              });
+              out.push((uid, structure));
+              true
+            }),
+            Untagged::Raw(raw) => fetch_uid(raw).is_some_and(|uid| {
+              out.push((uid, None));
+              true
+            }),
+            Untagged::Parsed(_) => false,
+          },
+        )
+        .await?
+        .require_ok("FETCH")?;
+    }
+    Ok(out)
+  }
+
+  /// Gmail's light fetch of a label (`UID FLAGS X-GM-MSGID`, plus MODSEQ with CONDSTORE): enough to attach each
+  /// message to the one already known by its Gmail id, without headers or structure.
+  ///
+  /// # Errors
+  /// `unsupported` without `X-GM-EXT-1`; `connection_closed`, `command_timeout`, `command_rejected`.
+  pub async fn fetch_gmail_ids(&mut self, uids: &UidSet) -> Result<Vec<GmailEntry>> {
+    if !self.capabilities.gmail() {
+      return Err(MailNetError::Unsupported {
+        capability: "X-GM-EXT-1",
+      });
+    }
+    let items = if self.capabilities.condstore() {
+      "(UID FLAGS X-GM-MSGID MODSEQ)"
+    } else {
+      "(UID FLAGS X-GM-MSGID)"
+    };
+    let mut out = Vec::new();
+    for chunk in uids.chunks(MAX_SET_CHARS) {
+      let command = format!("UID FETCH {chunk} {items}");
+      self
+        .run(
+          &command,
+          "FETCH",
+          self.timeouts.transfer,
+          MAX_RESPONSE_BYTES,
+          |untagged| match untagged {
+            Untagged::Parsed(Response::Fetch(_, attributes)) => {
+              let gm_msgid = attributes.iter().find_map(|a| match a {
+                AttributeValue::GmailMsgId(id) => Some(*id),
+                _ => None,
+              });
+              match (uid_of(attributes), gm_msgid) {
+                (Some(uid), Some(gm_msgid)) => {
+                  out.push(GmailEntry {
+                    uid,
+                    gm_msgid,
+                    flags: flags_of(attributes).unwrap_or_default(),
+                    modseq: modseq_of(attributes),
+                  });
+                  true
+                }
+                _ => false,
+              }
+            }
+            _ => false,
+          },
+        )
+        .await?
+        .require_ok("FETCH")?;
+    }
+    Ok(out)
+  }
+
+  /// UIDs in the selected mailbox of the Gmail message `gm_msgid` (`UID SEARCH X-GM-MSGID`).
+  ///
+  /// # Errors
+  /// `unsupported` without `X-GM-EXT-1`; `connection_closed`, `command_timeout`, `command_rejected`.
+  pub async fn find_by_gmail_id(&mut self, gm_msgid: u64) -> Result<UidSet> {
+    if !self.capabilities.gmail() {
+      return Err(MailNetError::Unsupported {
+        capability: "X-GM-EXT-1",
+      });
+    }
+    self.search(&format!("UID SEARCH X-GM-MSGID {gm_msgid}")).await
   }
 
   /// Current flags of `uids`. With `changed_since` and CONDSTORE only messages changed after it
@@ -436,7 +555,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
   /// `message_too_large` (the connection stays usable), `message_not_found`,
   /// `connection_closed`, `command_timeout`.
   pub async fn fetch_full(&mut self, uid: u32, max_bytes: usize) -> Result<Vec<u8>> {
-    self.fetch_section(uid, "", max_bytes, "message".to_owned()).await
+    self
+      .fetch_section(uid, "", max_bytes, "message".to_owned(), false)
+      .await
   }
 
   /// One MIME part's raw (still transfer-encoded) bytes, `part_path` as in `BodyPart::part_path`
@@ -458,11 +579,34 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
       ));
     }
     self
-      .fetch_section(uid, part_path, max_bytes, format!("part {part_path}"))
+      .fetch_section(uid, part_path, max_bytes, format!("part {part_path}"), false)
       .await
   }
 
-  async fn fetch_section(&mut self, uid: u32, section: &str, max_bytes: usize, what: String) -> Result<Vec<u8>> {
+  /// The message's complete header block (`BODY.PEEK[HEADER]`, which never sets `\Seen`), cut at `max_bytes`;
+  /// the flag says whether it was cut.
+  ///
+  /// # Errors
+  /// `message_not_found`, `connection_closed`, `command_timeout`.
+  pub async fn fetch_header(&mut self, uid: u32, max_bytes: usize) -> Result<(Vec<u8>, bool)> {
+    let mut bytes = self
+      .fetch_section(uid, "HEADER", max_bytes, "header".to_owned(), true)
+      .await?;
+    let truncated = bytes.len() > max_bytes;
+    bytes.truncate(max_bytes);
+    Ok((bytes, truncated))
+  }
+
+  /// `partial`: a section longer than `max_bytes` comes back cut (one byte over, so the caller can tell) instead
+  /// of as `message_too_large`.
+  async fn fetch_section(
+    &mut self,
+    uid: u32,
+    section: &str,
+    max_bytes: usize,
+    what: String,
+    partial: bool,
+  ) -> Result<Vec<u8>> {
     let too_large = |limit: usize| MailNetError::MessageTooLarge {
       what: what.clone(),
       limit: Some(limit as u64),
@@ -497,6 +641,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     match body {
       None => Err(MailNetError::MessageNotFound { uid }),
       Some(None) => Err(MailNetError::invalid("part_path", "no such part in this message")),
+      Some(Some(mut bytes)) if bytes.len() > max_bytes && partial => {
+        bytes.truncate(max_bytes.saturating_add(1));
+        Ok(bytes)
+      }
       Some(Some(bytes)) if bytes.len() > max_bytes => Err(too_large(max_bytes)),
       Some(Some(bytes)) => Ok(bytes),
     }
@@ -866,12 +1014,16 @@ fn metadata(attributes: &[AttributeValue<'_>]) -> Option<MessageMetadata> {
     size: 0,
     header_bytes: Vec::new(),
     structure: None,
+    gm_msgid: None,
+    gm_thrid: None,
   };
   for attribute in attributes {
     match attribute {
       AttributeValue::InternalDate(date) => message.internal_date = internal_date(date),
       AttributeValue::Rfc822Size(size) => message.size = *size,
       AttributeValue::BodyStructure(structure) => message.structure = Some(body_part(structure)),
+      AttributeValue::GmailMsgId(id) => message.gm_msgid = Some(*id),
+      AttributeValue::GmailThrId(id) => message.gm_thrid = Some(*id),
       AttributeValue::BodySection { data: Some(data), .. } | AttributeValue::Rfc822Header(Some(data)) => {
         let end = data.len().min(MAX_HEADER_BYTES);
         message.header_bytes = data.get(..end).unwrap_or_default().to_vec();

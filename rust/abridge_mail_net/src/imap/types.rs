@@ -84,6 +84,12 @@ impl Capabilities {
   pub fn literal_plus(&self) -> bool {
     self.has("LITERAL+")
   }
+
+  /// Gmail's extensions (`X-GM-EXT-1`): `X-GM-MSGID`, `X-GM-THRID`, labels as mailboxes.
+  #[must_use]
+  pub fn gmail(&self) -> bool {
+    self.has("X-GM-EXT-1")
+  }
 }
 
 /// What a mailbox is for.
@@ -99,12 +105,14 @@ pub enum MailboxRole {
   Trash,
   /// Spam.
   Junk,
-  /// Archive (or Gmail's All Mail when no archive exists).
+  /// Archive (`\Archive` or a mailbox named like one).
   Archive,
+  /// Gmail's All Mail (`\All`): every message but Spam and Trash, Inbox included. Never an archive.
+  AllMail,
 }
 
 impl MailboxRole {
-  /// Agent-facing role word (`inbox`, `sent`, `drafts`, `trash`, `junk`, `archive`).
+  /// Agent-facing role word (`inbox`, `sent`, `drafts`, `trash`, `junk`, `archive`, `all_mail`).
   #[must_use]
   pub const fn as_str(self) -> &'static str {
     match self {
@@ -114,6 +122,7 @@ impl MailboxRole {
       Self::Trash => "trash",
       Self::Junk => "junk",
       Self::Archive => "archive",
+      Self::AllMail => "all_mail",
     }
   }
 
@@ -127,6 +136,7 @@ impl MailboxRole {
       Self::Trash,
       Self::Junk,
       Self::Archive,
+      Self::AllMail,
     ]
     .into_iter()
     .find(|role| role.as_str().eq_ignore_ascii_case(word))
@@ -140,6 +150,7 @@ impl MailboxRole {
       Self::Trash => Some("\\Trash"),
       Self::Junk => Some("\\Junk"),
       Self::Archive => Some("\\Archive"),
+      Self::AllMail => Some("\\All"),
     }
   }
 }
@@ -348,8 +359,25 @@ pub struct MessageMetadata {
   /// Raw header lines for the envelope fields (Message-ID, References, Subject, From, ...),
   /// bounded by `MAX_HEADER_BYTES`.
   pub header_bytes: Vec<u8>,
-  /// MIME structure; `None` when the server sent one this client could not parse.
+  /// MIME structure; `None` when the server sent one this client could not parse, or when it was not asked for.
   pub structure: Option<BodyPart>,
+  /// Gmail's `X-GM-MSGID` (with `X-GM-EXT-1`).
+  pub gm_msgid: Option<u64>,
+  /// Gmail's `X-GM-THRID` (with `X-GM-EXT-1`).
+  pub gm_thrid: Option<u64>,
+}
+
+/// One message of a Gmail label's light fetch: enough to attach it to the message already known by its id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GmailEntry {
+  /// UID in this mailbox.
+  pub uid: u32,
+  /// `X-GM-MSGID`.
+  pub gm_msgid: u64,
+  /// Flags here.
+  pub flags: Flags,
+  /// MODSEQ when CONDSTORE is on.
+  pub modseq: Option<u64>,
 }
 
 /// Result of `move_messages`.

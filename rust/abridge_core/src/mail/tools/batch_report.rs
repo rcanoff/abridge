@@ -4,13 +4,14 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
+use abridge_mail_store::MailboxRole;
 use serde_json::{Map, Value, json};
 
 use super::batch::Action;
 use super::selection::Selection;
 use super::shape;
 use super::write::message_identifier;
-use crate::mail::account::MailAccount;
+use crate::mail::account::{ArchiveStyle, MailAccount};
 use crate::mail::ops::locate::primary_location;
 
 /// Cards a summary samples.
@@ -96,7 +97,7 @@ fn describe(object: &mut Map<String, Value>, before: &Before, rows: &[(Arc<MailA
   shape::put(object, "sample", Value::Array(sample));
 }
 
-fn rows_of(selection: &Selection) -> Vec<(Arc<MailAccount>, i64)> {
+pub(super) fn rows_of(selection: &Selection) -> Vec<(Arc<MailAccount>, i64)> {
   selection
     .groups
     .iter()
@@ -132,7 +133,16 @@ pub(super) fn dry_run(
   let mut object = Map::new();
   object.insert("dry_run".into(), json!(true));
   object.insert("matched".into(), json!(selection.matched));
-  object.insert(format!("would_be_{}", action.done_key()), json!(rows.len()));
+  let archive = gmail_archive(action, &rows);
+  let unchanged = archive.as_ref().map_or(0, |(unchanged, _)| *unchanged);
+  object.insert(format!("would_be_{}", action.done_key()), json!(rows.len() - unchanged));
+  if by_search || archive.is_some() {
+    // An outcome count: 0 is kept.
+    object.insert("would_be_unchanged".into(), json!(unchanged));
+  }
+  if let Some((_, meaning)) = archive {
+    object.insert("archive_meaning".into(), json!(meaning));
+  }
   if !by_search {
     let identifiers: Vec<String> = rows
       .iter()
@@ -161,6 +171,67 @@ pub(super) fn dry_run(
   Value::Object(object)
 }
 
+/// What moving to or from junk tells the provider, said in the description and in `junk_note`.
+pub(crate) const JUNK_NOTE: &str = "moving a message to junk tells the mail provider it is spam (it can train the \
+  provider's filter against that sender), and moving it out of junk tells it the opposite; move to junk only mail \
+  the user would report as spam, never mail from the user's own addresses or contacts unless the user asks";
+
+/// [`JUNK_NOTE`] when `action` moves into an account's junk mailbox (the role word, or a path with that role).
+pub(super) fn junk_note(action: Action<'_>, selection: &Selection) -> Option<&'static str> {
+  let Action::Move { mailbox, .. } = action else {
+    return None;
+  };
+  let junk = mailbox.trim().eq_ignore_ascii_case("junk")
+    || selection.groups.iter().any(|(account, _)| {
+      account
+        .resolve_mailbox(mailbox)
+        .ok()
+        .flatten()
+        .is_some_and(|target| target.role == Some(MailboxRole::Junk))
+    });
+  junk.then_some(JUNK_NOTE)
+}
+
+/// For `archive` on a Gmail account: how many of `rows` are already archived (no INBOX location), and what
+/// archiving means there.
+pub(super) fn gmail_archive(action: Action<'_>, rows: &[(Arc<MailAccount>, i64)]) -> Option<(usize, String)> {
+  let Action::Move { mailbox, .. } = action else {
+    return None;
+  };
+  if !mailbox.trim().eq_ignore_ascii_case("archive") {
+    return None;
+  }
+  let gmail: Vec<&(Arc<MailAccount>, i64)> = rows
+    .iter()
+    .filter(|(account, _)| account.archive_style() == ArchiveStyle::GmailAllMail)
+    .collect();
+  let first = gmail.first()?;
+  let all_mail = first
+    .0
+    .read(|store| store.mailbox_by_role(MailboxRole::AllMail))
+    .ok()
+    .flatten()
+    .map_or_else(|| "All Mail".to_owned(), |mailbox| mailbox.path);
+  let unchanged = gmail
+    .iter()
+    .filter(|(account, row)| {
+      account.message_detail(*row).is_ok_and(|detail| {
+        !detail
+          .locations
+          .iter()
+          .any(|location| !location.flags.deleted && location.mailbox_role == Some(MailboxRole::Inbox))
+      })
+    })
+    .count();
+  Some((
+    unchanged,
+    format!(
+      "on this Gmail account, archive removes a message from INBOX; it stays in {all_mail} with its other labels. \
+       Mail already out of INBOX is unchanged"
+    ),
+  ))
+}
+
 /// A `search` selection's result: counts instead of every identifier.
 pub(super) fn search_summary(
   action: Action<'_>,
@@ -172,9 +243,7 @@ pub(super) fn search_summary(
   let mut object = Map::new();
   object.insert("matched".into(), json!(selection.matched));
   object.insert(action.done_key().into(), json!(done.len()));
-  if unchanged > 0 {
-    object.insert("unchanged".into(), json!(unchanged));
-  }
+  object.insert("unchanged".into(), json!(unchanged));
   describe(&mut object, before, done);
   object
 }
@@ -227,7 +296,14 @@ fn move_back(
       .unwrap_or_else(|| "inbox".to_owned());
     by_source.entry(source).or_default().push(entry);
   }
-  let note = "message identifiers stay valid after a move, so these calls put the messages back";
+  let gmail_trash = now_in == "trash" && done.iter().any(|(account, _)| account.is_gmail());
+  let note = if gmail_trash {
+    "message identifiers stay valid after a move, so these calls put the messages back. On Gmail, moving out of \
+     Trash restores only the destination mailbox (Gmail puts it back in All Mail and re-applies its own \
+     labels); other labels the message had before the delete are not restored by this undo"
+  } else {
+    "message identifiers stay valid after a move, so these calls put the messages back"
+  };
   if let (Some(search), [(source, _)]) = (
     arguments.get("search").and_then(Value::as_object),
     by_source.iter().collect::<Vec<_>>().as_slice(),

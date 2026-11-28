@@ -966,3 +966,76 @@ async fn throttled_status_is_reported() {
   assert_eq!(session.status("INBOX").await.unwrap_err().code(), "throttled");
   finish(session, server).await;
 }
+
+#[tokio::test]
+async fn gmail_metadata_light_fetch_and_search() {
+  let mut steps = login("IMAP4rev1 X-GM-EXT-1 CONDSTORE");
+  let fields = crate::imap::HEADER_FIELDS.join(" ");
+  let max = crate::imap::MAX_HEADER_BYTES;
+  steps.extend([
+    expect(&format!(
+      "A2 UID FETCH 5 (UID FLAGS INTERNALDATE RFC822.SIZE MODSEQ X-GM-MSGID X-GM-THRID BODY.PEEK[HEADER.FIELDS ({fields})]<0.{max}>)"
+    )),
+    Step::Send(
+      "* 1 FETCH (UID 5 FLAGS () RFC822.SIZE 10 MODSEQ (3) X-GM-MSGID 1278455344230334865 X-GM-THRID 1266894439832287888 BODY[HEADER.FIELDS (SUBJECT)]<0> {13}\r\nSubject: hi\r\n)\r\nA2 OK done\r\n"
+        .to_owned(),
+    ),
+    expect("A3 UID FETCH 1:2 (UID FLAGS X-GM-MSGID MODSEQ)"),
+    send("* 1 FETCH (UID 1 FLAGS (\\Seen) X-GM-MSGID 11 MODSEQ (9))\n* 2 FETCH (UID 2 FLAGS () X-GM-MSGID 12 MODSEQ (9))\nA3 OK done\n"),
+    expect("A4 UID SEARCH X-GM-MSGID 11"),
+    send("* SEARCH 1\nA4 OK done\n"),
+    expect("A5 UID FETCH 1 (UID BODYSTRUCTURE)"),
+    send("* 1 FETCH (UID 1 BODYSTRUCTURE (\"TEXT\" \"PLAIN\" NIL NIL NIL \"7BIT\" 4 1 NIL NIL NIL NIL))\nA5 OK done\n"),
+  ]);
+  let (mut session, server) = start(steps).await;
+  assert!(session.capabilities().gmail());
+  let meta = session
+    .fetch_metadata_with(&UidSet::single(5), None, false)
+    .await
+    .unwrap();
+  assert_eq!(meta[0].gm_msgid, Some(1_278_455_344_230_334_865));
+  assert_eq!(meta[0].gm_thrid, Some(1_266_894_439_832_287_888));
+  assert_eq!(meta[0].structure, None);
+  let light = session.fetch_gmail_ids(&UidSet::range(1, 2)).await.unwrap();
+  assert_eq!(light.len(), 2);
+  assert!(light[0].flags.seen && light[0].gm_msgid == 11 && light[0].modseq == Some(9));
+  assert_eq!(session.find_by_gmail_id(11).await.unwrap(), UidSet::single(1));
+  let structures = session.fetch_structures(&UidSet::single(1)).await.unwrap();
+  assert_eq!(structures[0].1.as_ref().unwrap().mime_type, "text/plain");
+  finish(session, server).await;
+}
+
+#[tokio::test]
+async fn gmail_throttle_answers() {
+  for answer in [
+    "A2 NO [THROTTLED] Account exceeded command or bandwidth limits",
+    "A2 NO [OVERQUOTA] Account exceeded bandwidth limits",
+    "A2 NO Too many simultaneous connections",
+  ] {
+    let mut steps = login("IMAP4rev1");
+    steps.extend([expect("A2 NOOP"), send(&format!("{answer}\n"))]);
+    let (mut session, server) = start(steps).await;
+    assert_eq!(session.noop().await.unwrap_err().code(), "throttled", "{answer}");
+    finish(session, server).await;
+  }
+}
+
+#[tokio::test]
+async fn probe_asks_for_special_use_attributes() {
+  let mut steps = login("IMAP4rev1 LIST-STATUS SPECIAL-USE X-GM-EXT-1");
+  steps.extend([
+    expect("A2 LIST \"\" \"*\" RETURN (SPECIAL-USE STATUS (MESSAGES UNSEEN UIDNEXT UIDVALIDITY))"),
+    send(concat!(
+      "* LIST (\\HasNoChildren \\Flagged) \"/\" \"[Gmail]/Starred\"\n",
+      "* STATUS \"[Gmail]/Starred\" (MESSAGES 3 UNSEEN 0 UIDNEXT 4 UIDVALIDITY 9)\n",
+      "* LIST (\\HasNoChildren \\Important) \"/\" \"[Gmail]/Important\"\n",
+      "* STATUS \"[Gmail]/Important\" (MESSAGES 2 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 8)\n",
+      "A2 OK done\n",
+    )),
+  ]);
+  let (mut session, server) = start(steps).await;
+  let (probed, _) = session.probe_mailboxes().await.unwrap();
+  assert!(probed[0].mailbox.attributes.iter().any(|a| a == "\\Flagged"));
+  assert!(probed[1].mailbox.attributes.iter().any(|a| a == "\\Important"));
+  finish(session, server).await;
+}

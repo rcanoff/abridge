@@ -17,23 +17,45 @@ pub(super) struct Conn {
   pub(super) logged_in: bool,
 }
 
-fn capabilities(qresync: bool, list_status: bool) -> String {
-  let mut out = if qresync {
+fn capabilities(state: &super::State) -> String {
+  let mut out = if state.qresync {
     "IMAP4rev1 LITERAL+ ENABLE CONDSTORE QRESYNC IDLE UIDPLUS MOVE".to_owned()
   } else {
     "IMAP4rev1 LITERAL+ IDLE UIDPLUS MOVE".to_owned()
   };
-  if list_status {
+  if state.list_status {
     out.push_str(" LIST-STATUS");
+  }
+  if state.gmail {
+    out.push_str(" X-GM-EXT-1");
+    if state.special_use {
+      out.push_str(" SPECIAL-USE");
+    }
   }
   out
 }
 
+/// RFC 6154 special-use attributes, plus Gmail's `\Important`.
+fn is_special_use(attribute: &str) -> bool {
+  [
+    "\\All",
+    "\\Archive",
+    "\\Drafts",
+    "\\Flagged",
+    "\\Junk",
+    "\\Sent",
+    "\\Trash",
+    "\\Important",
+  ]
+  .iter()
+  .any(|name| name.eq_ignore_ascii_case(attribute))
+}
+
 pub(super) async fn serve(server: Arc<FakeServer>, stream: DuplexStream) {
   let (read, writer) = tokio::io::split(stream);
-  let (qresync, list_status) = {
+  let (qresync, announced) = {
     let state = server.state();
-    (state.qresync, state.list_status)
+    (state.qresync, capabilities(&state))
   };
   let mut conn = Conn {
     server,
@@ -44,10 +66,7 @@ pub(super) async fn serve(server: Arc<FakeServer>, stream: DuplexStream) {
     seen_version: 0,
     logged_in: false,
   };
-  let greeting = format!(
-    "* OK [CAPABILITY {}] Fake IMAP ready\r\n",
-    capabilities(qresync, list_status)
-  );
+  let greeting = format!("* OK [CAPABILITY {announced}] Fake IMAP ready\r\n");
   if conn.writer.write_all(greeting.as_bytes()).await.is_err() {
     return;
   }
@@ -113,14 +132,8 @@ impl Conn {
         state.peak_live = state.peak_live.max(state.live);
       });
       self.logged_in = true;
-      let list_status = self.server.state().list_status;
-      return Some(
-        format!(
-          "{tag} OK [CAPABILITY {}] Logged in\r\n",
-          capabilities(qresync, list_status)
-        )
-        .into_bytes(),
-      );
+      let announced = capabilities(&self.server.state());
+      return Some(format!("{tag} OK [CAPABILITY {announced}] Logged in\r\n").into_bytes());
     }
     if upper.starts_with("UID FETCH") && !super::render::peek_sections(command).is_empty() {
       let mut state = self.server.state();
@@ -143,13 +156,21 @@ impl Conn {
     } else if upper.starts_with("LIST") && self.server.state().fail_list {
       format!("{tag} NO List is unavailable\r\n").into_bytes()
     } else if upper.starts_with("LIST") {
-      let with_status = upper.contains("RETURN (STATUS");
+      let with_status = upper.contains("RETURN (") && upper.contains("STATUS (");
+      // Gmail: an extended LIST returns special-use attributes only with RETURN (SPECIAL-USE).
+      let strip = self.server.state().gmail && upper.contains("RETURN (") && !upper.contains("SPECIAL-USE");
       let state = self.server.state();
       let mut out = String::new();
       for mailbox in &state.mailboxes {
+        let attributes: Vec<&str> = mailbox
+          .attributes
+          .iter()
+          .map(String::as_str)
+          .filter(|attribute| !(strip && is_special_use(attribute)))
+          .collect();
         out.push_str(&format!(
           "* LIST ({}) \"/\" \"{}\"\r\n",
-          mailbox.attributes.join(" "),
+          attributes.join(" "),
           mailbox.name
         ));
         if with_status {
@@ -264,14 +285,20 @@ impl Conn {
 
   fn search(&self, tag: &str, command: &str) -> Vec<u8> {
     let wanted = quoted(command).into_iter().next();
+    let gm_msgid = command
+      .to_ascii_uppercase()
+      .contains("X-GM-MSGID")
+      .then(|| number_after(command, "X-GM-MSGID"))
+      .flatten();
     let uids = self
       .with_selected(|mailbox| {
         mailbox
           .messages
           .iter()
-          .filter(|message| match &wanted {
-            Some(id) => String::from_utf8_lossy(&message.raw).contains(id.as_str()),
-            None => true,
+          .filter(|message| match (&wanted, gm_msgid) {
+            (_, Some(id)) => message.gm_msgid == id,
+            (Some(id), None) => String::from_utf8_lossy(&message.raw).contains(id.as_str()),
+            (None, None) => true,
           })
           .map(|message| message.uid.to_string())
           .collect::<Vec<_>>()

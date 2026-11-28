@@ -17,6 +17,7 @@ pub(crate) const fn store_role(role: net::MailboxRole) -> store::MailboxRole {
     net::MailboxRole::Trash => store::MailboxRole::Trash,
     net::MailboxRole::Junk => store::MailboxRole::Junk,
     net::MailboxRole::Archive => store::MailboxRole::Archive,
+    net::MailboxRole::AllMail => store::MailboxRole::AllMail,
   }
 }
 
@@ -28,7 +29,33 @@ pub(crate) const fn net_role(role: store::MailboxRole) -> net::MailboxRole {
     store::MailboxRole::Trash => net::MailboxRole::Trash,
     store::MailboxRole::Junk => net::MailboxRole::Junk,
     store::MailboxRole::Archive => net::MailboxRole::Archive,
+    store::MailboxRole::AllMail => net::MailboxRole::AllMail,
   }
+}
+
+/// Gmail's virtual views by path, for a `LIST` that left their `\Flagged`/`\Important` attributes out.
+const GMAIL_VIEWS: [&str; 4] = [
+  "[Gmail]/Starred",
+  "[Gmail]/Important",
+  "[Google Mail]/Starred",
+  "[Google Mail]/Important",
+];
+
+/// Whether a listed mailbox is cached and shown: not a `\Noselect`/`\NonExistent` container (Gmail's bare
+/// `[Gmail]`), and not one of Gmail's virtual views `\Important` and `\Flagged` (Starred), whose state already comes
+/// from each message's flags. On Gmail (`gmail`: `X-GM-EXT-1`) a view whose attributes are missing is recognized by
+/// its path.
+pub(crate) fn is_listed(mailbox: &net::Mailbox, gmail: bool) -> bool {
+  let has = |name: &str| {
+    mailbox
+      .attributes
+      .iter()
+      .any(|attribute| attribute.eq_ignore_ascii_case(name))
+  };
+  let view = has("\\Important")
+    || has("\\Flagged")
+    || (gmail && GMAIL_VIEWS.iter().any(|path| path.eq_ignore_ascii_case(&mailbox.name)));
+  mailbox.selectable && !view
 }
 
 pub(crate) fn mailbox_input(mailbox: &net::Mailbox) -> MailboxInput {
@@ -152,6 +179,8 @@ pub(crate) fn new_message(meta: &MessageMetadata, limits: &content::Limits) -> N
     internal_date: meta.internal_date,
     size: Some(u64::from(meta.size)),
     envelope,
+    gm_msgid: meta.gm_msgid,
+    gm_thrid: meta.gm_thrid,
   }
 }
 

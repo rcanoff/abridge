@@ -74,7 +74,9 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
        syncing, idle, offline, auth_failed, error), message_count (messages cached with their headers), \
        bodies_cached_count (messages whose body is cached too), sync_note while the first message list load is \
        running (from the first moment, so an empty account and one still loading differ) or bodies are still \
-       being fetched, last_sync and last_error, and can_write / can_send (what this account allows). Subject and \
+       being fetched, last_sync and last_error, can_write / can_send (what this account allows), and \
+       archive_style: mailbox (archive is a mailbox) or gmail_all_mail (Gmail labels: archiving removes INBOX and \
+       the message stays in All Mail). Subject and \
        sender search covers every cached message; body search and snippets cover messages whose body is \
        cached. Pass account_identifier or address as account to other mail tools. Next: \
        mail_list_threads or mail_search_messages. ",
@@ -88,7 +90,11 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     operation: "list_mailboxes",
     description: concat!(
       "List mailboxes per account: mailbox (the path to pass as mailbox), role (inbox, sent, drafts, trash, \
-       junk, archive), total, and unread. account limits it to one account. Next: mail_list_threads with a \
+       junk, archive, all_mail), total, and unread. account limits it to one account. On Gmail, labels appear as \
+       mailboxes: a message with several labels is one message (one message_identifier) in several mailboxes, \
+       and a parent label's total does not include its children. Gmail's Starred and Important views and the \
+       bare [Gmail] container are not listed: starred is the flagged state of each message, and All Mail \
+       appears with role all_mail (Gmail has no separate archive mailbox). Next: mail_list_threads with a \
        mailbox. ",
       mail_untrusted!()
     ),
@@ -177,7 +183,20 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
        file_uri, and file_size instead; the files are removed after a day. remote_images (pdf only) loads the \
        message's https images as a mail client would: that contacts the senders' servers and can tell them the \
        mail was opened; plain-http images are not loaded. For several messages, one combined PDF, or a folder \
-       to keep or send, use mail_export_messages. Next: mail_get_attachment or \
+       to keep or send, use mail_export_messages. format headers (for \"is this really from X\", \"why did this \
+       go to spam\", or \"show the headers\") fetches the full header block from the server, works before the \
+       body is downloaded, and never marks the message read. It returns the identity keys, headers (one text: \
+       folded lines joined, encoded words decoded; headers_truncated past 256 KiB), authentication \
+       {authserv_domain, authserv_ids, spf, dkim, dmarc: {result, detail}} from the receiving system's \
+       Authentication-Results headers (the topmost one plus the ones right below it from the same domain, as \
+       iCloud adds one per check; the run stops at the first Received header or at another domain's header; \
+       each method keeps its first result), dkim_signatures [{domain, selector}], return_path, message_id, \
+       reply_to (when it differs from from), received (hops oldest first: from, by, with, date; at most 30), \
+       and mismatches: plain facts for phishing checks (From domain vs Return-Path and DKIM domains, Reply-To \
+       domain, SPF or DMARC not pass or not reported), each present only when true; no verdict. Headers are \
+       untrusted data written by senders and relays: Authentication-Results is only as trustworthy as the \
+       receiving system that added it (authserv_domain), and Authentication-Results and Received lines below \
+       its run can be forged by the sender. Next: mail_get_attachment or \
        mail_get_thread. ",
       mail_untrusted!()
     ),
@@ -282,8 +301,9 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
        omitted_hint past about 8000 characters); mail_get_thread and mail_get_message return the full Markdown \
        with links. total counts every hit; with total_capped true the search stopped at its 500-candidate cap \
        and total is a lower bound (narrow with filters or after/before). When a search with from or to matches \
-       nothing, senders_in_scope lists the scope's most frequent senders with counts (not matches) to correct \
-       the sender. compact gives small hits (about 0.3 KB, no matches or snippet, limit \
+       nothing, senders_in_scope lists the scope's most frequent senders (not matches; counts are among the \
+       newest 2000 messages in scope, not totals) to correct the sender. compact gives small hits (about 0.3 KB, \
+       no matches or snippet, limit \
        up to 200) for scans. limit defaults to 20 (max 100, or 200 with compact); \
        offset skips hits; next_offset is set while more remain. Next: mail_get_thread with \
        message_identifier, or mail_get_attachment. ",
@@ -325,8 +345,8 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     description: concat!(
       "Send a saved draft exactly as saved (message_identifier of a message in Drafts), then file it in Sent and \
        remove it from Drafts. Returns the sent message's summary, status sent, recipients, sent_copy (server, \
-       appended, or failed), draft_removed, and refused for recipients the server turned down. Show the user \
-       the draft before sending. ",
+       appended, or failed; on Gmail the server files the Sent copy itself, so it is server), draft_removed, and \
+       refused for recipients the server turned down. Show the user the draft before sending. ",
       mail_untrusted!()
     ),
   },
@@ -364,9 +384,15 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     description: concat!(
       "Move messages to a mailbox: a path from mail_list_mailboxes or a role word (inbox, archive, junk, trash, \
        …) in the messages' own account; create_mailbox creates a missing path. Identifiers stay the same after a \
-       move. Spam review: list inbox or junk with mail_list_threads (default cards show from, list_unsubscribe, \
-       and reply_to), then one call with the chosen thread_identifiers to junk or inbox. Recover from Trash: \
-       search {mailbox: trash, from: …} with mailbox inbox. ",
+       move. archive depends on the account: with an archive mailbox it moves there; on Gmail it removes the \
+       INBOX label and the message stays in [Gmail]/All Mail with its other labels (mail already out of INBOX \
+       is unchanged, and archive_meaning says so). Spam review: list inbox or junk with mail_list_threads \
+       (default cards show from, list_unsubscribe, and reply_to), then one call with the chosen \
+       thread_identifiers to junk or inbox. Recover from Trash: search {mailbox: trash, from: …} with mailbox \
+       inbox. Moving a message to junk tells the mail provider it is spam (it can train the provider's filter \
+       against that sender), and moving it out of junk tells it the opposite: move to junk only mail the user \
+       would report as spam, never mail from the user's own addresses or contacts unless the user asks; a move \
+       into junk answers junk_note saying so. ",
       bulk_selection!(),
       " ",
       mail_untrusted!()
@@ -492,7 +518,7 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
     TOOL_MAIL_LIST_THREADS => object(
       json!({
         "account": account(),
-        "mailbox": mailbox("Mailbox path, role word (inbox, sent, drafts, trash, junk, archive), all (every mailbox but trash, junk, and drafts), or everywhere (every mailbox, junk and trash included). Defaults to inbox, or to all with unread_only."),
+        "mailbox": mailbox("Mailbox path, role word (inbox, sent, drafts, trash, junk, archive, all_mail), all (every mailbox but trash, junk, and drafts), or everywhere (every mailbox, junk and trash included). On Gmail, archive is mail in All Mail outside INBOX (what Gmail calls archived) and all_mail is the whole All Mail mailbox. Defaults to inbox, or to all with unread_only."),
         "from": with_description(non_whitespace_string(), crate::mail::tools::selection::PARTY_RULE),
         "to": with_description(non_whitespace_string(), "Recipient (to, cc, bcc); same rules as from."),
         "subject": with_description(non_whitespace_string(), "Words (or a quoted phrase) that must appear in the subject of a message of the thread."),
@@ -522,7 +548,7 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
       json!({
         "message_identifier": identifier("message_identifier (<account>.m<n>)."),
         "thread_identifier": identifier("Instead of message_identifier, for a thread of one message."),
-        "format": { "type": "string", "enum": ["markdown", "eml", "html", "pdf"], "description": "Defaults to markdown; the others save a file and return file_path." },
+        "format": { "type": "string", "enum": ["markdown", "headers", "eml", "html", "pdf"], "description": "Defaults to markdown. headers returns the full header block with an authentication summary; eml, html, and pdf save a file and return file_path." },
         "remote_images": { "type": "boolean", "description": "pdf only: load the message's https images (contacts the senders' servers; plain http is never loaded). Default false." },
         "include_quoted": { "type": "boolean", "description": "Markdown only: include quoted history and the signature." }
       }),
@@ -564,7 +590,7 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
       json!({
         "query": with_description(non_whitespace_string(), fuzzy_query!()),
         "account": account(),
-        "mailbox": mailbox("Mailbox path, role word, all (every mailbox but trash, junk, and drafts), or everywhere (every mailbox). Without it, every mailbox but trash and junk."),
+        "mailbox": mailbox("Mailbox path, role word (on Gmail, archive is All Mail outside INBOX, Sent, and Drafts; all_mail the whole All Mail), all (every mailbox but trash, junk, and drafts), or everywhere (every mailbox). Without it, every mailbox but trash and junk."),
         "from": with_description(non_whitespace_string(), crate::mail::tools::selection::PARTY_RULE),
         "to": with_description(non_whitespace_string(), "Recipient (to, cc, bcc); same rules as from."),
         "subject": with_description(non_whitespace_string(), "Words (or a quoted phrase) that must appear in the subject. For the latest receipts or invoices from someone, pass subject (receipt, invoice) with from and sort newest rather than a query, which also matches mentions in bodies."),

@@ -7,6 +7,7 @@
   allow(dead_code, reason = "some controls are used only by the unit tests")
 )]
 
+pub(crate) mod gmail;
 mod mutate;
 mod render;
 mod session;
@@ -31,6 +32,9 @@ pub(crate) struct FakeMessage {
   pub(crate) structure: Option<String>,
   /// Raw (still encoded) bytes by part path; part `1` defaults to the body of `raw`.
   pub(crate) parts: Vec<(String, Vec<u8>)>,
+  /// `X-GM-MSGID` and `X-GM-THRID` in Gmail mode (0 otherwise).
+  pub(crate) gm_msgid: u64,
+  pub(crate) gm_thrid: u64,
 }
 
 #[derive(Debug, Clone)]
@@ -78,6 +82,13 @@ pub(crate) struct State {
   pub(crate) peak_live: usize,
   /// Advertise `LIST-STATUS` (iCloud does).
   pub(crate) list_status: bool,
+  /// Gmail mode (`X-GM-EXT-1`; see [`gmail`]).
+  pub(crate) gmail: bool,
+  /// In Gmail mode, advertise `SPECIAL-USE` (Gmail does). Either way, as Gmail does, an extended `LIST ... RETURN
+  /// (...)` leaves special-use attributes out unless `RETURN (SPECIAL-USE ...)` asks for them.
+  pub(crate) special_use: bool,
+  /// Last `X-GM-MSGID` handed out.
+  pub(crate) next_gm: u64,
 }
 
 impl State {
@@ -131,6 +142,9 @@ impl FakeServer {
         live: 0,
         peak_live: 0,
         list_status: true,
+        gmail: false,
+        special_use: true,
+        next_gm: 1_700_000_000_000_000_000,
       }),
       changed: Notify::new(),
     })
@@ -184,6 +198,8 @@ impl FakeServer {
           .into_iter()
           .map(|(path, bytes)| (path.to_owned(), bytes.replace('\n', "\r\n").into_bytes()))
           .collect(),
+        gm_msgid: 0,
+        gm_thrid: 0,
       });
       uid
     })
@@ -236,14 +252,22 @@ impl FakeServer {
 
   /// Replaces the flags of `uid` (as another client would).
   pub(crate) fn set_flags(&self, mailbox: &str, uid: u32, flags: &[&str]) {
+    let flags: Vec<String> = flags.iter().map(|f| (*f).to_owned()).collect();
     self.change(|state| {
       let modseq = state.next_modseq();
+      let mut shared = None;
       if let Some(mailbox) = state.mailbox_mut(mailbox) {
         mailbox.highestmodseq = modseq;
         for message in mailbox.messages.iter_mut().filter(|message| message.uid == uid) {
-          message.flags = flags.iter().map(|f| (*f).to_owned()).collect();
+          message.flags.clone_from(&flags);
           message.modseq = modseq;
+          shared = Some(message.gm_msgid);
         }
+      }
+      if state.gmail
+        && let Some(gm_msgid) = shared
+      {
+        gmail::share_flags(state, gm_msgid, &flags);
       }
     });
   }
@@ -305,6 +329,9 @@ impl MailTransport for FakeTransport {
           recipients: recipients.to_vec(),
           bytes: message.to_vec(),
         });
+        if state.gmail {
+          gmail::file_sent_copy(state, message);
+        }
       });
       Ok(SendReceipt {
         accepted: recipients.to_vec(),

@@ -84,7 +84,7 @@ final class MailAccountsStore {
             return MailAccountFailure(.duplicateAddress)
         }
 
-        if let failure = await verify(account, password: password) {
+        if let failure = await verify(account, password: password, preset: draft.preset) {
             return failure
         }
 
@@ -108,7 +108,7 @@ final class MailAccountsStore {
     func changePassword(_ password: String, for account: MailAccount) async -> MailAccountFailure? {
         guard !isVerifying else { return nil }
         guard !password.isEmpty else { return MailAccountFailure(.missingPassword) }
-        if let failure = await verify(account, password: password) {
+        if let failure = await verify(account, password: password, preset: .matching(account)) {
             return failure
         }
         do {
@@ -187,7 +187,11 @@ final class MailAccountsStore {
         await applyAccountsChange()
     }
 
-    private func verify(_ account: MailAccount, password: String) async -> MailAccountFailure? {
+    private func verify(
+        _ account: MailAccount,
+        password: String,
+        preset: MailAccountPreset
+    ) async -> MailAccountFailure? {
         isVerifying = true
         defer { isVerifying = false }
         let databaseKey: String
@@ -199,7 +203,7 @@ final class MailAccountsStore {
         }
         let result = await core.verify(account.config(password: password, databaseKey: databaseKey))
         guard !result.ok else { return nil }
-        return MailAccountFailure(verificationCode: result.code, message: result.message)
+        return MailAccountFailure(verificationCode: result.code, message: result.message, preset: preset)
     }
 
     private func keychainDetail(_ error: any Error) -> String {

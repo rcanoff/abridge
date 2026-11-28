@@ -109,10 +109,15 @@ async fn probe_and_fetch(account: &Arc<MailAccount>, session: &mut Session) -> R
   Ok(())
 }
 
-/// Lists mailboxes, syncs each (inbox first), fetches bodies, and purges orphans. Returns the inbox.
+/// Lists mailboxes, syncs each (inbox first), fetches bodies, and purges orphans. Returns the inbox. Bodies start as
+/// soon as the inbox's message list is in: the extra body connections fetch them while the sync connection lists
+/// the other mailboxes, then every connection drains the rest.
 pub(crate) async fn full_pass(account: &Arc<MailAccount>, session: &mut Session) -> Result<Option<Mailbox>, SyncError> {
   account.status.set_state(MailAccountState::Syncing);
-  let inbox = metadata_pass(account, session).await?;
+  let mut early = EarlyBodies::idle();
+  let inbox = metadata_pass_with(account, session, Some(&mut early)).await;
+  early.stop().await;
+  let inbox = inbox?;
   // Every mailbox was just synced: that counts as a probe.
   account.fresh.probed();
   account.status.set_headers_loaded();
@@ -133,17 +138,134 @@ pub(crate) async fn full_pass(account: &Arc<MailAccount>, session: &mut Session)
 }
 
 /// Lists mailboxes and syncs each one's metadata, inbox first. Returns the inbox row id.
+#[cfg(test)]
 pub(crate) async fn metadata_pass(account: &Arc<MailAccount>, session: &mut Session) -> Result<Option<i64>, SyncError> {
+  metadata_pass_with(account, session, None).await
+}
+
+/// The order mailboxes load in: INBOX, then Gmail's All Mail (so every label after it maps onto known messages),
+/// then the rest by path.
+fn load_order(mailbox: &Mailbox) -> (u8, String) {
+  let rank = match mailbox.role {
+    Some(MailboxRole::Inbox) => 0,
+    Some(MailboxRole::AllMail) => 1,
+    _ => 2,
+  };
+  (rank, mailbox.path.clone())
+}
+
+async fn metadata_pass_with(
+  account: &Arc<MailAccount>,
+  session: &mut Session,
+  mut early: Option<&mut EarlyBodies>,
+) -> Result<Option<i64>, SyncError> {
+  let gmail = session.capabilities().gmail();
+  note_server(account, gmail).await;
   let listed = session.list_mailboxes().await?;
-  let selectable: HashSet<String> = listed.iter().filter(|m| m.selectable).map(|m| m.name.clone()).collect();
-  let inputs: Vec<_> = listed.iter().map(convert::mailbox_input).collect();
+  // Containers (`\Noselect`) and Gmail's Starred/Important views are neither cached nor listed.
+  let inputs: Vec<_> = listed
+    .iter()
+    .filter(|mailbox| convert::is_listed(mailbox, gmail))
+    .map(convert::mailbox_input)
+    .collect();
   let mut stored = blocking(account, move |a| a.cache.write(|s| s.sync_mailboxes(&inputs))).await??;
-  stored.retain(|mailbox| selectable.contains(&mailbox.path));
-  stored.sort_by_key(|mailbox| (mailbox.role != Some(MailboxRole::Inbox), mailbox.path.clone()));
+  stored.sort_by_key(load_order);
   for mailbox in &stored {
     sync_mailbox(account, session, mailbox).await?;
+    if mailbox.role == Some(MailboxRole::Inbox)
+      && let Some(early) = early.as_deref_mut()
+    {
+      early.start(account);
+    }
   }
   Ok(stored.iter().find(|m| m.role == Some(MailboxRole::Inbox)).map(|m| m.id))
+}
+
+/// Records whether the server is Gmail, from a fresh session's capabilities.
+pub(crate) async fn note_server(account: &Arc<MailAccount>, gmail: bool) {
+  if account.note_gmail(gmail) {
+    let _ = blocking(account, |a| a.save_server_kind()).await;
+  }
+}
+
+/// Body fetching on the extra connections while the sync connection is still loading message lists.
+struct EarlyBodies {
+  task: Option<(tokio::task::JoinHandle<()>, tokio::sync::watch::Sender<bool>)>,
+}
+
+impl EarlyBodies {
+  const fn idle() -> Self {
+    Self { task: None }
+  }
+
+  fn start(&mut self, account: &Arc<MailAccount>) {
+    if self.task.is_some() || account.tuning.body_connections < 2 {
+      return;
+    }
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(early_bodies(account.clone(), stopped));
+    self.task = Some((task, stop));
+  }
+
+  /// Lets the running batches finish and waits for the task.
+  async fn stop(&mut self) {
+    if let Some((task, stop)) = self.task.take() {
+      let _ = stop.send(true);
+      let _ = task.await;
+    }
+  }
+}
+
+impl Drop for EarlyBodies {
+  fn drop(&mut self) {
+    if let Some((task, _)) = self.task.take() {
+      task.abort();
+    }
+  }
+}
+
+/// Fetches missing bodies newest first on `body_connections - 1` extra connections until stopped. A server limit
+/// ends it; the full pass's body pass picks up whatever is left.
+async fn early_bodies(account: Arc<MailAccount>, mut stop: tokio::sync::watch::Receiver<bool>) {
+  let workers = account.tuning.body_connections.saturating_sub(1);
+  let round = account.tuning.body_batch.max(1) * workers.max(1) * 4;
+  let mut attempted = HashSet::new();
+  let mut idle: Vec<Session> = Vec::new();
+  'outer: while !*stop.borrow() {
+    let targets = match blocking(&account, move |a| a.cache.write(|s| s.messages_needing_body(round))).await {
+      Ok(Ok(targets)) => targets,
+      _ => break,
+    };
+    let fresh: Vec<_> = targets
+      .into_iter()
+      .filter(|target| attempted.insert(target.message_id))
+      .collect();
+    if fresh.is_empty() {
+      tokio::select! {
+        () = tokio::time::sleep(Duration::from_millis(200)) => {}
+        _ = stop.changed() => {}
+      }
+      continue;
+    }
+    let queue = Arc::new(BatchQueue::new(batches(fresh, &account.tuning)));
+    let mut extras = JoinSet::new();
+    for _ in 0..workers {
+      extras.spawn(extra_worker(account.clone(), queue.clone(), idle.pop()));
+    }
+    while let Some(joined) = extras.join_next().await {
+      match joined {
+        Ok(ExtraEnd::Drained(session)) => idle.push(session),
+        Ok(ExtraEnd::Broken) => {}
+        Ok(ExtraEnd::Throttled | ExtraEnd::Cache(_)) | Err(_) => {
+          extras.abort_all();
+          break 'outer;
+        }
+      }
+    }
+  }
+  for session in idle {
+    let _ = tokio::time::timeout(Duration::from_secs(2), session.logout()).await;
+  }
 }
 
 async fn reload_mailbox(account: &Arc<MailAccount>, id: i64) -> Result<Option<Mailbox>, SyncError> {

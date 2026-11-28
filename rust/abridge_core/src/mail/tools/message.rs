@@ -46,14 +46,23 @@ pub(super) fn get_message(
   };
   account.refresh_for_message(message_id);
   account.readable_message(message_id)?;
-  let kind = match args::string(arguments, "format").unwrap_or("markdown") {
+  let format = args::string(arguments, "format").unwrap_or("markdown");
+  if format == "headers" {
+    if args::boolean(arguments, "remote_images") == Some(true) {
+      return Err(invalid(
+        "remote_images applies to format pdf only; pass format pdf, or leave remote_images out",
+      ));
+    }
+    return super::headers::get_headers(&account, message_id).map(ToolOutput::json);
+  }
+  let kind = match format {
     "markdown" => None,
     "eml" => Some(ExportKind::Eml),
     "html" => Some(ExportKind::Html),
     "pdf" => Some(ExportKind::Pdf),
     other => {
       return Err(invalid(format!(
-        "format {other:?} is not one of markdown, eml, html, pdf"
+        "format {other:?} is not one of markdown, headers, eml, html, pdf"
       )));
     }
   };

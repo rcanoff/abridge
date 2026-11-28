@@ -161,6 +161,19 @@ pub(crate) fn build_sql(query: &SearchQuery, count_only: bool) -> (String, Vec<V
     push(&mut sql, " AND l.flagged = ?", Value::Integer(i64::from(flagged)));
   }
   sql.push(')');
+  if !query.absent_from_mailbox_ids.is_empty() {
+    sql.push_str(
+      " AND NOT EXISTS (SELECT 1 FROM locations la INDEXED BY locations_message WHERE la.message_id = m.id \
+       AND la.deleted = 0 AND la.mailbox_id IN (",
+    );
+    for (index, id) in query.absent_from_mailbox_ids.iter().enumerate() {
+      if index > 0 {
+        sql.push_str(", ");
+      }
+      push(&mut sql, "?", Value::Integer(*id));
+    }
+    sql.push_str("))");
+  }
   if count_only {
     return (format!("SELECT COUNT(*) FROM ({sql})"), values);
   }

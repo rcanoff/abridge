@@ -79,6 +79,22 @@ pub(crate) fn thread_page_sql(query: &ThreadListQuery) -> (String, Vec<Value>) {
   } else {
     ""
   };
+  // A thread with any message in these mailboxes is left out (mailbox_threads_thread keeps it index-backed).
+  let absent = if query.absent_from_mailbox_ids.is_empty() {
+    String::new()
+  } else {
+    let ids = query
+      .absent_from_mailbox_ids
+      .iter()
+      .map(|id| param(*id))
+      .collect::<Vec<_>>()
+      .join(", ");
+    format!(
+      " AND NOT EXISTS (SELECT 1 FROM mailbox_threads ax WHERE ax.thread_id = mt.thread_id AND ax.mailbox_id IN \
+       ({ids}) AND ax.message_count > 0)"
+    )
+  };
+  let unread = format!("{unread}{absent}");
   let sql = if let [mailbox] = query.mailbox_ids.as_slice() {
     let mut sql = format!(
       "SELECT mt.thread_id, mt.last_date AS newest, mt.message_count, mt.unread_count, mt.flagged_count \

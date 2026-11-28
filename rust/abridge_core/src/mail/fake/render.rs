@@ -120,6 +120,12 @@ pub(super) fn fetch_response(seq: usize, message: &FakeMessage, items: &str, con
   if condstore && items.contains("MODSEQ") {
     out.extend_from_slice(format!(" MODSEQ ({})", message.modseq).as_bytes());
   }
+  if items.contains("X-GM-MSGID") && message.gm_msgid != 0 {
+    out.extend_from_slice(format!(" X-GM-MSGID {}", message.gm_msgid).as_bytes());
+  }
+  if items.contains("X-GM-THRID") && message.gm_thrid != 0 {
+    out.extend_from_slice(format!(" X-GM-THRID {}", message.gm_thrid).as_bytes());
+  }
   if items.contains("INTERNALDATE") {
     out.extend_from_slice(b" INTERNALDATE \"14-Nov-2026 09:30:00 +0000\"");
   }
@@ -137,7 +143,14 @@ pub(super) fn fetch_response(seq: usize, message: &FakeMessage, items: &str, con
     });
     out.extend_from_slice(format!(" BODYSTRUCTURE {structure}").as_bytes());
   }
-  if items.contains("BODY.PEEK[HEADER") {
+  if items.contains("BODY.PEEK[HEADER]") {
+    let header = header_section(&message.raw);
+    let max = number_after(items, "BODY.PEEK[HEADER]<0.")
+      .and_then(|max| usize::try_from(max).ok())
+      .unwrap_or(usize::MAX);
+    out.extend_from_slice(b" BODY[HEADER]<0> ");
+    literal(&mut out, &header[..header.len().min(max)]);
+  } else if items.contains("BODY.PEEK[HEADER") {
     out.extend_from_slice(b" BODY[HEADER.FIELDS (MESSAGE-ID)]<0> ");
     literal(&mut out, header_section(&message.raw));
   }

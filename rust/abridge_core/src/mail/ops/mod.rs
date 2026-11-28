@@ -52,7 +52,10 @@ impl MailAccount {
     if guard.as_ref().is_none_or(|session| !session.is_usable()) {
       *guard = None;
       match self.transport.connect(&self.settings).await {
-        Ok(session) => *guard = Some(session),
+        Ok(session) => {
+          self.note_gmail(session.capabilities().gmail());
+          *guard = Some(session);
+        }
         Err(MailNetError::AuthFailed) => {
           self
             .status

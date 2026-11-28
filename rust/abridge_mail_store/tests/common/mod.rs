@@ -92,6 +92,8 @@ pub fn new_message(uid: u32, envelope: Envelope) -> NewMessage {
     internal_date: Some(envelope.date),
     size: Some(2048),
     envelope,
+    gm_msgid: None,
+    gm_thrid: None,
   }
 }
 

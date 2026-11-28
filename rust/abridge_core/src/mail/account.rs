@@ -106,7 +106,31 @@ pub(crate) struct MailAccount {
   pub(crate) ops_session: tokio::sync::Mutex<Option<Session>>,
   /// When each mailbox was last checked against the server, and probe requests.
   pub(crate) fresh: Freshness,
+  /// Whether the server is Gmail (`X-GM-EXT-1` after login), remembered in the cache across restarts.
+  gmail: std::sync::atomic::AtomicBool,
 }
+
+/// How an account archives mail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ArchiveStyle {
+  /// A real archive mailbox (role `archive`) receives moved messages.
+  Mailbox,
+  /// Gmail: archiving removes the Inbox label; the message stays in All Mail (role `all_mail`). There is no archive
+  /// mailbox.
+  GmailAllMail,
+}
+
+impl ArchiveStyle {
+  pub(crate) const fn as_str(self) -> &'static str {
+    match self {
+      Self::Mailbox => "mailbox",
+      Self::GmailAllMail => "gmail_all_mail",
+    }
+  }
+}
+
+/// Sync-value key recording that the account's server is Gmail.
+const GMAIL_KEY: &str = "server_gmail";
 
 impl MailAccount {
   pub(crate) fn new(
@@ -129,6 +153,7 @@ impl MailAccount {
       tuning,
       ops_session: tokio::sync::Mutex::new(None),
       fresh: Freshness::default(),
+      gmail: std::sync::atomic::AtomicBool::new(false),
     }
   }
 
@@ -195,6 +220,43 @@ impl MailAccount {
 
   pub(crate) fn auth_failed(&self) -> bool {
     self.status.state() == MailAccountState::AuthFailed
+  }
+}
+
+impl MailAccount {
+  /// Whether the server is Gmail (labels as mailboxes, `X-GM-MSGID` identity, All Mail instead of an archive).
+  pub(crate) fn is_gmail(&self) -> bool {
+    self.gmail.load(std::sync::atomic::Ordering::Acquire)
+  }
+
+  /// How archiving works on this account.
+  pub(crate) fn archive_style(&self) -> ArchiveStyle {
+    if self.is_gmail() {
+      ArchiveStyle::GmailAllMail
+    } else {
+      ArchiveStyle::Mailbox
+    }
+  }
+
+  /// Records whether a fresh session advertised Gmail's extensions; returns whether that changed (then persist it
+  /// with [`Self::save_server_kind`] on a blocking thread).
+  pub(crate) fn note_gmail(&self, gmail: bool) -> bool {
+    self.gmail.swap(gmail, std::sync::atomic::Ordering::AcqRel) != gmail
+  }
+
+  /// Persists the server kind so a later run knows it before connecting (blocking).
+  pub(crate) fn save_server_kind(&self) {
+    let value = if self.is_gmail() { "1" } else { "0" };
+    if let Err(error) = self.cache.write(|store| store.set_sync_value(GMAIL_KEY, value)) {
+      tracing::debug!(error = %error, "could not record the server kind");
+    }
+  }
+
+  /// Restores the server kind recorded by an earlier run (after the cache opens).
+  pub(crate) fn load_server_kind(&self) {
+    if let Ok(Some(value)) = self.cache.read(|store| store.sync_value(GMAIL_KEY)) {
+      self.gmail.store(value == "1", std::sync::atomic::Ordering::Release);
+    }
   }
 }
 

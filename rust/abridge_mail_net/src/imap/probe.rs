@@ -51,8 +51,15 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
   }
 
   async fn probe_list_status(&mut self) -> Result<Vec<ProbedMailbox>> {
+    // An extended LIST returns special-use attributes (`\All`, `\Sent`, Gmail's `\Flagged`/`\Important` views)
+    // only when asked with RETURN (SPECIAL-USE) (RFC 6154 §5); Gmail leaves them out otherwise.
+    let special_use = if self.capabilities.special_use() {
+      "SPECIAL-USE "
+    } else {
+      ""
+    };
     let command = format!(
-      "LIST \"\" \"*\" RETURN (STATUS ({}))",
+      "LIST \"\" \"*\" RETURN ({special_use}STATUS ({}))",
       status_items(self.capabilities.condstore())
     );
     let mut mailboxes: Vec<Mailbox> = Vec::new();

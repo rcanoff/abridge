@@ -20,7 +20,7 @@ pub use ops::{HEADER_FIELDS, MAX_HEADER_BYTES};
 pub use probe::{MAX_PROBED_MAILBOXES, ProbeMethod, ProbedMailbox};
 pub use session::ImapSession;
 pub use types::{
-  AppendOutcome, BodyPart, Capabilities, Flag, FlagChanges, FlagUpdate, Flags, IdleOutcome, Mailbox, MailboxRole,
-  MailboxStatus, MessageMetadata, MoveOutcome, QresyncState, Selected,
+  AppendOutcome, BodyPart, Capabilities, Flag, FlagChanges, FlagUpdate, Flags, GmailEntry, IdleOutcome, Mailbox,
+  MailboxRole, MailboxStatus, MessageMetadata, MoveOutcome, QresyncState, Selected,
 };
 pub use uid_set::UidSet;

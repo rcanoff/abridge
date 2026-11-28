@@ -1,0 +1,85 @@
+@testable import ABridge
+import Foundation
+import Testing
+
+@Suite("Mail account presets")
+@MainActor
+struct MailAccountPresetTests {
+    @Test
+    func presetsAreListedICloudGmailCustom() {
+        #expect(MailAccountPreset.allCases == [.iCloud, .gmail, .custom])
+        #expect(MailAccountPreset.allCases.map(\.title) == ["iCloud", "Gmail", "Other (IMAP)"])
+    }
+
+    @Test(arguments: ["jpark@gmail.com", "jpark@example.com"])
+    func gmailDraftUsesGoogleServersAndTheAddressAsUserName(address: String) throws {
+        var draft = MailTestSupport.iCloudDraft(address: address)
+        draft.preset = .gmail
+
+        let account = try draft.account(identifier: "jpark001").get()
+
+        #expect(account.imapHost == "imap.gmail.com")
+        #expect(account.imapPort == 993)
+        #expect(account.smtpHost == "smtp.gmail.com")
+        #expect(account.smtpPort == 587)
+        #expect(account.smtpSecurity == .startTLS)
+        #expect(account.username == address)
+        #expect(!account.allowWrite)
+        #expect(!account.allowSend)
+    }
+
+    @Test
+    func gmailExplanationMentionsAppPasswordsTwoStepAndWorkspace() throws {
+        let help = MailAccountPreset.gmail.passwordHelp
+        #expect(help.contains("app password"))
+        #expect(help.contains("2-Step Verification"))
+        #expect(help.contains("Workspace"))
+        let link = try #require(MailAccountPreset.gmail.passwordHelpLink)
+        #expect(link.url.absoluteString == "https://myaccount.google.com/apppasswords")
+        #expect(MailAccountPreset.iCloud.passwordHelpLink?.url.absoluteString == "https://account.apple.com")
+        #expect(MailAccountPreset.custom.passwordHelpLink == nil)
+    }
+
+    @Test
+    func rejectedPasswordOnGmailPointsToTheAppPassword() {
+        let failure = MailAccountFailure(verificationCode: "auth_failed", message: nil, preset: .gmail)
+
+        #expect(failure.title == "The server rejected the password.")
+        #expect(failure.detail?.contains("Google app password") == true)
+        #expect(failure.detail?.contains("not your Google Account password") == true)
+    }
+
+    @Test
+    func addingAGmailAccountReportsGmailWording() async {
+        let (settings, _) = MailTestSupport.isolatedSettings("MailAccountPresetTests.gmailFailure")
+        let core = MockMailCoreService()
+        core.verification = MailAccountVerification(ok: false, code: "auth_failed", message: nil)
+        let store = MailAccountsStore(
+            appSettings: settings,
+            credentials: MockMailCredentialStore(),
+            core: core,
+            fetchStatuses: { [] },
+            applyAccountsChange: {}
+        )
+        var draft = MailTestSupport.iCloudDraft(address: "jpark@gmail.com")
+        draft.preset = .gmail
+
+        let failure = await store.addAccount(draft, password: MailTestSupport.password)
+
+        #expect(failure?.detail == MailAccountFailure.rejectedPasswordDetail(.gmail))
+        #expect(core.verifiedAccounts.first?.imapHost == "imap.gmail.com")
+        #expect(settings.mailAccounts.isEmpty)
+    }
+
+    @Test
+    func existingAccountsKeepTheirSettings() {
+        var custom = MailTestSupport.account()
+        custom.imapHost = "imap.gmail.com"
+        custom.smtpHost = "smtp.gmail.com"
+        custom.username = "jpark"
+
+        #expect(MailAccountPreset.matching(custom) == .gmail)
+        #expect(custom.username == "jpark")
+        #expect(MailAccountPreset.matching(MailTestSupport.account()) == .iCloud)
+    }
+}

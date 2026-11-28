@@ -48,10 +48,10 @@ pub use ident::{ACCOUNT_IDENTIFIER_LEN, Identifier, IdentifierKind, is_account_i
 pub use key::{DatabaseKey, KEY_LEN};
 pub use model::{
   Address, Attachment, AttachmentInfo, AttachmentInput, AttachmentLike, BodyFetchTarget, BodyInput, BodySource,
-  BodyState, CandidateAttachment, DeltaOutcome, Envelope, FlagChange, FlagEdit, Flags, Location, MAX_PAGE_LIMIT,
-  Mailbox, MailboxInput, MailboxRole, MessageDetail, NewMessage, PendingOperation, SearchCandidate, SearchQuery,
-  StoreStats, StoredBody, SyncDelta, THREAD_PARTICIPANT_LIMIT, TermMatch, ThreadDetail, ThreadListQuery, ThreadPage,
-  ThreadSummary,
+  BodyState, CandidateAttachment, DeltaOutcome, Envelope, FlagChange, FlagEdit, Flags, KnownLocation, Location,
+  MAX_PAGE_LIMIT, Mailbox, MailboxInput, MailboxRole, MessageDetail, NewMessage, PendingOperation, SearchCandidate,
+  SearchQuery, StoreStats, StoredBody, SyncDelta, THREAD_PARTICIPANT_LIMIT, TermMatch, ThreadDetail, ThreadListQuery,
+  ThreadPage, ThreadSummary,
 };
 pub use schema::SCHEMA_VERSION;
 pub use store::{BUSY_TIMEOUT, Store};

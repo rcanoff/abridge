@@ -18,17 +18,20 @@ pub enum MailboxRole {
   Junk,
   /// `archive`
   Archive,
+  /// `all_mail`: Gmail's All Mail (`\All`), every message but Spam and Trash, Inbox included.
+  AllMail,
 }
 
 impl MailboxRole {
   /// Every role, in display order.
-  pub const ALL: [Self; 6] = [
+  pub const ALL: [Self; 7] = [
     Self::Inbox,
     Self::Sent,
     Self::Drafts,
     Self::Trash,
     Self::Junk,
     Self::Archive,
+    Self::AllMail,
   ];
 
   /// The role word (`inbox`, `sent`, …).
@@ -41,6 +44,7 @@ impl MailboxRole {
       Self::Trash => "trash",
       Self::Junk => "junk",
       Self::Archive => "archive",
+      Self::AllMail => "all_mail",
     }
   }
 
@@ -194,6 +198,24 @@ pub struct NewMessage {
   pub size: Option<u64>,
   /// Header fields.
   pub envelope: Envelope,
+  /// Gmail's `X-GM-MSGID`: the message's identity on Gmail (the same in every label), instead of its Message-ID.
+  pub gm_msgid: Option<u64>,
+  /// Gmail's `X-GM-THRID`: Gmail's conversation, used as the thread instead of header threading.
+  pub gm_thrid: Option<u64>,
+}
+
+/// A location of a message already cached under another mailbox, reported by its Gmail id (`X-GM-MSGID`) without
+/// headers: the light sync of a Gmail label.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownLocation {
+  /// UID in the mailbox.
+  pub uid: u32,
+  /// `MODSEQ`, when known.
+  pub modseq: Option<u64>,
+  /// Flags.
+  pub flags: Flags,
+  /// `X-GM-MSGID`.
+  pub gm_msgid: u64,
 }
 
 /// New flags for a known UID.
@@ -503,6 +525,8 @@ pub struct ThreadListQuery {
   pub before: Option<i64>,
   /// Only threads with at least this many messages in the whole thread.
   pub min_message_count: Option<u64>,
+  /// Leave out threads with any message in one of these mailboxes (Gmail's archive: All Mail minus INBOX).
+  pub absent_from_mailbox_ids: Vec<i64>,
   /// Page size (capped at [`MAX_PAGE_LIMIT`]).
   pub limit: usize,
   /// Rows to skip.
@@ -567,6 +591,8 @@ pub struct SearchQuery {
   pub mailbox_ids: Vec<i64>,
   /// Ignore locations in these mailboxes (for example Trash and Junk).
   pub exclude_mailbox_ids: Vec<i64>,
+  /// Leave out messages with a live location in any of these mailboxes (Gmail's archive: All Mail minus INBOX).
+  pub absent_from_mailbox_ids: Vec<i64>,
   /// Sender name/address words.
   pub from: Option<String>,
   /// Recipient (`To`/`Cc`/`Bcc`) name/address words.

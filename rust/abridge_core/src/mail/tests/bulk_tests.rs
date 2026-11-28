@@ -139,6 +139,12 @@ fn spam_review_moves_threads_both_ways() {
     json!({ "thread_identifiers": [prize["thread_identifier"]], "mailbox": "junk" }),
   );
   assert_eq!(moved["moved"].as_array().unwrap().len(), 1, "{moved}");
+  assert!(
+    moved["junk_note"]
+      .as_str()
+      .unwrap()
+      .contains("tells the mail provider it is spam")
+  );
   assert_eq!(env.count("Junk"), 1);
   let back = env.ok(
     "move_messages",
@@ -146,6 +152,7 @@ fn spam_review_moves_threads_both_ways() {
   );
   assert_eq!(back["moved"], 1, "{back}");
   assert_eq!(env.count("Junk"), 0);
+  assert!(back.get("junk_note").is_none(), "moving out of junk is not into it");
 }
 
 #[test]

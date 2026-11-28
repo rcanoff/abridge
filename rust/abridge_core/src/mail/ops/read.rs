@@ -127,4 +127,23 @@ impl MailAccount {
         })
     })
   }
+
+  /// The message's complete header block from the server (`BODY.PEEK[HEADER]`: reading never sets `\Seen`), at
+  /// most `max_bytes`, and whether it was cut. Works whether or not the body is cached.
+  pub(crate) fn fetch_header(self: &Arc<Self>, message_id: i64, max_bytes: usize) -> MailResult<(Vec<u8>, bool)> {
+    let detail = self.message_detail(message_id)?;
+    let location = primary_location(&detail)?.clone();
+    self.block_on(async {
+      let mut guard = self.connected_session().await?;
+      let session = session(&mut guard)?;
+      select_location(session, &location).await?;
+      session
+        .fetch_header(location.uid, max_bytes)
+        .await
+        .map_err(|error| match error {
+          MailNetError::MessageNotFound { .. } => MailError::not_on_server(),
+          other => MailError::net(&other),
+        })
+    })
+  }
 }
