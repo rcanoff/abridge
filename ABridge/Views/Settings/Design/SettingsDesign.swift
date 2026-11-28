@@ -11,6 +11,8 @@ enum SettingsDesign {
             "point.3.connected.trianglepath.dotted"
         case .permissions:
             "lock.shield"
+        case .mail:
+            "envelope"
         case .diagnostics:
             "waveform.path.ecg"
         case .developer:

@@ -11,6 +11,8 @@ fn sample_config() -> ServerConfig {
       enabled: true,
     }],
     enabled_capabilities: vec![],
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   }
 }
 

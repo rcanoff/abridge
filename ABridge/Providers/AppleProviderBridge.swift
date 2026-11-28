@@ -12,6 +12,8 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
     private let makeCoreLocationProvider: @Sendable () -> CoreLocationProvider
     /// Not MainActor: Vision runs on its own worker thread so long requests never block the UI.
     private let makeVisionProvider: @Sendable () -> VisionProvider
+    /// Not MainActor: the PDF renderer starts WebKit on main and waits off-main for it.
+    private let makeWebKitProvider: @Sendable () -> WebKitProvider
 
     init(
         makeEventKitProvider: @escaping @MainActor @Sendable () -> EventKitProvider = {
@@ -28,6 +30,9 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
         },
         makeVisionProvider: @escaping @Sendable () -> VisionProvider = {
             LiveVisionEnvironment.sharedProvider
+        },
+        makeWebKitProvider: @escaping @Sendable () -> WebKitProvider = {
+            LiveWebKitEnvironment.sharedProvider
         }
     ) {
         self.makeEventKitProvider = makeEventKitProvider
@@ -35,6 +40,7 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
         self.makeMapKitProvider = makeMapKitProvider
         self.makeCoreLocationProvider = makeCoreLocationProvider
         self.makeVisionProvider = makeVisionProvider
+        self.makeWebKitProvider = makeWebKitProvider
     }
 
     /// Test seam: capture the injected provider on the main actor; the factory runs only inside
@@ -67,6 +73,11 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
         self.init(makeVisionProvider: { visionProvider })
     }
 
+    /// Test seam: inject the WebKit provider.
+    convenience init(webKitProvider: WebKitProvider) {
+        self.init(makeWebKitProvider: { webKitProvider })
+    }
+
     func callProvider(request: ProviderRequest) -> ProviderResponse {
         switch request.provider {
         case "eventkit":
@@ -91,6 +102,11 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
             return provider.handle(operation: request.operation, payloadJson: request.payloadJson)
         case "vision":
             let provider = makeVisionProvider()
+            return provider.handle(operation: request.operation, payloadJson: request.payloadJson)
+        case "webkit":
+            // Do not use `performOnMainActor` / `main.sync`: WebKit loads and prints only while the
+            // main run loop runs; the renderer starts on main and waits off-main.
+            let provider = makeWebKitProvider()
             return provider.handle(operation: request.operation, payloadJson: request.payloadJson)
         default:
             let payload: [String: String] = [

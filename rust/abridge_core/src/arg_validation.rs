@@ -80,8 +80,113 @@ fn validate_cross_field_rules(tool: &ToolDefinition, arguments: &Value) -> Resul
       "event_title",
       "Provide exactly one of event_identifier or event_title.",
     ),
+    tools::TOOL_MAIL_LIST_THREADS | tools::TOOL_MAIL_SEARCH_MESSAGES => {
+      let compact = arguments.get("compact").and_then(Value::as_bool) == Some(true);
+      match arguments.get("limit").and_then(Value::as_u64) {
+        Some(limit) if limit > 100 && !compact => Err(format!(
+          "$.limit: {limit} is over 100; pass compact true for up to 200 small cards, or a smaller limit."
+        )),
+        _ => Ok(()),
+      }
+    }
+    tools::TOOL_MAIL_CREATE_DRAFT | tools::TOOL_MAIL_SEND_MESSAGE => validate_mail_compose(arguments),
+    tools::TOOL_MAIL_UPDATE_MESSAGES => {
+      require_mail_targets(arguments)?;
+      require_any(
+        arguments,
+        &["read", "flagged"],
+        "Pass read and/or flagged; nothing was changed.",
+      )
+    }
+    tools::TOOL_MAIL_MOVE_MESSAGES | tools::TOOL_MAIL_DELETE_MESSAGES => require_mail_targets(arguments),
+    tools::TOOL_MAIL_GET_THREAD => require_any(
+      arguments,
+      &["thread_identifier", "message_identifier"],
+      "Pass thread_identifier, or message_identifier alone to read that message's thread.",
+    ),
+    tools::TOOL_MAIL_GET_MESSAGE => require_exactly_one(
+      arguments,
+      "message_identifier",
+      "thread_identifier",
+      "Pass exactly one of message_identifier or thread_identifier (a thread of one message).",
+    ),
     _ => Ok(()),
   }
+}
+
+/// Bulk tools select by identifiers or by `search`, exactly one way.
+fn require_mail_targets(arguments: &Value) -> Result<(), String> {
+  let listed = |key: &str| {
+    arguments
+      .get(key)
+      .and_then(Value::as_array)
+      .is_some_and(|items| !items.is_empty())
+  };
+  let ids = listed("message_identifiers") || listed("thread_identifiers");
+  let search = argument_present(arguments, "search");
+  match (ids, search) {
+    (true, false) | (false, true) => Ok(()),
+    (true, true) => {
+      Err("$: Pass message_identifiers/thread_identifiers or search, not both; nothing was changed.".into())
+    }
+    (false, false) => Err(
+      "$: Pass message_identifiers and/or thread_identifiers, or search (the mail_search_messages arguments \
+       selecting every match); nothing was changed."
+        .into(),
+    ),
+  }
+}
+
+/// New message, reply, and forward rules of `mail_create_draft` and `mail_send_message`.
+fn validate_mail_compose(arguments: &Value) -> Result<(), String> {
+  let present = |key: &str| argument_present(arguments, key);
+  let reply = present("reply_to_message_identifier") || present("reply_to_thread_identifier");
+  let forward = present("forward_message_identifier");
+  let refuse = |keys: &[&str], why: &str| match keys.iter().find(|key| present(key)) {
+    Some(key) => Err(format!("$: {key} is not allowed {why}; nothing was saved or sent.")),
+    None => Ok(()),
+  };
+  if present("reply_to_message_identifier") && present("reply_to_thread_identifier") {
+    return Err(
+      "$: Pass reply_to_message_identifier or reply_to_thread_identifier, not both; nothing was saved or sent.".into(),
+    );
+  }
+  if reply && forward {
+    return Err("$: Pass a reply or forward_message_identifier, not both; nothing was saved or sent.".into());
+  }
+  if !reply {
+    refuse(
+      &["reply_all"],
+      "without reply_to_message_identifier or reply_to_thread_identifier",
+    )?;
+  }
+  if !forward {
+    refuse(&["include_attachments"], "without forward_message_identifier")?;
+  }
+  if reply {
+    return refuse(
+      &["to", "cc", "subject"],
+      "with a reply (recipients and subject come from the original; bcc is allowed)",
+    );
+  }
+  if forward {
+    refuse(&["subject"], "with a forward (the subject is Fwd: plus the original's)")?;
+    return require_any(
+      arguments,
+      &["to"],
+      "A forward needs to (recipient addresses); nothing was saved or sent.",
+    );
+  }
+  require_any(
+    arguments,
+    &["to", "cc", "bcc"],
+    "A new message needs at least one of to, cc, or bcc; nothing was saved or sent.",
+  )?;
+  require_any(
+    arguments,
+    &["subject"],
+    "A new message needs subject; nothing was saved or sent.",
+  )
 }
 
 /// Timed event inputs need an offset or `time_zone`. All-day date-only values stay calendar dates.
@@ -353,6 +458,22 @@ fn validate_against_schema(schema: &Value, instance: &Value, path: &str) -> Resu
         let child_path = format!("{path}.{key}");
         validate_against_schema(prop_schema, value, &child_path)?;
       }
+    }
+  }
+  if schema.get("additionalProperties").and_then(Value::as_bool) == Some(false)
+    && let Some(object) = instance.as_object()
+  {
+    let known = schema.get("properties").and_then(Value::as_object);
+    if let Some(unknown) = object
+      .keys()
+      .find(|key| known.is_none_or(|properties| !properties.contains_key(*key)))
+    {
+      let valid = known
+        .map(|properties| properties.keys().map(String::as_str).collect::<Vec<_>>().join(", "))
+        .unwrap_or_default();
+      return Err(format!(
+        "{path}: unknown property '{unknown}'; valid properties: {valid}"
+      ));
     }
   }
   if let Some(items_schema) = schema.get("items")

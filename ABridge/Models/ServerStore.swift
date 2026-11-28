@@ -58,6 +58,7 @@ final class ServerStore {
     func startServer(
         port: UInt16,
         enabledCapabilities: [String],
+        mailAccounts: [MailAccount] = [],
         usageLoggingEnabled: Bool = true
     ) async {
         guard !isStarting, runState != .running, runState != .starting else { return }
@@ -73,6 +74,7 @@ final class ServerStore {
                 host: host,
                 port: port,
                 enabledCapabilities: enabledCapabilities,
+                mailAccounts: mailAccounts,
                 usageLoggingEnabled: usageLoggingEnabled
             )
             await refreshBearerToken()
@@ -109,12 +111,14 @@ final class ServerStore {
     func restartServer(
         port: UInt16,
         enabledCapabilities: [String],
+        mailAccounts: [MailAccount] = [],
         usageLoggingEnabled: Bool = true
     ) async {
         await stopServer()
         await startServer(
             port: port,
             enabledCapabilities: enabledCapabilities,
+            mailAccounts: mailAccounts,
             usageLoggingEnabled: usageLoggingEnabled
         )
     }
@@ -122,6 +126,7 @@ final class ServerStore {
     func resetBearerToken(
         port: UInt16,
         enabledCapabilities: [String],
+        mailAccounts: [MailAccount] = [],
         restartIfRunning: Bool,
         usageLoggingEnabled: Bool = true
     ) async {
@@ -136,6 +141,7 @@ final class ServerStore {
                 await startServer(
                     port: port,
                     enabledCapabilities: enabledCapabilities,
+                    mailAccounts: mailAccounts,
                     usageLoggingEnabled: usageLoggingEnabled
                 )
             } else {
@@ -160,5 +166,13 @@ final class ServerStore {
 
     func usageAuditEntries() async -> [UsageAuditEntry] {
         await serverService.usageAuditEntries()
+    }
+
+    func mailAccountStatuses() async -> [MailAccountStatus] {
+        await serverService.mailAccountStatuses()
+    }
+
+    func unavailableMailAccountIDs() async -> Set<String> {
+        await serverService.unavailableMailAccountIDs()
     }
 }

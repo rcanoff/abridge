@@ -16,6 +16,7 @@ struct CapabilityCatalogSourceOfTruthTests {
                 + CapabilityCatalog.mapkitCapabilities
                 + CapabilityCatalog.corelocationCapabilities
                 + CapabilityCatalog.visionCapabilities
+                + CapabilityCatalog.mailCapabilities
 
         #expect(fromSwift.count == fromRust.count)
 
@@ -40,5 +41,12 @@ struct CapabilityCatalogSourceOfTruthTests {
         #expect(swift != nil)
         #expect(swift?.label == rust?.label)
         #expect(swift?.shipped == true)
+    }
+
+    @Test
+    func mailGroupComesFromRust() {
+        let ids = CapabilityCatalog.mailCapabilities.map(\.capabilityID)
+        #expect(ids == ["mail.read", "mail.search", "mail.draft", "mail.send", "mail.edit", "mail.delete"])
+        #expect(CapabilityCatalog.mailCapabilities.allSatisfy { $0.shipped })
     }
 }

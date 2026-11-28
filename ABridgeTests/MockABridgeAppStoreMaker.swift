@@ -49,7 +49,14 @@ final class MockABridgeAppStoreMaker: ABridgeAppStoreMaking, @unchecked Sendable
             store: store,
             permissionsStore: permissionsStore,
             settingsStore: settingsStore,
-            calendarSharingStore: CalendarSharingStore(defaults: defaults) { _ in [] }
+            calendarSharingStore: CalendarSharingStore(defaults: defaults) { _ in [] },
+            mailAccountsStore: MailAccountsStore(
+                appSettings: appSettings,
+                credentials: MockMailCredentialStore(),
+                core: MockMailCoreService(),
+                fetchStatuses: { [] },
+                applyAccountsChange: {}
+            )
         )
     }
 }

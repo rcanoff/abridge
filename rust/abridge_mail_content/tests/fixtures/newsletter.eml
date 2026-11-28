@@ -1,0 +1,58 @@
+From: Acme Outdoors <news@acme-outdoors.example>
+To: jpark@example.com
+Subject: Winter gear is here
+Date: Wed, 25 Nov 2026 14:00:00 +0000
+Message-ID: <nl-2026-11-25.8731@acme-outdoors.example>
+List-Id: Acme Outdoors News <news.acme-outdoors.example>
+List-Unsubscribe: <mailto:unsub@acme-outdoors.example?subject=unsubscribe>,
+ <https://acme-outdoors.example/u/8731?t=abc>
+List-Unsubscribe-Post: List-Unsubscribe=One-Click
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="nl"
+
+--nl
+Content-Type: text/plain; charset=utf-8
+
+View this email in your browser: https://acme-outdoors.example/v/8731
+
+--nl
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html><html><head><title>Acme</title><style>.btn{color:#fff}</style></head>
+<body style="margin:0;padding:0">
+<div class="preheader" style="display:none;max-height:0;overflow:hidden">Up to 40% off jackets &zwnj;&nbsp;&zwnj;&nbsp;&zwnj;&nbsp;&#847;&#847;</div>
+<span style="display:none !important;font-size:1px">hidden extra preview</span>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+<tr><td align="center">
+  <table role="presentation" width="600" cellpadding="0" cellspacing="0">
+    <tr><td height="20" style="font-size:20px;line-height:20px">&nbsp;</td></tr>
+    <tr>
+      <td><a href="https://click.acme-outdoors.example/ls/click?upn=aGVsbG8tdHJhY2tpbmctaWQtMTIzNDU2Nzg5MA&amp;src=logo"><img src="https://img.acme-outdoors.example/logo.png" alt="Acme Outdoors" width="120"></a></td>
+      <td align="right"><a href="https://acme-outdoors.example/v/8731">View online</a></td>
+    </tr>
+    <tr><td colspan="2" style="padding:20px">
+      <h1 style="font-size:28px">Winter gear is here</h1>
+      <p>Hi Jordan, our <strong>new</strong> insulated jackets just landed.&nbsp; Free shipping over $50.</p>
+      <table role="presentation"><tr><td style="background:#0a6;border-radius:4px">
+        <a class="btn" href="https://click.acme-outdoors.example/ls/click?upn=c2hvcC1ub3ctYnV0dG9u&amp;utm_source=email&amp;utm_medium=newsletter">Shop jackets</a>
+      </td></tr></table>
+    </td></tr>
+    <tr><td colspan="2">
+      <table role="presentation" width="100%"><tr>
+        <td width="50%"><a href="https://acme-outdoors.example/p/ridge-parka"><img src="https://img.acme-outdoors.example/parka.jpg" alt=""></a><p><b>Ridge Parka</b><br>$189</p></td>
+        <td width="50%"><a href="https://acme-outdoors.example/p/trail-vest"><img src="https://img.acme-outdoors.example/vest.jpg" alt="Trail Vest"></a><p><b>Trail Vest</b><br>$79</p></td>
+      </tr></table>
+    </td></tr>
+    <tr><td height="30">&nbsp;</td></tr>
+    <tr><td colspan="2" style="font-size:12px;color:#888">
+      You are receiving this because you signed up at acme-outdoors.example.<br>
+      <a href="https://acme-outdoors.example/u/8731?t=abc">Unsubscribe</a> | <a href="https://acme-outdoors.example/prefs">Preferences</a>
+    </td></tr>
+  </table>
+</td></tr>
+</table>
+<img src="https://t.acme-outdoors.example/open/8731.gif" width="1" height="1" alt="" style="display:block">
+</body></html>
+
+--nl--

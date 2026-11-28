@@ -9,6 +9,7 @@ use crate::{
   diagnostics::{ProviderStatus, ServerStatus},
   error::CoreError,
   http,
+  mail::{MailAccountStatus, MailRuntime},
   mcp::McpState,
   providers::ProviderBridge,
   usage_audit::{
@@ -42,12 +43,15 @@ struct ServerInner {
   runtime: Option<tokio::runtime::Runtime>,
   shutdown_tx: Option<oneshot::Sender<()>>,
   server_task: Option<JoinHandle<()>>,
+  /// Mail accounts and their sync tasks, on `runtime`; present while running with mail accounts.
+  mail: Option<Arc<MailRuntime>>,
 }
 
 struct ShutdownParts {
   runtime: Option<tokio::runtime::Runtime>,
   shutdown_tx: Option<oneshot::Sender<()>>,
   server_task: Option<JoinHandle<()>>,
+  mail: Option<Arc<MailRuntime>>,
 }
 
 struct StartInProgressGuard {
@@ -137,6 +141,7 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CoreError> {
 
 fn clear_stale_runtime(inner: &mut ServerInner) {
   if inner.server_task.is_none() {
+    inner.mail.take();
     inner.runtime.take();
     inner.shutdown_tx.take();
   }
@@ -147,34 +152,46 @@ fn take_shutdown_parts(inner: &mut ServerInner) -> ShutdownParts {
     runtime: inner.runtime.take(),
     shutdown_tx: inner.shutdown_tx.take(),
     server_task: inner.server_task.take(),
+    mail: inner.mail.take(),
   }
 }
 
+/// Stops the HTTP task, then the mail sync tasks, on a helper thread, and drops the runtime there.
 fn run_shutdown(parts: ShutdownParts) {
-  match parts {
-    ShutdownParts {
-      runtime: Some(runtime),
-      shutdown_tx: Some(shutdown_tx),
-      server_task: Some(server_task),
-    } => {
-      let join = std::thread::spawn(move || {
-        runtime.block_on(async {
+  let ShutdownParts {
+    runtime,
+    shutdown_tx,
+    server_task,
+    mail,
+  } = parts;
+  let Some(runtime) = runtime else {
+    return;
+  };
+  if server_task.is_none() && mail.is_none() {
+    drop(runtime);
+    return;
+  }
+  let join = std::thread::spawn(move || {
+    runtime.block_on(async {
+      match (shutdown_tx, server_task) {
+        (Some(shutdown_tx), Some(server_task)) => {
           if shutdown_tx.send(()).is_err() {
             tracing::warn!("shutdown signal channel closed before send");
           }
           if server_task.await.is_err() {
             tracing::warn!("http server task join failed during shutdown");
           }
-        });
-      });
-      if join.join().is_err() {
-        tracing::error!("shutdown helper thread panicked");
+        }
+        (None, Some(server_task)) => server_task.abort(),
+        (_, None) => {}
       }
-    }
-    ShutdownParts {
-      runtime: Some(runtime), ..
-    } => drop(runtime),
-    ShutdownParts { .. } => {}
+      if let Some(mail) = mail {
+        mail.shutdown().await;
+      }
+    });
+  });
+  if join.join().is_err() {
+    tracing::error!("shutdown helper thread panicked");
   }
 }
 
@@ -217,13 +234,15 @@ async fn start_http_server(
 
 fn abort_started_server(
   runtime: tokio::runtime::Runtime,
-  shutdown_tx: oneshot::Sender<()>,
-  server_task: JoinHandle<()>,
+  shutdown_tx: Option<oneshot::Sender<()>>,
+  server_task: Option<JoinHandle<()>>,
+  mail: Option<Arc<MailRuntime>>,
 ) {
   run_shutdown(ShutdownParts {
     runtime: Some(runtime),
-    shutdown_tx: Some(shutdown_tx),
-    server_task: Some(server_task),
+    shutdown_tx,
+    server_task,
+    mail,
   });
 }
 
@@ -252,6 +271,7 @@ pub fn create_server(config: ServerConfig, provider: Box<dyn ProviderBridge>) ->
       runtime: None,
       shutdown_tx: None,
       server_task: None,
+      mail: None,
     })),
     lifecycle: Arc::new(Condvar::new()),
   }))
@@ -315,6 +335,31 @@ impl ServerHandle {
       }
     };
 
+    let started_mail = {
+      let inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
+      if inner.config.mail_accounts.is_empty() {
+        Ok(None)
+      } else {
+        MailRuntime::start(
+          inner.config.mail_accounts.clone(),
+          &inner.config.mail_data_dir,
+          runtime.handle(),
+        )
+        .map(Some)
+      }
+    };
+    let mail = match started_mail {
+      Ok(mail) => mail,
+      Err(error) => {
+        let mut inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
+        if inner.phase == ServerPhase::Starting && inner.start_generation == generation {
+          inner.phase = ServerPhase::Stopped;
+          inner.status = stopped_status_with_error(&inner.config, error.to_string());
+        }
+        return Err(error);
+      }
+    };
+
     let (mcp_state, audit_store) = {
       let inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
       let audit_store = inner.audit_store.clone();
@@ -325,6 +370,7 @@ impl ServerHandle {
         enabled_providers: inner.config.enabled_providers.clone(),
         provider: inner.provider.clone(),
         audit_store: audit_store.clone(),
+        mail: mail.clone(),
       };
       (mcp_state, audit_store)
     };
@@ -334,6 +380,7 @@ impl ServerHandle {
     let (shutdown_tx, server_task) = match started {
       Ok(parts) => parts,
       Err(error) => {
+        abort_started_server(runtime, None, None, mail);
         let mut inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
         if inner.phase == ServerPhase::Starting && inner.start_generation == generation {
           inner.phase = ServerPhase::Stopped;
@@ -348,6 +395,7 @@ impl ServerHandle {
       inner.runtime = Some(runtime);
       inner.shutdown_tx = Some(shutdown_tx);
       inner.server_task = Some(server_task);
+      inner.mail = mail;
       inner.phase = ServerPhase::Running;
       inner.status = running_status(&inner.config);
       inner.audit_store.record(EVENT_SERVER_START, None, true, None);
@@ -355,7 +403,7 @@ impl ServerHandle {
     }
 
     drop(inner);
-    abort_started_server(runtime, shutdown_tx, server_task);
+    abort_started_server(runtime, Some(shutdown_tx), Some(server_task), mail);
 
     let mut inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
     if inner.start_generation == generation {
@@ -402,6 +450,7 @@ impl ServerHandle {
           runtime: None,
           shutdown_tx: None,
           server_task: None,
+          mail: None,
         }
       }
     };
@@ -439,6 +488,23 @@ impl ServerHandle {
   pub fn record_api_key_rotation(&self) {
     if let Ok(inner) = self.inner.lock() {
       inner.audit_store.record(EVENT_API_KEY_ROTATION, None, true, None);
+    }
+  }
+
+  /// Live sync status of each mail account; every configured account reports `offline` while the server is
+  /// stopped.
+  pub fn mail_account_statuses(&self) -> Vec<MailAccountStatus> {
+    let Ok(inner) = self.inner.lock() else {
+      return Vec::new();
+    };
+    match &inner.mail {
+      Some(mail) => mail.statuses(),
+      None => inner
+        .config
+        .mail_accounts
+        .iter()
+        .map(|account| MailAccountStatus::offline(&account.identifier))
+        .collect(),
     }
   }
 
@@ -570,6 +636,8 @@ mod tests {
         enabled: true,
       }],
       enabled_capabilities: vec![],
+      mail_accounts: vec![],
+      mail_data_dir: String::new(),
     }
   }
 

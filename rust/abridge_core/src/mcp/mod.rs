@@ -1,8 +1,8 @@
 //! MCP JSON-RPC dispatch over authenticated HTTP POST /mcp.
 
 mod cross_search;
-mod notes_content;
 mod protocol;
+mod tool_content;
 mod trip;
 
 use std::sync::Arc;
@@ -17,7 +17,6 @@ use axum::{
 use serde_json::Value;
 
 use crate::{
-  arg_validation,
   config::{ProviderConfig, ProviderRequest},
   providers::ProviderBridge,
   tools::{self, ToolDefinition},
@@ -32,6 +31,8 @@ pub struct McpState {
   pub enabled_providers: Vec<ProviderConfig>,
   pub provider: Arc<dyn ProviderBridge>,
   pub audit_store: Arc<UsageAuditStore>,
+  /// Mail accounts while any are configured.
+  pub mail: Option<Arc<crate::mail::MailRuntime>>,
 }
 
 use protocol::{
@@ -113,6 +114,7 @@ fn handle_tools_list(id: Option<Value>, state: &McpState) -> Response {
   let tools: Vec<Value> = tools::tools_for_capabilities(&state.enabled_capabilities)
     .into_iter()
     .filter(|tool| tool.name == tools::TOOL_SEARCH_ITEMS || provider_enabled(state, tool.provider))
+    .filter(|tool| tool.provider != "mail" || state.mail.is_some())
     .map(tool_descriptor)
     .collect();
 
@@ -154,7 +156,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       return tool_error_response(
         id,
         "capability_disabled",
-        "capability not enabled: notes.search, eventkit.reminders.search, or eventkit.events.search",
+        "capability not enabled: notes.search, eventkit.reminders.search, eventkit.events.search, or mail.search",
       );
     }
   } else if !capability_enabled(state, tool.capability) {
@@ -180,14 +182,8 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     .cloned()
     .unwrap_or_else(|| serde_json::json!({}));
 
-  // Enforce the advertised inputSchema before any provider hop (including diagnostics).
-  if let Err(message) = arg_validation::validate_tool_arguments(tool, &arguments) {
-    record_tool_call(tool.name, false);
-    return tool_error_response(id, "invalid_arguments", &message);
-  }
-
-  // Phase C: typed/normalize high-traffic create/update args after schema validation.
-  let arguments = match crate::typed_args::normalize_tool_arguments(tool, arguments) {
+  // Loose-argument coercion, the advertised inputSchema, then typed normalization, before any provider hop.
+  let arguments = match crate::typed_args::prepare_tool_arguments(tool, arguments) {
     Ok(value) => value,
     Err(message) => {
       record_tool_call(tool.name, false);
@@ -204,6 +200,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       |name| providers.iter().any(|entry| entry.name == name && entry.enabled),
       state.provider.as_ref(),
       None,
+      state.mail.as_deref(),
     );
     return match outcome {
       Ok(payload) => {
@@ -267,7 +264,33 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       crate::notes::call(tool.operation, &arguments)
     };
     record_tool_call(tool.name, outcome.is_ok());
-    let (is_error, content) = notes_content::content(outcome);
+    let (is_error, content) = tool_content::content(outcome.map_err(|error| error.json_text()));
+    return json_response(
+      StatusCode::OK,
+      json_rpc_result(
+        id,
+        serde_json::json!({
+          "content": content,
+          "isError": is_error
+        }),
+      ),
+    );
+  }
+
+  if tool.provider == "mail" {
+    let outcome = match &state.mail {
+      Some(mail) => crate::mail::tools::call(
+        mail,
+        tool.operation,
+        &arguments,
+        state.provider.as_ref(),
+        provider_enabled(state, "vision"),
+      )
+      .map_err(|error| error.json_text()),
+      None => Err(crate::mail::MailError::no_accounts().json_text()),
+    };
+    record_tool_call(tool.name, outcome.is_ok());
+    let (is_error, content) = tool_content::content(outcome);
     return json_response(
       StatusCode::OK,
       json_rpc_result(

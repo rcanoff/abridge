@@ -1,0 +1,19 @@
+From: Example Bank <alerts@bank.example>
+To: jpark@example.com
+Subject: Your statement is ready
+Date: Mon, 30 Nov 2026 12:00:00 +0000
+Message-ID: <stmt-11@bank.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<html><head><meta name="viewport" content="width=device-width"><style>@media (max-width:600px){.x{display:none}}</style></head>
+<body><span style="color:transparent;display:none;height:0;max-height:0;max-width:0;opacity:0;overflow:hidden;mso-hide:all;visibility:hidden;width:0">Your November statement for account ending 4821 &#8199;&#65279;&#847; &#8199;&#65279;&#847;</span>
+<div style="max-height:0;overflow:hidden">More hidden preview text</div>
+<center><div style="max-width:560px">
+<p>Hello Jordan,</p>
+<p>Your statement for account ending in <b>4821</b> is ready.<br><br>Sign in to view it: <a href="https://bank.example/statements?id=11">bank.example/statements</a></p>
+<p style="font-size:11px">&copy; 2026 Example Bank. <a href="https://bank.example/privacy">Privacy</a></p>
+</div></center>
+<img src="https://bank.example/px?m=stmt-11" width="1" height="1" border="0">
+</body></html>

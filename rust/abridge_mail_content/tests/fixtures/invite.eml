@@ -1,0 +1,71 @@
+From: Jordan Park <jpark@example.com>
+To: Riley Brooks <rbrooks@example.com>
+Subject: Invitation: Quarterly planning @ Thu Dec 3, 2026 10am - 11am (EST)
+Date: Fri, 27 Nov 2026 16:00:00 +0000
+Message-ID: <invite-qp-1@calendar.example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mixed-cal"
+
+--mixed-cal
+Content-Type: multipart/alternative; boundary="alt-cal"
+
+--alt-cal
+Content-Type: text/plain; charset="UTF-8"
+
+You have been invited to the following event.
+
+Quarterly planning
+Thursday Dec 3, 2026 10am - 11am (EST)
+
+--alt-cal
+Content-Type: text/html; charset="UTF-8"
+
+<div>You have been invited to the following event.</div><div><b>Quarterly planning</b></div><div>Thursday Dec 3, 2026 10am &ndash; 11am (EST)</div><div><a href="https://calendar.example.com/event?eid=abc123&amp;ctz=America/New_York">More details</a></div>
+
+--alt-cal
+Content-Type: text/calendar; charset="UTF-8"; method=REQUEST
+Content-Transfer-Encoding: 7bit
+
+BEGIN:VCALENDAR
+PRODID:-//Example Calendar//EN
+VERSION:2.0
+METHOD:REQUEST
+BEGIN:VTIMEZONE
+TZID:America/New_York
+BEGIN:STANDARD
+DTSTART:19701101T020000
+TZOFFSETFROM:-0400
+TZOFFSETTO:-0500
+END:STANDARD
+END:VTIMEZONE
+BEGIN:VEVENT
+DTSTART;TZID=America/New_York:20261203T100000
+DTEND;TZID=America/New_York:20261203T110000
+ORGANIZER;CN=Jordan Park:mailto:jpark@example.com
+UID:qp-2026-12-03@calendar.example.com
+ATTENDEE;CUTYPE=INDIVIDUAL;ROLE=REQ-PARTICIPANT;PARTSTAT=NEEDS-ACTION;CN=Riley
+  Brooks;X-NUM-GUESTS=0:mailto:rbrooks@example.com
+ATTENDEE;ROLE=REQ-PARTICIPANT;PARTSTAT=ACCEPTED;CN=Jordan Park:mailto:jpark@
+ example.com
+SUMMARY:Quarterly planning
+LOCATION:Room 4B\, Building 2
+X-GOOGLE-CONFERENCE:https://meet.example.com/abc-defg-hij
+STATUS:CONFIRMED
+BEGIN:VALARM
+ACTION:DISPLAY
+DESCRIPTION:Reminder
+TRIGGER:-P0DT0H10M0S
+END:VALARM
+END:VEVENT
+END:VCALENDAR
+
+--alt-cal--
+
+--mixed-cal
+Content-Type: application/ics; name="invite.ics"
+Content-Disposition: attachment; filename="invite.ics"
+Content-Transfer-Encoding: base64
+
+QkVHSU46VkNBTEVOREFSDQpFTkQ6VkNBTEVOREFSDQo=
+
+--mixed-cal--

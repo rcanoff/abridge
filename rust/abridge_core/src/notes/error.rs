@@ -25,3 +25,9 @@ impl NotesError {
     serde_json::json!({ "code": self.code, "message": self.message })
   }
 }
+
+impl From<crate::attachment::AttachmentError> for NotesError {
+  fn from(error: crate::attachment::AttachmentError) -> Self {
+    Self::new(error.code, error.message)
+  }
+}

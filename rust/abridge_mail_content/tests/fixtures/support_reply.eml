@@ -1,0 +1,17 @@
+From: Example Support <support@desk.example>
+To: Jordan Park <jpark@example.com>
+Subject: RE: Charger keeps faulting [ref:00D1A2]
+Date: Thu, 26 Nov 2026 13:00:00 +0000
+Message-ID: <support-2@desk.example>
+MIME-Version: 1.0
+Content-Type: text/html; charset=utf-8
+
+<div>Hello Jordan,</div><div><br></div>
+<div>Thank you for the photos. A replacement unit ships tomorrow.</div><div><br></div>
+<div>Best regards,</div><div>Riley Brooks</div><div>Customer Support | Example Energy</div><div>+1 555 0100</div><div><br></div>
+<div>CONFIDENTIALITY NOTICE: This e-mail and any attachments are confidential and intended solely for the use of the intended recipient. If you have received this message in error, please notify the sender and delete this e-mail.</div>
+<div><br></div>
+<div style="border:none;border-top:solid #E1E1E1 1.0pt;padding:3.0pt 0in 0in 0in">
+<p class="MsoNormal"><b>From:</b><a href="mailto:jpark@example.com">jpark@example.com</a><br><b>Sent:</b> Wednesday, November 25, 2026 9:00 AM<br><b>To:</b><a href="mailto:support@desk.example">support@desk.example</a><br><b>CC:</b><br><b>Subject:</b> Charger keeps faulting</p></div>
+<p>The charger faults after ten minutes. Readings:</p>
+<table border="1"><tr><th>Time</th><th>Amps</th></tr><tr><td>10:00</td><td>32</td></tr><tr><td>10:10</td><td>0</td></tr></table>

@@ -1,17 +1,34 @@
-//! Typed / normalized tool arguments for high-traffic EventKit create/update tools (Phase C).
+//! Tool argument preparation: loose-argument coercion, schema validation, then typed normalization.
 //!
-//! After JSON Schema validation, selected tools deserialize into typed structs and
-//! re-serialize for the Swift bridge. This keeps the FFI JSON contract while moving
-//! structure ownership to Rust. Unknown tools pass arguments through unchanged.
+//! Tools that accept loose arguments (`tools::accepts_loose_arguments`) first get string values coerced to their
+//! schema types (`loose`). Every tool is then validated against its advertised schema (`arg_validation`). After
+//! that, selected high-traffic EventKit create/update tools deserialize into typed structs and re-serialize for the
+//! Swift bridge (Phase C). This keeps the FFI JSON contract while moving structure ownership to Rust. Other tools
+//! pass arguments through unchanged.
+
+mod loose;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::arg_validation;
 use crate::tools::{self, ToolDefinition};
+
+/// Coerces (when the tool accepts loose arguments), validates, and normalizes `arguments`. `Err` is the message of
+/// an `invalid_arguments` error.
+pub fn prepare_tool_arguments(tool: &ToolDefinition, arguments: Value) -> Result<Value, String> {
+  let arguments = if tools::accepts_loose_arguments(tool) {
+    loose::coerce(&tools::input_schema(tool), arguments)
+  } else {
+    arguments
+  };
+  arg_validation::validate_tool_arguments(tool, &arguments)?;
+  normalize_tool_arguments(tool, arguments)
+}
 
 /// Normalize arguments for tools that have a typed path. On success returns JSON to
 /// forward to `ProviderBridge`. On type failure returns an error message.
-pub fn normalize_tool_arguments(tool: &ToolDefinition, arguments: Value) -> Result<Value, String> {
+fn normalize_tool_arguments(tool: &ToolDefinition, arguments: Value) -> Result<Value, String> {
   match tool.name {
     tools::TOOL_CREATE_REMINDER => normalize_typed::<CreateReminderArgs>(arguments, "create_reminder"),
     tools::TOOL_CREATE_EVENT => {

@@ -20,6 +20,8 @@ fn config_on_port(port: u16) -> ServerConfig {
       enabled: true,
     }],
     enabled_capabilities: vec![],
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   }
 }
 

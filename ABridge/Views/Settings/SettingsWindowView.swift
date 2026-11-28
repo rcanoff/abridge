@@ -7,6 +7,7 @@ struct SettingsWindowView: View {
     @Bindable var serverStore: ServerStore
     @Bindable var appStore: AppStore
     let calendarSharingStore: CalendarSharingStore
+    let mailAccountsStore: MailAccountsStore
     let presentationStore: AppPresentationStore
 
     var body: some View {
@@ -31,6 +32,13 @@ struct SettingsWindowView: View {
                         settingsStore: settingsStore,
                         appStore: appStore,
                         calendarSharingStore: calendarSharingStore
+                    )
+                case .mail:
+                    MailSettingsView(
+                        mailAccountsStore: mailAccountsStore,
+                        settingsStore: settingsStore,
+                        permissionsStore: permissionsStore,
+                        serverStore: serverStore
                     )
                 case .diagnostics:
                     DiagnosticsSettingsView(settingsStore: settingsStore)

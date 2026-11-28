@@ -16,13 +16,13 @@ uniffi = { version = "0.31", features = ["cli"] }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "net", "time", "io-util"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 axum = "0.8"
 http = "1"
 jiff = "0.2"
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled"] }
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 prost = { version = "0.14.4", features = ["derive"] }
 base64 = "0.23.1"
@@ -30,6 +30,13 @@ nucleo-matcher = { version = "0.3.1", features = ["unicode-casefold", "unicode-n
 pulldown-cmark = { version = "0.13.4", default-features = false }
 anydoc = "0.2.4"
 lopdf = { version = "=0.45.0", default-features = false }
+abridge_mail_content = { path = "../abridge_mail_content" }
+abridge_mail_net = { path = "../abridge_mail_net" }
+abridge_mail_store = { path = "../abridge_mail_store" }
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tempfile = "3.27.0"
 
 [build-dependencies]
 uniffi = { version = "0.31", features = ["build"] }

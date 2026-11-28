@@ -8,6 +8,7 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
     case mapkit
     case corelocation
     case vision
+    case mail
 
     var id: String {
         rawValue
@@ -22,12 +23,13 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
         case .mapkit: "MapKit"
         case .corelocation: "Core Location"
         case .vision: "Vision"
+        case .mail: "Mail"
         }
     }
 
     var needsOSAccess: Bool {
         switch self {
-        case .mapkit, .vision: false
+        case .mapkit, .vision, .mail: false
         case .reminders, .calendarsAndEvents, .contacts, .notes, .corelocation: true
         }
     }
@@ -37,7 +39,7 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
         switch self {
         case .reminders: .reminderLists
         case .calendarsAndEvents: .eventCalendars
-        case .contacts, .notes, .mapkit, .corelocation, .vision: nil
+        case .contacts, .notes, .mapkit, .corelocation, .vision, .mail: nil
         }
     }
 }

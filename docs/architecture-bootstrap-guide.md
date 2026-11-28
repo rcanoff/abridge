@@ -56,7 +56,7 @@ MCP client
           → Apple framework
 ```
 
-In ABridge, responses flow from the Swift payload through Rust `agent_shape` in `mcp/mod.rs` to the client. Swift adapters serialize framework objects; Rust selects summaries/details, omits internals, ranks local text, and separates binary content. Rust-native Notes bypasses Swift and shapes responses directly in `notes/shape.rs`; diagnostics also stays in Rust. See `docs/conventions.md` § JSON and payloads.
+In ABridge, responses flow from the Swift payload through Rust `agent_shape` in `mcp/mod.rs` to the client. Swift adapters serialize framework objects; Rust selects summaries/details, omits internals, ranks local text, and separates binary content. Rust-native Notes and Mail bypass Swift for their own data and shape responses directly in `notes/shape.rs` and `mail/tools/shape.rs`; diagnostics also stays in Rust. See `docs/conventions.md` § JSON and payloads.
 
 ### Responsibility split
 
@@ -65,20 +65,20 @@ In ABridge, responses flow from the Swift payload through Rust `agent_shape` in 
 | **SwiftUI shell** | UI, menu bar, app lifecycle, permission prompts, launch at login, Keychain access, Apple framework calls | MCP transport, routing, auth, business rules |
 | **Swift services** | Startup/shutdown wiring, generated binding integration, error display mapping, provider status presentation | Core logic, server internals, request validation |
 | **Swift providers** | Thin translation layer over Apple frameworks | Business logic, auth, cross-provider orchestration |
-| **Rust core** | MCP server, HTTP transport, auth, config validation, routing, provider registry, schemas, diagnostics, logging, typed errors, tests | SwiftUI, AppKit, permission prompts, direct Apple API calls |
+| **Rust core** | MCP server, HTTP transport, auth, config validation, routing, provider registry, schemas, diagnostics, logging, typed errors, tests; in ABridge also mail sync, the encrypted mail cache, and email conversion | SwiftUI, AppKit, permission prompts, Keychain, direct Apple API calls |
 
 ### Core rules for this template
 
 - Swift owns UI, menu bar, app lifecycle, permission prompts, launch at login, and Apple framework calls.
 - Rust owns MCP server, HTTP transport, auth, config validation, routing, provider registry, schemas, logging, diagnostics, typed errors, and tests.
 - Swift providers are thin adapters over Apple frameworks.
-- Apple frameworks remain the system of record.
+- The system of record stays outside the app: Apple frameworks and apps for Apple data, and each account's server for mail.
 - No business logic in Swift providers.
 - No application-specific assumptions.
 - No remote access by default.
 - Bind to `127.0.0.1` by default.
 - Bearer token auth for MCP HTTP.
-- Token is stored in Keychain on the Swift side; Rust receives it at runtime.
+- Secrets are stored in Keychain on the Swift side (the bearer token, and each mail account's password and cache key); Rust receives them at runtime.
 - Use UniFFI proc-macro mode only. No UDL files.
 - Generated Swift bindings are never edited manually.
 
@@ -502,7 +502,7 @@ Implementation guidance:
 - `start()` binds the listener and starts the long-running HTTP task.
 - `stop()` performs graceful shutdown and releases the port.
 - `status()` must be safe to call before start, while running, and after stop.
-- If host/port/token/provider configuration changes, stop the old server and create a new handle rather than mutating a live one in place.
+- If host/port/token/provider or mail account configuration changes, stop the old server and create a new handle rather than mutating a live one in place.
 
 ### Step 6 — Build macOS static library and generate Swift bindings
 
@@ -662,7 +662,7 @@ Lifecycle rules:
 - Start the Rust server during app startup after config/token resolution.
 - Stop the Rust server during orderly app shutdown.
 - Restart the Rust server when host or port changes.
-- Recreate the server handle when bearer token or enabled providers change.
+- Recreate the server handle when bearer token, enabled providers, or mail accounts change.
 - Surface startup failure as a user-visible error message in SwiftUI.
 
 ### Step 9 — Keychain token handling
@@ -703,6 +703,7 @@ Rules:
 - The token is never stored in generated Swift bindings.
 - Rust validates the token but does not persist it by default.
 - Rotating the token requires a server restart with a new `ServerConfig`.
+- ABridge keeps each mail account's password and cache key in the Keychain the same way and passes them in `ServerConfig.mail_accounts`. Rust holds them in zeroizing types and never persists them.
 
 ### Step 10 — Provider bridge implementation in Swift
 
@@ -739,13 +740,40 @@ Rules:
 - Providers should not own routing, auth, or config validation.
 - Unknown providers should return structured errors, not crash.
 
-#### Rust-native providers without a public framework
+#### Rust-native providers
 
-The Swift-provider flow and framework-only boundaries in this guide apply to framework-backed providers. Only providers for Apple apps without a public framework may bypass `ProviderBridge`; Notes is the only such provider.
+The Swift-provider flow and framework-only boundaries in this guide apply to framework-backed providers. Two providers bypass `ProviderBridge` for their own data: Notes, because the app has no public framework, and Mail, because it speaks IMAP and SMTP to a remote server.
 
 Notes routes directly from the Rust server to `rust/abridge_core/src/notes/`. Rust reads the app-owned SQLite store read-only, decodes note bodies and tables, and runs fixed JXA through `/usr/bin/osascript` for writes, with user input only in a JSON argv argument. Notes owns all mutations and iCloud sync. Rust may also run `/usr/bin/sips` for attachment image renditions; both tools have timeouts.
 
 Swift only registers Notes, gates it on Full Disk Access and Automation, and presents the Permissions card. Notes uses temporary fixture stores/files instead of the bridge test seam. Root `AGENTS.md` and `docs/conventions.md` define its write-safety guards, permissions, agent-facing shapes, and attachment limits. Framework-backed providers keep their thin Swift adapters and Rust response shaping.
+
+Mail routes directly from the Rust server to `rust/abridge_core/src/mail/`, which links three crates with one job each:
+
+| Crate | Responsibility | Does not do |
+|-------|----------------|-------------|
+| `abridge_mail_net` | Async IMAP session and SMTP submission over `tokio` and `rustls`; account verification | Storage, MIME parsing |
+| `abridge_mail_store` | One SQLCipher database per account: cache, FTS5 index, threading, identifiers | Network, async |
+| `abridge_mail_content` | MIME parsing, HTML to Markdown, quote and signature split, compose, HTML export | I/O, async |
+
+```
+Swift: Mail tab → MailAccountsStore → Keychain (password, cache key) + AppSettings (account settings)
+          │  ServerConfig.mail_accounts / mail_data_dir
+          │  verify_mail_account(), ServerHandle.mail_account_statuses(), delete_mail_account_data()
+          ▼
+abridge_core/src/mail   config, runtime, sync, ops, tools
+          ├── abridge_mail_store     encrypted cache + search index
+          ├── abridge_mail_net       ── TLS ──► IMAP / SMTP server
+          └── abridge_mail_content   email to Markdown, Markdown to email
+```
+
+`MailRuntime` starts with the server when `mail_accounts` is not empty and runs one supervised sync task per account on the server's Tokio runtime. A task opens the cache, logs in, and runs a full pass: list the mailboxes, sync each one (inbox first; with QRESYNC when the server enabled it and the cache holds a complete earlier pass, else by UID and flag reconciliation), fetch bodies newest first, and purge messages that have been in no mailbox for a day. Bodies are fetched in batches of at most 50 messages and 4 MiB per command, over up to 3 connections during a backlog, the sync session included. When the server limits the account (`throttled`), the batch goes back to the queue and the extra connections are dropped for the rest of the pass. A message of up to 2 MiB is fetched whole with its attachments. A larger one gets its text parts only, and its attachments are fetched when a tool asks. Between passes the task holds `IDLE` on the inbox, the only live mailbox. Every 2 minutes it probes the counters of every mailbox with one `LIST-STATUS` command (one `STATUS` per mailbox when the server lacks it) and syncs only the mailboxes that changed, and every 15 minutes it runs a full pass. Without `CONDSTORE`, a flag change that alters no counts shows only after the full pass. A failure reconnects with a backoff from 2 seconds to 5 minutes. A rejected password stops the task until the configuration changes.
+
+Tool calls read the cache first. For what the cache lacks, and for every write, they use a second IMAP session per account, so they never wait behind `IDLE`; with the body connections, an account uses at most 4. A read of one mailbox (a thread list or search that names it, or opening a thread or message) refreshes that mailbox first when its last check is older than 60 seconds, waiting up to about 2 seconds. A read over `all` or `everywhere` and the mailbox and account lists answer from the cache and ask the sync task for a probe. A write goes to the server first, and the cache then takes the server's answer.
+
+The FFI surface is small: `MailAccountConfig` records in `ServerConfig`, `verify_mail_account(account)` (blocking; it returns `MailAccountVerification { ok, code, message }`), `ServerHandle.mail_account_statuses()` (one `MailAccountStatus { identifier, state, message_count, indexed_count, last_sync_utc, last_error }` per account, with state `Connecting`, `Syncing`, `Idle`, `Offline`, `AuthFailed`, or `Error`, and `Offline` for every account while the server is stopped), and `delete_mail_account_data(mail_data_dir, identifier)`.
+
+Swift keeps the account list and two Keychain items per account, restarts the server on any account change, and implements the bridge provider `webkit`: `render_pdf` prints a mail export to PDF, and `merge_pdfs` joins the parts of a combined export. Mail uses an in-process IMAP/SMTP fake instead of the bridge test seam. `docs/conventions.md` § Mail security and § JSON and payloads define its storage, transport, content rules, agent-facing shapes, and limits.
 
 ### Step 11 — Provider module pattern for Apple APIs
 
@@ -814,10 +842,12 @@ Provider rules:
 App launch
   → Swift loads settings
   → Swift loads or creates bearer token in Keychain
+  → Swift reads each mail account's password and cache key from Keychain
   → Swift constructs ServerConfig
   → Swift creates AppleProviderBridge
   → Swift calls create_server(...)
   → Swift calls start_server(...)
+  → Rust starts one sync task per mail account
   → Rust binds 127.0.0.1:<port> and starts HTTP server
 ```
 
@@ -830,6 +860,7 @@ App termination or server disable
   → Listener closes
   → In-flight requests drain or time out
   → Port is released
+  → Mail sync tasks stop and the mail caches close
 ```
 
 ### Restart behavior
@@ -840,6 +871,7 @@ Recreate the server handle when any of these change:
 - Port
 - Bearer token
 - Enabled providers
+- Mail accounts, their switches, or their passwords
 
 Do not attempt to hot-edit a live server object in place unless you have a concrete need and tests for reconfiguration semantics. For a bootstrap template, stop and recreate is simpler and more predictable.
 
@@ -864,6 +896,8 @@ Use one explicit runtime config record passed from Swift to Rust.
 | `port` | `u16` | Swift settings UI | Default example `3020` |
 | `bearer_token` | `String` | Swift Keychain | Non-empty, runtime only |
 | `enabled_providers` | `[ProviderConfig]` | Swift settings UI | Drives provider availability |
+| `mail_accounts` | `[MailAccountConfig]` | Swift settings UI and Keychain | Empty means no mail runtime and no mail tools; password and cache key are runtime only |
+| `mail_data_dir` | `String` | Swift | Absolute directory that holds one encrypted cache per mail account |
 
 ### Validation matrix
 
@@ -879,6 +913,16 @@ Canonical contract for `validate_config()` in `rust/abridge_core/src/config.rs`.
 | `enabled_providers[].name` | Unique after trim | `duplicate provider name: {name}` | 2a |
 | `bearer_token` | Non-empty | `bearer token must not be empty` | 2d |
 | `enabled_providers` | At least one enabled (if app requires) | TBD | later |
+| `mail_data_dir` | Absolute path, when any mail account is configured | `mail data directory must be an absolute path` | mail |
+| `mail_accounts[].identifier` | 8 characters of `a-z` and `0-9` | `mail account identifier must be 8 characters of a-z and 0-9` | mail |
+| `mail_accounts[].identifier` | Unique | `duplicate mail account identifier: {identifier}` | mail |
+| `mail_accounts[].address` | One `@`, a dotted domain, no whitespace, at most 254 characters | `mail account {identifier}: address is not a valid email address` | mail |
+| `mail_accounts[].address` | Unique, case-insensitive | `duplicate mail account address: {address}` | mail |
+| `mail_accounts[].imap_host`, `.smtp_host` | Non-empty, no whitespace | `mail account {identifier}: IMAP host must not be blank` (or `SMTP`) | mail |
+| `mail_accounts[].imap_port`, `.smtp_port` | `> 0` | `mail account {identifier}: ports must not be 0` | mail |
+| `mail_accounts[].username` | Non-blank after trim | `mail account {identifier}: username must not be blank` | mail |
+| `mail_accounts[].password` | Non-empty | `mail account {identifier}: password must not be empty` | mail |
+| `mail_accounts[].database_key` | 64 hexadecimal characters | `mail account {identifier}: database key must be 64 hexadecimal characters` | mail |
 
 Notes:
 
@@ -919,6 +963,7 @@ http://127.0.0.1:<port>/mcp
 | Concern | Owner |
 |---------|-------|
 | Secure token storage | Swift |
+| Mail password and cache key storage | Swift |
 | Header parsing | Rust |
 | Token comparison | Rust |
 | Unauthorized response shape | Rust |
@@ -929,7 +974,8 @@ http://127.0.0.1:<port>/mcp
 - Bind to `127.0.0.1` by default
 - No remote access by default
 - Do not silently fall back to unauthenticated MCP
-- Do not log bearer tokens
+- Do not log bearer tokens, mail passwords, or mail cache keys
+- Reach mail servers over TLS only, with certificate validation
 - Treat all client input as untrusted
 
 ---
@@ -1064,6 +1110,7 @@ Never discard the Rust error class at the Swift boundary. Translate it once, cen
 - Unit tests: `#[cfg(test)]` in-module
 - Integration tests: `tests/` directory
 - Use mock provider bridges for server tests
+- Use the in-process IMAP/SMTP fake for mail tests
 - Run tests with `TZ=UTC`
 
 ---

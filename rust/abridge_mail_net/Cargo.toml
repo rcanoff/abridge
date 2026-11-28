@@ -1,0 +1,21 @@
+[package]
+name = "abridge_mail_net"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+base64 = "0.23.1"
+imap-proto = "0.17.0"
+mail-send = { version = "0.7.0", default-features = false }
+rustls = { version = "0.23.37", default-features = false, features = ["std", "ring", "tls12"] }
+rustls-platform-verifier = "0.7.1"
+smtp-proto = "0.2.5"
+thiserror = "2.0.18"
+tokio = { version = "1.52.3", features = ["net", "io-util", "time", "macros"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+tracing = "0.1.44"
+zeroize = "1.9.2"
+
+[dev-dependencies]
+tokio = { version = "1.52.3", features = ["rt", "macros", "test-util"] }

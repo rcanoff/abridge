@@ -23,6 +23,8 @@ fn sample_config() -> ServerConfig {
       enabled: true,
     }],
     enabled_capabilities: vec![],
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   }
 }
 
@@ -40,6 +42,8 @@ fn lifecycle_start_stop() {
       enabled: true,
     }],
     enabled_capabilities: vec![],
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   };
   let handle = create_server(config, Box::new(MockProviderBridge::new())).expect("create_server");
 
@@ -82,6 +86,8 @@ fn stop_during_start_releases_port_before_return() {
       enabled: true,
     }],
     enabled_capabilities: vec![],
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   };
   let handle = create_server(config, Box::new(MockProviderBridge::new())).expect("create_server");
 
@@ -128,6 +134,8 @@ fn concurrent_start_rejected_while_stop_awaits_start_completion() {
       enabled: true,
     }],
     enabled_capabilities: vec![],
+    mail_accounts: vec![],
+    mail_data_dir: String::new(),
   };
   let handle = create_server(config, Box::new(MockProviderBridge::new())).expect("create_server");
 

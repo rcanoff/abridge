@@ -91,9 +91,10 @@ struct PermissionsSettingsView: View {
 
     private func providerCard(for kind: ProviderPermissionKind) -> ProviderPermissionsCard {
         let os = osWiring(for: kind)
+        let hint = unavailableHint(for: kind)
         return ProviderPermissionsCard(
             kind: kind,
-            status: ProviderPermissionStatus.compute(
+            status: hint != nil ? .notInUse : ProviderPermissionStatus.compute(
                 checkedShippedCount: permissionsStore.checkedShippedCount(for: kind),
                 needsOSAccess: kind.needsOSAccess,
                 osGrantsReadAccess: os.grantsReadAccess,
@@ -116,6 +117,7 @@ struct PermissionsSettingsView: View {
             requestsAccess: os.requestsAccess,
             accessRowGranted: os.accessRowGranted,
             secondaryOSAccess: secondaryOSAccess(for: kind),
+            unavailableHint: hint,
             calendarSharingStore: calendarSharingStore
         )
     }
@@ -141,6 +143,8 @@ struct PermissionsSettingsView: View {
             [(header: nil, items: CapabilityCatalog.corelocationCapabilities.filter(\.shipped))]
         case .vision:
             [(header: nil, items: CapabilityCatalog.visionCapabilities.filter(\.shipped))]
+        case .mail:
+            [(header: nil, items: CapabilityCatalog.mailCapabilities.filter(\.shipped))]
         }
     }
 
@@ -153,6 +157,7 @@ struct PermissionsSettingsView: View {
         case .mapkit: mapkitOSWiring
         case .corelocation: corelocationOSWiring
         case .vision: visionOSWiring
+        case .mail: mailOSWiring
         }
     }
 
@@ -251,7 +256,7 @@ struct PermissionsSettingsView: View {
     }
 }
 
-private struct ProviderOSWiring {
+struct ProviderOSWiring {
     let title: String?
     let statusLabel: String
     let grantsReadAccess: Bool

@@ -17,4 +17,7 @@ pub enum CoreError {
 
   #[error("server start was cancelled")]
   StartCancelled,
+
+  #[error("failed to remove stored data: {message}")]
+  StorageFailed { message: String },
 }

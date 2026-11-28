@@ -4,11 +4,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, SystemTime};
 
-use super::attachment_file::{self, plan_pages, recognize_pages};
+use super::attachment_file;
 use super::attachment_fixture::attachment_store;
-use super::{NotesOutput, call_output, call_with_store};
+use super::{call_output, call_with_store};
+use crate::attachment::vision::{plan_pages, recognize_pages};
 use crate::config::{ProviderRequest, ProviderResponse};
 use crate::providers::ProviderBridge;
+use crate::tool_output::ToolOutput;
 
 /// `format` `original` writes `$TMPDIR/abridge-attachments`, which every test process shares.
 /// The mutex covers threads in this process. The file lock covers other `cargo test` processes,
@@ -23,6 +25,7 @@ fn original_lock() -> OriginalLock {
   let thread = LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
   let file = std::fs::OpenOptions::new()
     .create(true)
+    .truncate(false)
     .read(true)
     .write(true)
     .open(std::env::temp_dir().join("abridge-attachments.lock"))
@@ -41,14 +44,13 @@ fn mode_bits(path: &Path) -> u32 {
   std::fs::metadata(path).expect("metadata").permissions().mode() & 0o777
 }
 
-fn assert_original_export(output: &NotesOutput, identifier: &str, file_name: &str, source_suffix: &str) -> PathBuf {
+fn assert_original_export(output: &ToolOutput, identifier: &str, file_name: &str, source_suffix: &str) -> PathBuf {
   assert!(output.file.is_none(), "{identifier} inlined a blob");
   assert!(output.payload.get("rendition").is_none());
   let source = output.payload["source_path"].as_str().expect("source_path");
   assert!(source.ends_with(source_suffix), "{source}");
   let exported = PathBuf::from(output.payload["file_path"].as_str().expect("file_path"));
-  let expected = std::env::temp_dir()
-    .join("abridge-attachments")
+  let expected = crate::attachment::export::export_root()
     .join(identifier)
     .join(file_name);
   assert_eq!(exported, expected);
@@ -66,11 +68,11 @@ fn assert_original_export(output: &NotesOutput, identifier: &str, file_name: &st
   exported
 }
 
-fn get_attachment(store: &Path, identifier: &str) -> Result<NotesOutput, super::NotesError> {
+fn get_attachment(store: &Path, identifier: &str) -> Result<ToolOutput, super::NotesError> {
   call_output(store, "get_attachment", &json!({ "attachment_identifier": identifier }))
 }
 
-fn get_attachment_as(store: &Path, identifier: &str, format: &str) -> Result<NotesOutput, super::NotesError> {
+fn get_attachment_as(store: &Path, identifier: &str, format: &str) -> Result<ToolOutput, super::NotesError> {
   call_output(
     store,
     "get_attachment",
@@ -83,7 +85,7 @@ fn get_attachment_page(
   identifier: &str,
   max_characters: u64,
   offset: u64,
-) -> Result<NotesOutput, super::NotesError> {
+) -> Result<ToolOutput, super::NotesError> {
   call_output(
     store,
     "get_attachment",
@@ -485,7 +487,7 @@ fn markdown_uses_deduped_ocr_for_a_scan_and_anydoc_for_a_csv() {
 #[test]
 fn original_ages_out_export_entries_older_than_a_day() {
   let _export = original_lock();
-  let root = std::env::temp_dir().join("abridge-attachments");
+  let root = crate::attachment::export::export_root();
   let stale = root.join("stale-id");
   let fresh = root.join("fresh-id");
   std::fs::create_dir_all(&stale).expect("stale");
@@ -1200,7 +1202,7 @@ fn page_count_byte_scan_uses_the_root_of_a_nested_page_tree() {
   let (_dir, store) = attachment_store();
   let pdf = scan_pdf(&store);
   let mut bytes = Vec::from(&b"%PDF-1.4\n%"[..]);
-  bytes.extend(std::iter::repeat(b'x').take(70_000));
+  bytes.extend(std::iter::repeat_n(b'x', 70_000));
   bytes.extend(b"\n/Count 99\n");
   let objects: [&[u8]; 6] = [
     b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -1401,4 +1403,34 @@ fn markdown_page_rejects_a_pdf_page_past_the_end() {
   .expect_err("page 3");
   assert_eq!(past.code, "page_out_of_range");
   assert!(past.message.contains("2 page"), "{}", past.message);
+}
+
+#[test]
+fn attachment_and_search_read_the_repaired_document_line() {
+  let (_dir, store) = attachment_store();
+  let conn = rusqlite::Connection::open(&store).expect("db");
+  conn
+    .execute_batch(
+      "UPDATE ZICCLOUDSYNCINGOBJECT SET ZFILENAME = 'invoice.pdf' WHERE ZIDENTIFIER = 'media-1';
+      UPDATE ZICCLOUDSYNCINGOBJECT SET ZTYPEUTI = 'com.adobe.pdf', ZTITLE = 'invoice.pdf' WHERE ZIDENTIFIER = 'att-1';",
+    )
+    .expect("pdf rows");
+  drop(conn);
+  let file = store
+    .parent()
+    .expect("dir")
+    .join("Accounts/acct-1/Media/media-1/invoice.pdf");
+  std::fs::write(file, include_bytes!("../attachment/quartz_total_due.pdf")).expect("pdf");
+  let attachment =
+    call_output(&store, "get_attachment", &json!({"attachment_identifier": "att-1"})).expect("attachment");
+  assert!(
+    attachment.payload["content"]
+      .as_str()
+      .expect("content")
+      .contains("Total due: $128.40")
+  );
+  let hits = call_with_store(&store, "search_notes", &json!({"query": "'128.40"})).expect("search");
+  assert_eq!(hits[0]["identifier"], "note-i");
+  assert_eq!(hits[0]["matches"][0]["field"], "attachment: att-1 invoice.pdf");
+  assert_eq!(hits[0]["matches"][0]["excerpt"], "invoice.pdf\nTotal due: $«128.40»");
 }

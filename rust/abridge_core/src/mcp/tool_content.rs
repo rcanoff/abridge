@@ -1,26 +1,27 @@
-//! MCP `content` for Notes tool results: the JSON payload as text, then an attachment file
-//! when the tool read one. Files a model can view go as `image` content; anything else goes as
-//! an embedded resource, so a client never forwards an image the model rejects.
+//! MCP `content` for Rust-native tool results (Notes, Mail): the JSON payload as text, then the file when the tool
+//! read one. Files a model can view go as `image` content; anything else goes as an embedded resource, so a client
+//! never forwards an image the model rejects. An error is one text item holding the error's JSON.
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
 
-use crate::notes::{AttachmentFile, NotesError, NotesOutput};
 use crate::rendition::{MODEL_IMAGE_MAX_BASE64, MODEL_IMAGE_TYPES};
+use crate::tool_output::{OutputFile, ToolOutput};
 
-pub(super) fn content(outcome: Result<NotesOutput, NotesError>) -> (bool, Vec<Value>) {
+/// `Err` carries the error's JSON text (`{"code","message"}`).
+pub(super) fn content(outcome: Result<ToolOutput, String>) -> (bool, Vec<Value>) {
   match outcome {
     Ok(output) => {
       let mut content = vec![json!({ "type": "text", "text": output.payload.to_string() })];
       content.extend(output.file.map(file_content));
       (false, content)
     }
-    Err(error) => (true, vec![json!({ "type": "text", "text": error.json_text() })]),
+    Err(error_json) => (true, vec![json!({ "type": "text", "text": error_json })]),
   }
 }
 
-fn file_content(file: AttachmentFile) -> Value {
+fn file_content(file: OutputFile) -> Value {
   let data = STANDARD.encode(&file.bytes);
   if MODEL_IMAGE_TYPES.contains(&file.mime_type) && data.len() <= MODEL_IMAGE_MAX_BASE64 {
     json!({ "type": "image", "data": data, "mimeType": file.mime_type })
@@ -35,18 +36,19 @@ fn file_content(file: AttachmentFile) -> Value {
 #[cfg(test)]
 mod tests {
   use super::content;
-  use crate::notes::{AttachmentFile, NotesError, NotesOutput};
+  use crate::notes::NotesError;
   use crate::rendition::MODEL_IMAGE_MAX_BASE64;
+  use crate::tool_output::{OutputFile, ToolOutput};
   use serde_json::json;
 
-  fn with_file(mime_type: &'static str) -> NotesOutput {
+  fn with_file(mime_type: &'static str) -> ToolOutput {
     with_bytes(mime_type, b"hi".to_vec())
   }
 
-  fn with_bytes(mime_type: &'static str, bytes: Vec<u8>) -> NotesOutput {
-    NotesOutput {
+  fn with_bytes(mime_type: &'static str, bytes: Vec<u8>) -> ToolOutput {
+    ToolOutput {
       payload: json!({ "identifier": "att-1" }),
-      file: Some(AttachmentFile {
+      file: Some(OutputFile {
         bytes,
         mime_type,
         uri: "file:///a/b".into(),
@@ -85,13 +87,11 @@ mod tests {
 
   #[test]
   fn errors_and_file_less_results_are_one_text_item() {
-    let (is_error, error) = content(Err(NotesError::new("not_found", "attachment not found")));
+    let error = NotesError::new("not_found", "attachment not found").json_text();
+    let (is_error, items) = content(Err(error.clone()));
     assert!(is_error);
-    assert_eq!(error.len(), 1);
-    let plain = NotesOutput {
-      payload: json!([]),
-      file: None,
-    };
-    assert_eq!(content(Ok(plain)).1.len(), 1);
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], error);
+    assert_eq!(content(Ok(ToolOutput::json(json!([])))).1.len(), 1);
   }
 }

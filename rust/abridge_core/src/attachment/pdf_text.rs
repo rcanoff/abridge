@@ -10,7 +10,7 @@ const MAX_PDF_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PAGE_BYTES: usize = 1024 * 1024;
 const MAX_TEXT_BYTES: usize = 4 * 1024 * 1024;
 
-pub(super) fn repair_tracked_markdown(markdown: &str, pdf: &[u8]) -> String {
+pub(crate) fn repair_tracked_markdown(markdown: &str, pdf: &[u8]) -> String {
   if pdf.len() > MAX_PDF_BYTES || !markdown.lines().any(looks_tracked) {
     return markdown.to_string();
   }
@@ -222,43 +222,11 @@ mod tests {
     );
   }
 
-  #[test]
-  fn attachment_and_search_read_the_repaired_document_line() {
-    use crate::notes::{attachment_fixture::attachment_store, call_output, call_with_store};
-    use serde_json::json;
-    let (_dir, store) = attachment_store();
-    let conn = rusqlite::Connection::open(&store).expect("db");
-    conn
-      .execute_batch(
-        "UPDATE ZICCLOUDSYNCINGOBJECT SET ZFILENAME = 'invoice.pdf' WHERE ZIDENTIFIER = 'media-1';
-      UPDATE ZICCLOUDSYNCINGOBJECT SET ZTYPEUTI = 'com.adobe.pdf', ZTITLE = 'invoice.pdf' WHERE ZIDENTIFIER = 'att-1';",
-      )
-      .expect("pdf rows");
-    drop(conn);
-    let file = store
-      .parent()
-      .expect("dir")
-      .join("Accounts/acct-1/Media/media-1/invoice.pdf");
-    std::fs::write(file, include_bytes!("quartz_total_due.pdf")).expect("pdf");
-    let attachment =
-      call_output(&store, "get_attachment", &json!({"attachment_identifier": "att-1"})).expect("attachment");
-    assert!(
-      attachment.payload["content"]
-        .as_str()
-        .expect("content")
-        .contains("Total due: $128.40")
-    );
-    let hits = call_with_store(&store, "search_notes", &json!({"query": "'128.40"})).expect("search");
-    assert_eq!(hits[0]["identifier"], "note-i");
-    assert_eq!(hits[0]["matches"][0]["field"], "attachment: att-1 invoice.pdf");
-    assert_eq!(hits[0]["matches"][0]["excerpt"], "invoice.pdf\nTotal due: $«128.40»");
-  }
-
   #[cfg(target_os = "macos")]
   #[test]
   fn cupsfilter_text_keeps_its_words() {
-    let (_dir, store) = crate::notes::attachment_fixture::attachment_store();
-    let source = store.with_file_name("due.txt");
+    let dir = tempfile::tempdir().expect("dir");
+    let source = dir.path().join("due.txt");
     std::fs::write(&source, "Total due: $128.40\n").expect("txt");
     let output = std::process::Command::new("/usr/sbin/cupsfilter")
       .args(["-i", "text/plain", "-m", "application/pdf"])

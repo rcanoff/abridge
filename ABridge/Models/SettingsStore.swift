@@ -4,6 +4,7 @@ import Observation
 enum SettingsTab: String, CaseIterable, Identifiable {
     case mcp
     case permissions
+    case mail
     case diagnostics
     case developer
 
@@ -17,6 +18,8 @@ enum SettingsTab: String, CaseIterable, Identifiable {
             "MCP"
         case .permissions:
             "Permissions"
+        case .mail:
+            "Mail"
         case .diagnostics:
             "Diagnostics"
         case .developer:
@@ -105,6 +108,7 @@ final class SettingsStore {
             await serverStore.startServer(
                 port: appSettings.mcpPort,
                 enabledCapabilities: serverEnabledCapabilities,
+                mailAccounts: appSettings.mailAccounts,
                 usageLoggingEnabled: appSettings.usageLoggingEnabled
             )
         } else {
@@ -129,6 +133,7 @@ final class SettingsStore {
             await serverStore.startServer(
                 port: appSettings.mcpPort,
                 enabledCapabilities: serverEnabledCapabilities,
+                mailAccounts: appSettings.mailAccounts,
                 usageLoggingEnabled: appSettings.usageLoggingEnabled
             )
         } else {
@@ -147,6 +152,7 @@ final class SettingsStore {
         await serverStore.restartServer(
             port: port,
             enabledCapabilities: serverEnabledCapabilities,
+            mailAccounts: appSettings.mailAccounts,
             usageLoggingEnabled: appSettings.usageLoggingEnabled
         )
     }
@@ -161,6 +167,7 @@ final class SettingsStore {
         await serverStore.resetBearerToken(
             port: appSettings.mcpPort,
             enabledCapabilities: serverEnabledCapabilities,
+            mailAccounts: appSettings.mailAccounts,
             restartIfRunning: appSettings.mcpEnabled,
             usageLoggingEnabled: appSettings.usageLoggingEnabled
         )
@@ -192,6 +199,21 @@ final class SettingsStore {
                 notesFullDiskAccessGranted: notesFullDiskAccessGranted,
                 notesAutomationDenied: notesAutomationDenied
             ),
+            mailAccounts: appSettings.mailAccounts,
+            usageLoggingEnabled: appSettings.usageLoggingEnabled
+        )
+    }
+
+    /// Rebuilds the server after the mail account list, a switch, or a password changed.
+    /// Does nothing while MCP is off: the next start reads the current accounts.
+    func applyMailAccountsChange() async {
+        tokenResetNotice = nil
+        guard appSettings.mcpEnabled else { return }
+
+        await serverStore.restartServer(
+            port: appSettings.mcpPort,
+            enabledCapabilities: serverEnabledCapabilities,
+            mailAccounts: appSettings.mailAccounts,
             usageLoggingEnabled: appSettings.usageLoggingEnabled
         )
     }
@@ -254,6 +276,7 @@ final class SettingsStore {
         await serverStore.startServer(
             port: appSettings.mcpPort,
             enabledCapabilities: serverEnabledCapabilities,
+            mailAccounts: appSettings.mailAccounts,
             usageLoggingEnabled: appSettings.usageLoggingEnabled
         )
     }

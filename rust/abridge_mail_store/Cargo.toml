@@ -1,0 +1,18 @@
+[package]
+name = "abridge_mail_store"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher", "cache"] }
+sha2 = "0.11.1"
+thiserror = "2"
+tracing = "0.1"
+zeroize = "1.9.2"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+xattr = "1.7.0"
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,274 @@
+@testable import ABridge
+import Foundation
+import Testing
+
+@Suite("MailAccountsStore")
+@MainActor
+struct MailAccountsStoreTests {
+    private struct Harness {
+        let settings: AppSettings
+        let defaults: UserDefaults
+        let credentials: MockMailCredentialStore
+        let core: MockMailCoreService
+        let log: MailCallLog
+        let store: MailAccountsStore
+    }
+
+    private func makeHarness(
+        _ suiteName: String,
+        statuses: [MailAccountStatus] = [],
+        unavailable: Set<String> = []
+    ) -> Harness {
+        let (settings, defaults) = MailTestSupport.isolatedSettings(suiteName)
+        let credentials = MockMailCredentialStore()
+        let core = MockMailCoreService()
+        let log = MailCallLog()
+        credentials.log = log
+        core.log = log
+        let store = MailAccountsStore(
+            appSettings: settings,
+            credentials: credentials,
+            core: core,
+            fetchStatuses: { statuses },
+            fetchUnavailableAccountIDs: { unavailable },
+            applyAccountsChange: {
+                let ids = settings.mailAccounts.map(\.identifier).joined(separator: ",")
+                log.append("restart:[\(ids)]")
+            }
+        )
+        return Harness(
+            settings: settings,
+            defaults: defaults,
+            credentials: credentials,
+            core: core,
+            log: log,
+            store: store
+        )
+    }
+
+    @Test
+    func addVerifiesThenSavesAccountAndSecrets() async throws {
+        let harness = makeHarness("MailAccountsStoreTests.addSuccess")
+
+        let failure = await harness.store.addAccount(MailTestSupport.iCloudDraft(), password: MailTestSupport.password)
+
+        #expect(failure == nil)
+        let account = try #require(harness.settings.mailAccounts.first)
+        #expect(harness.settings.mailAccounts.count == 1)
+        #expect(account.address == MailTestSupport.address)
+        #expect(account.imapHost == "imap.mail.me.com")
+        #expect(account.imapPort == 993)
+        #expect(account.smtpHost == "smtp.mail.me.com")
+        #expect(account.smtpPort == 587)
+        #expect(account.smtpSecurity == .startTLS)
+        #expect(account.username == MailTestSupport.address)
+        #expect(!account.allowWrite)
+        #expect(!account.allowSend)
+        #expect(account.identifier.count == 8)
+
+        let verified = try #require(harness.core.verifiedAccounts.first)
+        #expect(verified.password == MailTestSupport.password)
+        #expect(verified.databaseKey.count == 64)
+        #expect(harness.credentials.storedPassword(for: account.identifier) == MailTestSupport.password)
+        let key = try #require(harness.credentials.storedDatabaseKey(for: account.identifier))
+        #expect(key.count == 64)
+        #expect(harness.log.all == ["restart:[\(account.identifier)]"])
+    }
+
+    @Test(arguments: [
+        ("auth_failed", "The server rejected the password."),
+        ("network_unreachable", "Can't reach the mail server."),
+        ("connect_timeout", "Can't reach the mail server."),
+        ("tls_failed", "Can't make a secure connection to the server."),
+        ("protocol_error", "Couldn't verify the account."),
+    ])
+    func addFailureByCodeSavesNothing(code: String, title: String) async {
+        let harness = makeHarness("MailAccountsStoreTests.addFailure.\(code)")
+        harness.core.verification = MailAccountVerification(ok: false, code: code, message: "server said no")
+
+        let failure = await harness.store.addAccount(MailTestSupport.iCloudDraft(), password: MailTestSupport.password)
+
+        #expect(failure?.title == title)
+        #expect(harness.settings.mailAccounts.isEmpty)
+        #expect(harness.credentials.recordedEvents.isEmpty)
+        #expect(harness.log.all.isEmpty)
+        #expect(!harness.store.isVerifying)
+    }
+
+    @Test
+    func addRejectsInvalidInputWithoutVerifying() async {
+        let harness = makeHarness("MailAccountsStoreTests.addInvalid")
+
+        let noPassword = await harness.store.addAccount(MailTestSupport.iCloudDraft(), password: "")
+        let badAddress = await harness.store.addAccount(
+            MailTestSupport.iCloudDraft(address: "jpark"),
+            password: MailTestSupport.password
+        )
+        var custom = MailTestSupport.iCloudDraft()
+        custom.preset = .custom
+        let noHost = await harness.store.addAccount(custom, password: MailTestSupport.password)
+
+        #expect(noPassword == MailAccountFailure(.missingPassword))
+        #expect(badAddress == MailAccountFailure(.invalidAddress))
+        #expect(noHost == MailAccountFailure(.missingIMAPHost))
+        #expect(harness.core.verifiedAccounts.isEmpty)
+    }
+
+    @Test
+    func addRejectsDuplicateAddress() async {
+        let harness = makeHarness("MailAccountsStoreTests.duplicate")
+        harness.settings.mailAccounts = [MailTestSupport.account()]
+
+        let failure = await harness.store.addAccount(
+            MailTestSupport.iCloudDraft(address: "JPark@Example.com"),
+            password: MailTestSupport.password
+        )
+
+        #expect(failure == MailAccountFailure(.duplicateAddress))
+        #expect(harness.settings.mailAccounts.count == 1)
+    }
+
+    @Test
+    func addCustomAccountUsesEnteredServers() async throws {
+        let harness = makeHarness("MailAccountsStoreTests.custom")
+        var draft = MailTestSupport.iCloudDraft()
+        draft.preset = .custom
+        draft.imapHost = "imap.example.com"
+        draft.imapPort = "993"
+        draft.smtpHost = "smtp.example.com"
+        draft.smtpPort = "465"
+        draft.smtpSecurity = .implicitTLS
+        draft.username = "jpark"
+
+        let failure = await harness.store.addAccount(draft, password: MailTestSupport.password)
+
+        #expect(failure == nil)
+        let account = try #require(harness.settings.mailAccounts.first)
+        #expect(account.imapHost == "imap.example.com")
+        #expect(account.smtpPort == 465)
+        #expect(account.smtpSecurity == .implicitTLS)
+        #expect(account.username == "jpark")
+        #expect(harness.core.verifiedAccounts.first?.smtpSecurity == .implicitTls)
+    }
+
+    @Test
+    func persistedSettingsHoldNoSecrets() async throws {
+        let harness = makeHarness("MailAccountsStoreTests.noSecrets")
+
+        _ = await harness.store.addAccount(MailTestSupport.iCloudDraft(), password: MailTestSupport.password)
+        let account = try #require(harness.settings.mailAccounts.first)
+        let key = try #require(harness.credentials.storedDatabaseKey(for: account.identifier))
+
+        let stored = try #require(harness.defaults.persistentDomain(forName: "MailAccountsStoreTests.noSecrets"))
+        let dump = String(describing: stored)
+            + stored.values.compactMap { ($0 as? Data).flatMap { String(data: $0, encoding: .utf8) } }.joined()
+        #expect(dump.contains(MailTestSupport.address))
+        #expect(!dump.contains(MailTestSupport.password))
+        #expect(!dump.contains(key))
+
+        let reloaded = AppSettings(defaults: harness.defaults)
+        #expect(reloaded.mailAccounts == harness.settings.mailAccounts)
+    }
+
+    @Test
+    func removeRestartsWithoutAccountBeforeDeletingSecretsAndData() async {
+        let harness = makeHarness("MailAccountsStoreTests.remove")
+        let kept = MailTestSupport.account(identifier: "rbrooks1", address: "rbrooks@example.com")
+        let removed = MailTestSupport.account()
+        harness.settings.mailAccounts = [kept, removed]
+
+        await harness.store.removeAccount(removed)
+
+        #expect(harness.settings.mailAccounts == [kept])
+        #expect(harness.log.all == [
+            "restart:[rbrooks1]",
+            "delete-credentials:jpark001",
+            "delete-data:jpark001",
+        ])
+        #expect(harness.store.lastError == nil)
+    }
+
+    @Test
+    func removeReportsCleanupFailure() async {
+        let harness = makeHarness("MailAccountsStoreTests.removeFailure")
+        harness.settings.mailAccounts = [MailTestSupport.account()]
+        harness.credentials.deleteError = KeychainError(message: "keychain delete failed (status -25300)")
+
+        await harness.store.removeAccount(MailTestSupport.account())
+
+        #expect(harness.settings.mailAccounts.isEmpty)
+        #expect(harness.core.deletedAccountIdentifiers == ["jpark001"])
+        #expect(harness.store.lastError?.contains("cleanup failed") == true)
+    }
+
+    @Test
+    func switchesPersistAndRestart() async {
+        let harness = makeHarness("MailAccountsStoreTests.switches")
+        let account = MailTestSupport.account()
+        harness.settings.mailAccounts = [account]
+
+        await harness.store.setAllowWrite(true, for: account)
+        await harness.store.setAllowSend(true, for: account)
+        await harness.store.setAllowSend(true, for: account)
+
+        #expect(harness.settings.mailAccounts.first?.allowWrite == true)
+        #expect(harness.settings.mailAccounts.first?.allowSend == true)
+        #expect(harness.log.all.count == 2)
+    }
+
+    @Test
+    func changePasswordVerifiesBeforeSaving() async throws {
+        let harness = makeHarness("MailAccountsStoreTests.changePassword")
+        let account = MailTestSupport.account()
+        harness.settings.mailAccounts = [account]
+        try harness.credentials.savePassword("old-password", for: account.identifier)
+
+        harness.core.verification = MailAccountVerification(ok: false, code: "auth_failed", message: nil)
+        let rejected = await harness.store.changePassword("wrong-password", for: account)
+        #expect(rejected?.title == "The server rejected the password.")
+        #expect(harness.credentials.storedPassword(for: account.identifier) == "old-password")
+        #expect(harness.log.all.isEmpty)
+
+        harness.core.verification = MailAccountVerification(ok: true, code: nil, message: nil)
+        let accepted = await harness.store.changePassword("new-password", for: account)
+        #expect(accepted == nil)
+        #expect(harness.credentials.storedPassword(for: account.identifier) == "new-password")
+        #expect(harness.log.all == ["restart:[jpark001]"])
+    }
+
+    @Test
+    func refreshStatusesKeysByIdentifier() async {
+        let status = MailAccountStatus(
+            identifier: "jpark001",
+            state: .idle,
+            messageCount: 1200,
+            indexedCount: 1100,
+            lastSyncUtc: "2026-11-27T12:00:00Z",
+            lastError: nil
+        )
+        let harness = makeHarness("MailAccountsStoreTests.statuses", statuses: [status])
+
+        await harness.store.refreshStatuses()
+
+        #expect(harness.store.status(for: MailTestSupport.account()) == status)
+    }
+
+    @Test
+    func accountLeftOutByTheServerNeedsPasswordUntilItIsEnteredAgain() async {
+        let harness = makeHarness("MailAccountsStoreTests.needsPassword", unavailable: ["jpark001"])
+        let broken = MailTestSupport.account()
+        let working = MailTestSupport.account(identifier: "rbrooks1", address: "rbrooks@example.com")
+        harness.settings.mailAccounts = [broken, working]
+
+        await harness.store.refreshStatuses()
+
+        #expect(harness.store.needsPassword(broken))
+        #expect(!harness.store.needsPassword(working))
+
+        let failure = await harness.store.changePassword(MailTestSupport.password, for: broken)
+
+        #expect(failure == nil)
+        #expect(!harness.store.needsPassword(broken))
+        #expect(harness.credentials.storedPassword(for: "jpark001") == MailTestSupport.password)
+    }
+}

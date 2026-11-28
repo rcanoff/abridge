@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use crate::{capabilities, error::CoreError};
+use crate::{capabilities, error::CoreError, mail::MailAccountConfig};
 
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ProviderConfig {
@@ -8,7 +8,7 @@ pub struct ProviderConfig {
   pub enabled: bool,
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
+#[derive(Clone, uniffi::Record)]
 pub struct ServerConfig {
   pub host: String,
   pub port: u16,
@@ -17,6 +17,26 @@ pub struct ServerConfig {
   pub app_version: String,
   pub enabled_providers: Vec<ProviderConfig>,
   pub enabled_capabilities: Vec<String>,
+  /// Mail accounts; secrets arrive in zeroizing `MailSecret`s and never print through `Debug`.
+  pub mail_accounts: Vec<MailAccountConfig>,
+  /// Absolute directory holding one encrypted cache per mail account (`<identifier>.db`).
+  pub mail_data_dir: String,
+}
+
+/// Prints every field except the bearer token, which shows as `<redacted>`; mail secrets redact themselves.
+impl std::fmt::Debug for ServerConfig {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("ServerConfig")
+      .field("host", &self.host)
+      .field("port", &self.port)
+      .field("bearer_token", &"<redacted>")
+      .field("app_version", &self.app_version)
+      .field("enabled_providers", &self.enabled_providers)
+      .field("enabled_capabilities", &self.enabled_capabilities)
+      .field("mail_accounts", &self.mail_accounts)
+      .field("mail_data_dir", &self.mail_data_dir)
+      .finish()
+  }
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -104,7 +124,7 @@ pub fn validate_config(config: &ServerConfig) -> Result<(), CoreError> {
     }
   }
 
-  Ok(())
+  crate::mail::validate_mail_config(&config.mail_accounts, &config.mail_data_dir)
 }
 
 fn is_loopback_host(host: &str) -> bool {
