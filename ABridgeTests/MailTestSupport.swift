@@ -19,6 +19,7 @@ enum MailTestSupport {
             address: address,
             displayName: "Jordan Park",
             senderName: "",
+            aliases: [],
             imapHost: MailAccountDraft.iCloudIMAPHost,
             imapPort: MailAccountDraft.iCloudIMAPPort,
             smtpHost: MailAccountDraft.iCloudSMTPHost,

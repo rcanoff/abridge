@@ -54,6 +54,7 @@ fn account(identifier: &str, address: &str, allow: bool) -> MailAccountConfig {
     address: address.into(),
     display_name: "Jordan Park".into(),
     sender_name: String::new(),
+    aliases: Vec::new(),
     imap_host: "imap.example.com".into(),
     imap_port: 993,
     smtp_host: "smtp.example.com".into(),

@@ -53,6 +53,9 @@ pub struct MailAccountConfig {
   pub display_name: String,
   /// The name recipients see on composed mail. Empty: the newest own-address name in the Sent mailbox, else none.
   pub sender_name: String,
+  /// Other addresses the same mailbox sends and receives as (a custom-domain alias, a Gmail "Send mail as"
+  /// address). Composed mail may carry one in `From`; mail from or to one is the account's own.
+  pub aliases: Vec<String>,
   pub imap_host: String,
   pub imap_port: u16,
   pub smtp_host: String,
@@ -77,6 +80,7 @@ impl fmt::Debug for MailAccountConfig {
       .field("address", &self.address)
       .field("display_name", &self.display_name)
       .field("sender_name", &self.sender_name)
+      .field("aliases", &self.aliases)
       .field("imap_host", &self.imap_host)
       .field("imap_port", &self.imap_port)
       .field("smtp_host", &self.smtp_host)

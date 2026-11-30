@@ -25,6 +25,8 @@ const NOTHING: &str = "Nothing was saved or sent";
 /// A composed message and who it goes to.
 pub(super) struct Prepared {
   pub(super) account: Arc<MailAccount>,
+  /// The `From` the message carries.
+  pub(super) from: Address,
   pub(super) composed: Composed,
   pub(super) to: Vec<Address>,
   pub(super) cc: Vec<Address>,
@@ -45,6 +47,15 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
     Purpose::Draft => account.require_write()?,
     Purpose::Send => account.require_send()?,
   }
+  let chosen_from = match args::string(arguments, "from") {
+    Some(text) => Some(
+      account
+        .sending_address(text)
+        .ok_or_else(|| from_not_allowed(std::slice::from_ref(&account)))?
+        .to_owned(),
+    ),
+    None => None,
+  };
   let body = arguments
     .get("body")
     .and_then(Value::as_str)
@@ -64,27 +75,22 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
   )?);
   let limits = Limits::default();
   let mut outgoing = Outgoing {
-    from: Address::new(account.sender_name().as_deref(), account.address()),
     bcc: bcc.clone(),
     body_markdown: body.to_owned(),
     attachments,
     date: now(),
-    message_id_domain: account
-      .address()
-      .rsplit_once('@')
-      .map(|(_, domain)| domain)
-      .unwrap_or_default()
-      .to_owned(),
     purpose,
     ..Outgoing::default()
   };
+  let mut original_from = None;
   match mode {
     Mode::New => {
       outgoing.subject = args::string(arguments, "subject").unwrap_or_default().to_owned();
     }
     Mode::Reply { row, all } => {
       let original = original(&account, row, &limits)?;
-      let recipients = content::reply_recipients(&original.headers, &[account.address().to_owned()], all);
+      original_from = default_from(&account, &original);
+      let recipients = content::reply_recipients(&original.headers, account.own_addresses(), all);
       to = recipients.to;
       cc = recipients.cc;
       outgoing.subject = original.headers.subject.clone().unwrap_or_default();
@@ -92,17 +98,29 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
     }
     Mode::Forward { row, attachments } => {
       let original = original(&account, row, &limits)?;
+      original_from = default_from(&account, &original);
       outgoing.subject = original.headers.subject.clone().unwrap_or_default();
       outgoing.forward = Some(ForwardContext::from_message(&original, attachments));
     }
   }
   let forwarded = outgoing.forward.iter().flat_map(|forward| forward.attachments.iter());
   attached::check_total(outgoing.attachments.iter().chain(forwarded))?;
+  let from_address = chosen_from
+    .or(original_from)
+    .unwrap_or_else(|| account.address().to_owned());
+  let from = Address::new(account.sender_name().as_deref(), &from_address);
+  outgoing.message_id_domain = from_address
+    .rsplit_once('@')
+    .map(|(_, domain)| domain)
+    .unwrap_or_default()
+    .to_owned();
+  outgoing.from = from.clone();
   outgoing.to.clone_from(&to);
   outgoing.cc.clone_from(&cc);
   let composed = content::compose(&outgoing, &limits).map_err(|error| MailError::compose(&error))?;
   Ok(Prepared {
     account,
+    from,
     composed,
     to,
     cc,
@@ -189,9 +207,43 @@ fn account_and_mode(runtime: &MailRuntime, arguments: &Value) -> MailResult<(Arc
       }
       account
     }
-    None => args::single_account(runtime, arguments)?,
+    None => match (args::string(arguments, "account"), args::string(arguments, "from")) {
+      (None, Some(from)) if runtime.accounts().len() > 1 => runtime
+        .accounts()
+        .iter()
+        .find(|account| account.sending_address(from).is_some())
+        .cloned()
+        .ok_or_else(|| from_not_allowed(runtime.accounts()))?,
+      _ => args::single_account(runtime, arguments)?,
+    },
   };
   Ok((account, mode))
+}
+
+/// The `From` a reply or forward defaults to: the original's own From (following up on one's own message), else the
+/// first of the account's addresses the original was sent to (To, then Cc); `None` falls back to the main address.
+fn default_from(account: &MailAccount, original: &ParsedMessage) -> Option<String> {
+  let headers = &original.headers;
+  headers
+    .from
+    .iter()
+    .chain(&headers.to)
+    .chain(&headers.cc)
+    .find_map(|address| account.sending_address(&address.address))
+    .map(str::to_owned)
+}
+
+/// `from` is not an address any of `accounts` may send as.
+fn from_not_allowed(accounts: &[Arc<MailAccount>]) -> MailError {
+  let allowed = accounts
+    .iter()
+    .flat_map(|account| account.sending_addresses())
+    .collect::<Vec<_>>()
+    .join(", ");
+  MailError::new(
+    "from_not_allowed",
+    format!("from must be the account's address or one of its aliases: {allowed}. {NOTHING}"),
+  )
 }
 
 /// The message a reply to a thread answers: its newest message not written by the account owner (drafts skipped).
@@ -208,13 +260,7 @@ fn thread_reply_target(runtime: &MailRuntime, text: &str) -> MailResult<(Arc<Mai
     .messages
     .iter()
     .filter(|message| !message.flags.draft)
-    .filter(|message| {
-      !message
-        .envelope
-        .from
-        .iter()
-        .any(|from| from.address.eq_ignore_ascii_case(own))
-    })
+    .filter(|message| !message.envelope.from.iter().any(|from| account.is_own(&from.address)))
     .max_by_key(|message| (message.envelope.date, message.id))
     .map(|message| (account.clone(), message.id))
     .ok_or_else(|| {

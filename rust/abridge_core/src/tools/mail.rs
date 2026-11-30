@@ -40,7 +40,11 @@ macro_rules! compose_rules {
      original, so to, cc, and subject are refused; bcc is allowed. A forward (forward_message_identifier) needs \
      to, refuses subject (Fwd: is added), and carries the original's attachments unless include_attachments is \
      false. Reply and forward are exclusive. account is optional with one account, and for a reply or forward \
-     (the original's account is used). Attach files with attachment_paths (absolute paths on the server Mac), whole \
+     (the original's account is used). from picks the sending address: the account's address or one of its \
+     aliases from mail_list_accounts (with several accounts it also picks the account of a new message); \
+     anything else is from_not_allowed. Without from, a reply or forward goes out from the address the original \
+     was sent from or to when it is the account's, else the account's address. The answer's from shows the \
+     address used. Attach files with attachment_paths (absolute paths on the server Mac), whole \
      emails as .eml files with attach_message_identifiers, and other emails' files with \
      attach_attachment_identifiers; all attachments together may be about 18 MiB, and a larger set is refused \
      with the sizes (send several messages or share the files another way). Addresses are \
@@ -70,9 +74,10 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     provider: "mail",
     operation: "list_accounts",
     description: concat!(
-      "List the configured mail accounts: account_identifier, address, display_name (the account's label in \
-       ABridge, never put on mail), sender_name (the name recipients see on mail composed from this account; \
-       absent when mail goes out as the bare address), state (connecting, \
+      "List the configured mail accounts: account_identifier, address, aliases (other addresses the account \
+       sends and receives as, usable as from when composing; absent when there are none), display_name (the \
+       account's label in ABridge, never put on mail), sender_name (the name recipients see on mail composed from \
+       this account; absent when mail goes out as the bare address), state (connecting, \
        syncing, idle, offline, auth_failed, error), message_count (messages cached with their headers), \
        bodies_cached_count (messages whose body is cached too), sync_note while the first message list load is \
        running (from the first moment, so an empty account and one still loading differ) or bodies are still \
@@ -496,6 +501,7 @@ fn with_targets(mut extra: Value) -> Value {
 fn compose() -> Value {
   json!({
     "account": account(),
+    "from": with_description(non_whitespace_string(), "Sending address: the account's address or one of its aliases from mail_list_accounts. Default: on a reply or forward, the address the original was sent from or to when it is the account's; else the account's address."),
     "to": string_list("Recipient addresses."),
     "cc": string_list("Copy addresses."),
     "bcc": string_list("Blind copy addresses."),

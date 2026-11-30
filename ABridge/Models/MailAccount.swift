@@ -33,6 +33,8 @@ struct MailAccount: Codable, Equatable, Identifiable, Sendable {
     var displayName: String
     /// The name recipients see. Empty: the core uses the name on the account's own sent mail.
     var senderName: String
+    /// Other addresses this mailbox sends and receives as, trimmed, non-empty, and unique.
+    var aliases: [String]
     var imapHost: String
     var imapPort: UInt16
     var smtpHost: String
@@ -52,6 +54,7 @@ struct MailAccount: Codable, Equatable, Identifiable, Sendable {
             address: address,
             displayName: displayName,
             senderName: senderName,
+            aliases: aliases,
             imapHost: imapHost,
             imapPort: imapPort,
             smtpHost: smtpHost,
@@ -67,13 +70,14 @@ struct MailAccount: Codable, Equatable, Identifiable, Sendable {
 }
 
 extension MailAccount {
-    /// Accounts saved before the sender name existed decode with it empty.
+    /// Accounts saved before the sender name or aliases existed decode with them empty.
     init(from decoder: any Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         identifier = try container.decode(String.self, forKey: .identifier)
         address = try container.decode(String.self, forKey: .address)
         displayName = try container.decode(String.self, forKey: .displayName)
         senderName = try container.decodeIfPresent(String.self, forKey: .senderName) ?? ""
+        aliases = try container.decodeIfPresent([String].self, forKey: .aliases) ?? []
         imapHost = try container.decode(String.self, forKey: .imapHost)
         imapPort = try container.decode(UInt16.self, forKey: .imapPort)
         smtpHost = try container.decode(String.self, forKey: .smtpHost)
@@ -82,6 +86,19 @@ extension MailAccount {
         username = try container.decode(String.self, forKey: .username)
         allowWrite = try container.decode(Bool.self, forKey: .allowWrite)
         allowSend = try container.decode(Bool.self, forKey: .allowSend)
+    }
+
+    /// Trims `aliases` and drops empty entries, repeats, and the account's own `address`, all
+    /// compared case-insensitively. The first spelling of each address is kept.
+    static func normalizedAliases(_ aliases: [String], address: String) -> [String] {
+        var seen: Set<String> = [address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
+        var result: [String] = []
+        for alias in aliases {
+            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
+            result.append(trimmed)
+        }
+        return result
     }
 }
 

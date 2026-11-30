@@ -88,6 +88,38 @@ fn rejects_duplicates_and_relative_dir() {
 }
 
 #[test]
+fn rejects_bad_and_duplicate_aliases() {
+  let mut a = account_config("acct0001", SECRET_PASSWORD, KEY_HEX);
+  a.aliases = vec!["jordan@park.example".into()];
+  let mut b = account_config("acct0002", SECRET_PASSWORD, KEY_HEX);
+  b.address = "rbrooks@example.com".into();
+  assert!(validate_config(&server_config(vec![a.clone(), b.clone()], "/tmp/m")).is_ok());
+  let cases: Vec<(Vec<crate::mail::MailAccountConfig>, &str)> = {
+    let mut not_address = a.clone();
+    not_address.aliases = vec!["jordan-at-park".into()];
+    let mut own_address = a.clone();
+    own_address.aliases = vec!["JPark@example.com".into()];
+    let mut twice = a.clone();
+    twice.aliases = vec!["jordan@park.example".into(), "Jordan@Park.example".into()];
+    let mut others_address = a.clone();
+    others_address.aliases = vec!["RBrooks@example.com".into()];
+    let mut others_alias = b.clone();
+    others_alias.aliases = vec!["JORDAN@park.example".into()];
+    vec![
+      (vec![not_address], "not a valid email address"),
+      (vec![own_address], "already the address or an alias"),
+      (vec![twice], "already the address or an alias"),
+      (vec![others_address, b.clone()], "already the address or an alias"),
+      (vec![a.clone(), others_alias], "already the address or an alias"),
+    ]
+  };
+  for (accounts, expected) in cases {
+    let message = invalid(&server_config(accounts, "/tmp/m"));
+    assert!(message.contains(expected), "{message}");
+  }
+}
+
+#[test]
 fn debug_never_prints_secrets() {
   let config = server_config(
     vec![account_config("acct0001", SECRET_PASSWORD, KEY_HEX)],

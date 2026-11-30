@@ -7,6 +7,8 @@ struct MailEditAccountSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var label: String
     @State private var senderName: String
+    @State private var aliases: [String]
+    @State private var newAlias = ""
     @State private var isSaving = false
 
     init(account: MailAccount, mailAccountsStore: MailAccountsStore) {
@@ -14,6 +16,7 @@ struct MailEditAccountSheet: View {
         self.mailAccountsStore = mailAccountsStore
         _label = State(initialValue: account.displayName)
         _senderName = State(initialValue: account.senderName)
+        _aliases = State(initialValue: account.aliases)
     }
 
     var body: some View {
@@ -23,8 +26,12 @@ struct MailEditAccountSheet: View {
                     LabeledContent("Account", value: account.address)
                     MailAccountNameFields(label: $label, senderName: $senderName)
                 }
+
+                MailAccountAliasesSection(aliases: $aliases, newAlias: $newAlias, address: account.address)
             }
             .formStyle(.grouped)
+            // A grouped Form in a sheet takes only its minimum height; leave room for the aliases.
+            .frame(minHeight: 320 + MailAccountAliasesSection.listHeight(for: aliases.count))
             .disabled(isSaving)
 
             MailSheetActions(
@@ -41,7 +48,12 @@ struct MailEditAccountSheet: View {
     private func save() {
         isSaving = true
         Task {
-            await mailAccountsStore.setNames(label: label, senderName: senderName, for: account)
+            await mailAccountsStore.setIdentity(
+                label: label,
+                senderName: senderName,
+                aliases: aliases + [newAlias],
+                for: account
+            )
             dismiss()
         }
     }

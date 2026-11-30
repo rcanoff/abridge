@@ -24,6 +24,7 @@ pub(crate) fn account_config(identifier: &str, password: &str, key: &str) -> Mai
     address: "jpark@example.com".to_owned(),
     display_name: "Jordan Park".to_owned(),
     sender_name: String::new(),
+    aliases: Vec::new(),
     imap_host: "imap.example.com".to_owned(),
     imap_port: 993,
     smtp_host: "smtp.example.com".to_owned(),

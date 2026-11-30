@@ -25,20 +25,29 @@ pub(crate) fn database_path(data_dir: &Path, identifier: &str) -> PathBuf {
 /// Domains an iCloud mailbox answers on with the same local part.
 const ICLOUD_DOMAINS: [&str; 3] = ["icloud.com", "me.com", "mac.com"];
 
-/// The account's own addresses for threading: its address, plus the same local part at every iCloud domain when the
-/// address itself is on one. A custom domain hosted by iCloud gets only its own address.
-pub(crate) fn owner_addresses(address: &str) -> Vec<String> {
-  let address = address.trim().to_lowercase();
-  let mut owner = vec![address.clone()];
-  if let Some((local, domain)) = address.rsplit_once('@')
-    && !local.is_empty()
-    && ICLOUD_DOMAINS.contains(&domain)
-  {
-    for domain in ICLOUD_DOMAINS {
-      let variant = format!("{local}@{domain}");
-      if variant != address {
-        owner.push(variant);
+/// The account's own addresses for threading and every "is this me" check, lowercased: its address and aliases,
+/// plus the same local part at every iCloud domain for each one on an iCloud domain. A custom domain hosted by
+/// iCloud gets only its own address.
+pub(crate) fn owner_addresses(address: &str, aliases: &[String]) -> Vec<String> {
+  let mut owner: Vec<String> = Vec::new();
+  let mut add = |address: String| {
+    if !address.is_empty() && !owner.contains(&address) {
+      owner.push(address);
+    }
+  };
+  for address in std::iter::once(address).chain(aliases.iter().map(String::as_str)) {
+    let address = address.trim().to_lowercase();
+    if let Some((local, domain)) = address.rsplit_once('@')
+      && !local.is_empty()
+      && ICLOUD_DOMAINS.contains(&domain)
+    {
+      let local = local.to_owned();
+      add(address);
+      for domain in ICLOUD_DOMAINS {
+        add(format!("{local}@{domain}"));
       }
+    } else {
+      add(address);
     }
   }
   owner
@@ -53,6 +62,8 @@ pub(crate) struct AccountSettings {
   pub(crate) display_name: String,
   /// The sender name the user set; empty inherits ([`MailAccount::sender_name`]).
   pub(crate) sender_name: String,
+  /// Other addresses the mailbox sends and receives as, trimmed and non-empty, as the user wrote them.
+  pub(crate) aliases: Vec<String>,
   pub(crate) imap: ImapEndpoint,
   pub(crate) smtp: SmtpEndpoint,
   pub(crate) credentials: Credentials,
@@ -86,6 +97,13 @@ impl AccountSettings {
       address: config.address.trim().to_owned(),
       display_name: config.display_name.trim().to_owned(),
       sender_name: config.sender_name.trim().to_owned(),
+      aliases: config
+        .aliases
+        .iter()
+        .map(|alias| alias.trim())
+        .filter(|alias| !alias.is_empty())
+        .map(str::to_owned)
+        .collect(),
       imap,
       smtp,
       credentials,
@@ -100,6 +118,8 @@ impl AccountSettings {
 /// A running account, shared by its sync task and tool calls.
 pub(crate) struct MailAccount {
   pub(crate) settings: AccountSettings,
+  /// [`owner_addresses`] of the account, lowercased.
+  owner: Vec<String>,
   pub(crate) cache: StoreCell,
   pub(crate) status: StatusCell,
   pub(crate) transport: Arc<dyn MailTransport>,
@@ -144,11 +164,12 @@ impl MailAccount {
     cancel: watch::Receiver<bool>,
     tuning: SyncTuning,
   ) -> Self {
-    let owner = owner_addresses(&settings.address);
-    let cache = StoreCell::new(settings.database_path.clone(), settings.key.clone(), owner);
+    let owner = owner_addresses(&settings.address, &settings.aliases);
+    let cache = StoreCell::new(settings.database_path.clone(), settings.key.clone(), owner.clone());
     let status = StatusCell::new(&settings.identifier);
     Self {
       settings,
+      owner,
       cache,
       status,
       transport,
@@ -167,6 +188,34 @@ impl MailAccount {
 
   pub(crate) fn address(&self) -> &str {
     &self.settings.address
+  }
+
+  pub(crate) fn aliases(&self) -> &[String] {
+    &self.settings.aliases
+  }
+
+  /// The addresses composed mail may carry in `From`: the address, then the aliases.
+  pub(crate) fn sending_addresses(&self) -> impl Iterator<Item = &str> {
+    std::iter::once(self.settings.address.as_str()).chain(self.settings.aliases.iter().map(String::as_str))
+  }
+
+  /// The address or alias equal to `candidate` (case-insensitive), as configured.
+  pub(crate) fn sending_address(&self, candidate: &str) -> Option<&str> {
+    let candidate = candidate.trim();
+    self
+      .sending_addresses()
+      .find(|address| address.eq_ignore_ascii_case(candidate))
+  }
+
+  /// Whether `address` is one of the account's own ([`owner_addresses`]).
+  pub(crate) fn is_own(&self, address: &str) -> bool {
+    let address = address.trim().to_lowercase();
+    self.owner.contains(&address)
+  }
+
+  /// The account's own addresses, lowercased ([`owner_addresses`]).
+  pub(crate) fn own_addresses(&self) -> &[String] {
+    &self.owner
   }
 
   pub(crate) fn display_name(&self) -> &str {
@@ -211,10 +260,10 @@ impl MailAccount {
     self.status.headers_loaded()
   }
 
-  /// Whether `reference` names this account (identifier, or address case-insensitively).
+  /// Whether `reference` names this account (identifier, or its address or an alias case-insensitively).
   pub(crate) fn matches(&self, reference: &str) -> bool {
     let reference = reference.trim();
-    reference == self.settings.identifier || reference.eq_ignore_ascii_case(&self.settings.address)
+    reference == self.settings.identifier || self.sending_address(reference).is_some()
   }
 
   pub(crate) fn require_write(&self) -> MailResult<()> {
@@ -286,11 +335,22 @@ mod tests {
   #[test]
   fn icloud_addresses_own_every_icloud_domain() {
     assert_eq!(
-      owner_addresses("JPark@me.com"),
+      owner_addresses("JPark@me.com", &[]),
       ["jpark@me.com", "jpark@icloud.com", "jpark@mac.com"]
     );
     // A custom domain, even one iCloud hosts, is only itself.
-    assert_eq!(owner_addresses("jpark@example.com"), ["jpark@example.com"]);
-    assert_eq!(owner_addresses("jpark@notme.com"), ["jpark@notme.com"]);
+    assert_eq!(owner_addresses("jpark@example.com", &[]), ["jpark@example.com"]);
+    assert_eq!(owner_addresses("jpark@notme.com", &[]), ["jpark@notme.com"]);
+  }
+
+  #[test]
+  fn aliases_are_own_addresses() {
+    assert_eq!(
+      owner_addresses(
+        "jpark@example.com",
+        &[" Jordan@Park.example ".into(), "jpark@EXAMPLE.com".into()]
+      ),
+      ["jpark@example.com", "jordan@park.example"]
+    );
   }
 }

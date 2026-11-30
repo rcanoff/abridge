@@ -91,6 +91,7 @@ pub(crate) fn account(account: &MailAccount) -> Value {
   let mut object = Map::new();
   put(&mut object, "account_identifier", json!(account.identifier()));
   put(&mut object, "address", json!(account.address()));
+  put(&mut object, "aliases", json!(account.aliases()));
   put(&mut object, "display_name", json!(account.display_name()));
   put(&mut object, "sender_name", json!(account.sender_name()));
   put(&mut object, "state", json!(state_word(status.state)));

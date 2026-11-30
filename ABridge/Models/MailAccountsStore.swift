@@ -132,11 +132,13 @@ final class MailAccountsStore {
         await update(account) { $0.allowSend = allowed }
     }
 
-    /// Saves the account's label and sender name, trimmed; an empty sender name inherits the name on sent mail.
-    func setNames(label: String, senderName: String, for account: MailAccount) async {
+    /// Saves the account's label, sender name, and aliases, trimmed; an empty sender name inherits
+    /// the name on sent mail. Aliases drop empty entries, repeats, and the account's own address.
+    func setIdentity(label: String, senderName: String, aliases: [String], for account: MailAccount) async {
         await update(account) {
             $0.displayName = label.trimmingCharacters(in: .whitespacesAndNewlines)
             $0.senderName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+            $0.aliases = MailAccount.normalizedAliases(aliases, address: $0.address)
         }
     }
 

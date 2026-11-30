@@ -44,6 +44,29 @@ struct MailAccountPresetTests {
         #expect(account.config(password: "x", databaseKey: "y").senderName == "Jordan Q Park")
     }
 
+    @Test(arguments: [MailAccountPreset.iCloud, .custom])
+    func draftCarriesNormalizedAliases(preset: MailAccountPreset) throws {
+        var draft = MailTestSupport.iCloudDraft()
+        draft.preset = preset
+        draft.imapHost = "imap.example.com"
+        draft.smtpHost = "smtp.example.com"
+        draft.aliases = [" jordan@park.example\n", "Jpark@Example.com", "   ", "JORDAN@park.example"]
+
+        let account = try draft.account(identifier: "jpark001").get()
+
+        #expect(account.aliases == ["jordan@park.example"])
+        #expect(account.config(password: "x", databaseKey: "y").aliases == ["jordan@park.example"])
+    }
+
+    @Test
+    func normalizedAliasesTrimAndDropEmptyRepeatsAndOwnAddress() {
+        let aliases = MailAccount.normalizedAliases(
+            [" jordan@park.example ", "", "  \n", "JPARK@example.com", "Jordan@Park.Example", "rbrooks@example.com"],
+            address: " jpark@example.com"
+        )
+        #expect(aliases == ["jordan@park.example", "rbrooks@example.com"])
+    }
+
     @Test
     func gmailExplanationMentionsAppPasswordsTwoStepAndWorkspace() throws {
         let help = MailAccountPreset.gmail.passwordHelp

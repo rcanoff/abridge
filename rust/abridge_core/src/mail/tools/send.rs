@@ -21,6 +21,7 @@ pub(super) fn send_message(runtime: &MailRuntime, arguments: &Value) -> MailResu
   let composed = &prepared.composed;
   let outcome = account.send_message(&composed.bytes, &composed.recipients)?;
   let recipients = Recipients {
+    from: std::slice::from_ref(&prepared.from),
     to: &prepared.to,
     cc: &prepared.cc,
     bcc: &prepared.bcc,
@@ -46,7 +47,8 @@ pub(super) fn send_draft(runtime: &MailRuntime, arguments: &Value) -> MailResult
     ));
   }
   let envelope = &detail.envelope;
-  let (to, cc, bcc) = (
+  let (from, to, cc, bcc) = (
+    content_addresses(&envelope.from),
     content_addresses(&envelope.to),
     content_addresses(&envelope.cc),
     content_addresses(&envelope.bcc),
@@ -54,6 +56,7 @@ pub(super) fn send_draft(runtime: &MailRuntime, arguments: &Value) -> MailResult
   let outcome = account.send_draft(row)?;
   let addresses: Vec<String> = to.iter().chain(&cc).chain(&bcc).map(|a| a.address.clone()).collect();
   let recipients = Recipients {
+    from: &from,
     to: &to,
     cc: &cc,
     bcc: &bcc,
@@ -63,6 +66,8 @@ pub(super) fn send_draft(runtime: &MailRuntime, arguments: &Value) -> MailResult
 }
 
 struct Recipients<'a> {
+  /// The message's `From`.
+  from: &'a [Address],
   to: &'a [Address],
   cc: &'a [Address],
   bcc: &'a [Address],
@@ -80,14 +85,13 @@ fn sent(account: &MailAccount, outcome: &SendOutcome, subject: &str, recipients:
   let mut answer = summary_or(
     account,
     saved.and_then(|saved| saved.message_id),
-    json!({ "subject": subject }),
+    json!({
+      "subject": subject,
+      "from": recipients.from.iter().map(ToString::to_string).collect::<Vec<_>>(),
+    }),
   );
   answer.insert("status".to_owned(), json!("sent"));
-  if recipients
-    .envelope
-    .iter()
-    .any(|address| address.eq_ignore_ascii_case(account.address()))
-  {
+  if recipients.envelope.iter().any(|address| account.is_own(address)) {
     // Sent to the account itself: the same message_identifier shows in Inbox and Sent once synced.
     answer.insert("inbox_copy".to_owned(), json!(true));
   }

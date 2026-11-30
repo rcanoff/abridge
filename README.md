@@ -152,7 +152,9 @@ ABridge is its own IMAP and SMTP client. It does not use the Mail app and needs 
 
 To add an account, open Settings → Mail and choose **Add Account…**. Pick **iCloud**, **Gmail**, or **Other (IMAP)**, enter the address and the password, and choose **Verify and Add**. ABridge logs in to the incoming and outgoing servers before it saves anything. **Other (IMAP)** also asks for the IMAP and SMTP servers. Mail tools appear once an account is added and the Mail capabilities are on in Settings → Permissions.
 
-Each account has two optional names. **Label** identifies the account in Settings and to your agents, and is never sent with mail. **Sender name** is the name recipients see; leave it empty and ABridge uses the name on the mail you already sent from that account, or the bare address when there is none. **Edit…** on an account changes both.
+Each account has two optional names. **Label** identifies the account in Settings and to your agents, and is never sent with mail. **Sender name** is the name recipients see; leave it empty and ABridge uses the name on the mail you already sent from that account, or the bare address when there is none. **Edit…** on an account changes both, and its aliases.
+
+**Aliases** are the other addresses the mailbox sends and receives as, such as a custom-domain address on iCloud or a Gmail "Send mail as" address. List them so an agent can send from them and so ABridge treats mail sent from them as yours. A reply goes out from the address the original was sent to; a new message goes out from the account's address unless the agent names an alias. The address must already work as a sender with your mail provider.
 
 - **iCloud Mail** takes an app-specific password from [account.apple.com](https://account.apple.com) (Sign-In and Security), not your Apple Account password.
 - **Gmail** takes a Google app password, not your Google Account password:

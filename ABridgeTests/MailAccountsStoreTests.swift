@@ -217,20 +217,33 @@ struct MailAccountsStoreTests {
     }
 
     @Test
-    func setNamesSavesTrimmedLabelAndSenderNameAndRestarts() async {
+    func setIdentitySavesTrimmedLabelSenderNameAndAliasesAndRestarts() async {
         let harness = makeHarness("MailAccountsStoreTests.names")
         let account = MailTestSupport.account()
         harness.settings.mailAccounts = [account]
 
-        await harness.store.setNames(label: "  Work ", senderName: " Jordan Q Park\n", for: account)
+        await harness.store.setIdentity(
+            label: "  Work ",
+            senderName: " Jordan Q Park\n",
+            aliases: [" jordan@park.example ", "JPARK@example.com", "Jordan@Park.example", ""],
+            for: account
+        )
         let renamed = harness.settings.mailAccounts.first
         #expect(renamed?.displayName == "Work")
         #expect(renamed?.senderName == "Jordan Q Park")
+        #expect(renamed?.aliases == ["jordan@park.example"])
         #expect(harness.log.all == ["restart:[jpark001]"])
 
-        await harness.store.setNames(label: "Work", senderName: "Jordan Q Park", for: account)
+        await harness.store.setIdentity(
+            label: "Work",
+            senderName: "Jordan Q Park",
+            aliases: ["jordan@park.example"],
+            for: account
+        )
         #expect(harness.log.all.count == 1)
-        #expect(AppSettings(defaults: harness.defaults).mailAccounts.first?.senderName == "Jordan Q Park")
+        let saved = AppSettings(defaults: harness.defaults).mailAccounts.first
+        #expect(saved?.senderName == "Jordan Q Park")
+        #expect(saved?.aliases == ["jordan@park.example"])
     }
 
     @Test

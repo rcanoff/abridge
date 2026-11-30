@@ -61,6 +61,31 @@ struct MailSettingsTests {
     }
 
     @Test
+    func accountSavedWithoutAliasesDecodesWithThemEmpty() throws {
+        let (_, defaults) = MailTestSupport.isolatedSettings("MailSettingsTests.noAliases")
+        var account = MailTestSupport.account()
+        account.aliases = ["jordan@park.example"]
+        let encoded = try JSONEncoder().encode([account])
+        var objects = try #require(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        objects[0]["aliases"] = nil
+        try defaults.set(JSONSerialization.data(withJSONObject: objects), forKey: "mailAccounts")
+
+        let loaded = try #require(AppSettings(defaults: defaults).mailAccounts.first)
+        #expect(loaded.aliases.isEmpty)
+        #expect(loaded.address == MailTestSupport.address)
+    }
+
+    @Test
+    func aliasesRoundTripThroughUserDefaults() {
+        let (settings, defaults) = MailTestSupport.isolatedSettings("MailSettingsTests.aliases")
+        var account = MailTestSupport.account()
+        account.aliases = ["jordan@park.example"]
+        settings.mailAccounts = [account]
+
+        #expect(AppSettings(defaults: defaults).mailAccounts.first?.aliases == ["jordan@park.example"])
+    }
+
+    @Test
     func applyMailAccountsChangeRestartsWithAccounts() async {
         let (settings, _) = MailTestSupport.isolatedSettings("MailSettingsTests.restart")
         settings.mcpEnabled = true

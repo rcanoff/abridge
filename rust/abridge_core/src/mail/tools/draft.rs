@@ -17,6 +17,7 @@ pub(super) fn create_draft(runtime: &MailRuntime, arguments: &Value) -> MailResu
   let saved = account.save_draft(&prepared.composed.bytes)?;
   let fallback = json!({
     "subject": prepared.composed.subject,
+    "from": [prepared.from.to_string()],
     "mailbox": saved.mailbox_path,
     "note": "the draft is saved; its message_identifier appears after the next sync",
   });

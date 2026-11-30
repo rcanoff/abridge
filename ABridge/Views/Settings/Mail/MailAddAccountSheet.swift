@@ -6,6 +6,7 @@ struct MailAddAccountSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft = MailAccountDraft()
     @State private var password = ""
+    @State private var newAlias = ""
     @State private var failure: MailAccountFailure?
 
     var body: some View {
@@ -26,6 +27,8 @@ struct MailAddAccountSheet: View {
                     MailAppSpecificPasswordHelp(preset: draft.preset)
                 }
 
+                MailAccountAliasesSection(aliases: $draft.aliases, newAlias: $newAlias, address: draft.trimmedAddress)
+
                 if draft.preset == .custom {
                     MailCustomServerFields(draft: $draft)
                 }
@@ -33,7 +36,8 @@ struct MailAddAccountSheet: View {
             .formStyle(.grouped)
             // A grouped Form in a sheet takes only its minimum height and clips the Custom fields;
             // 580 shows them on small screens and leaves room for the buttons (the Form scrolls).
-            .frame(minHeight: draft.preset == .custom ? 580 : 340)
+            .frame(minHeight: (draft.preset == .custom ? 580 : 420)
+                + MailAccountAliasesSection.listHeight(for: draft.aliases.count))
             .disabled(mailAccountsStore.isVerifying)
             .onChange(of: draft) { failure = nil }
 
@@ -55,6 +59,8 @@ struct MailAddAccountSheet: View {
 
     private func add() {
         failure = nil
+        draft.aliases = MailAccount.normalizedAliases(draft.aliases + [newAlias], address: draft.trimmedAddress)
+        newAlias = ""
         Task {
             let result = await mailAccountsStore.addAccount(draft, password: password)
             if let result {
@@ -77,6 +83,51 @@ struct MailAccountNameFields: View {
             .help("Shown only here and to MCP clients. Never sent with mail.")
         TextField("Sender name", text: $senderName, prompt: Text("Optional"))
             .help("The name recipients see. Leave empty to use the name on your sent mail.")
+    }
+}
+
+/// The other addresses the account's mailbox sends and receives as. Each added address is
+/// trimmed, and an empty one, a repeat, or the account's own address is dropped.
+struct MailAccountAliasesSection: View {
+    @Binding var aliases: [String]
+    /// The address typed but not yet added; the sheet adds it on save too.
+    @Binding var newAlias: String
+    let address: String
+
+    /// Height the listed aliases add to a sheet, so the first few do not push the caption out of view.
+    static func listHeight(for count: Int) -> CGFloat {
+        CGFloat(min(count, 4)) * 38
+    }
+
+    var body: some View {
+        Section {
+            ForEach(aliases, id: \.self) { alias in
+                LabeledContent(alias) {
+                    Button("Remove \(alias)", systemImage: "minus.circle") {
+                        aliases.removeAll { $0 == alias }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                }
+            }
+            HStack {
+                TextField("Alias", text: $newAlias, prompt: Text("alias@example.com"))
+                    .textContentType(.emailAddress)
+                    .onSubmit(add)
+                Button("Add", action: add)
+                    .disabled(newAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        } header: {
+            Text("Aliases")
+        } footer: {
+            Text("Other addresses this mailbox sends and receives as. Agents may send from them.")
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func add() {
+        aliases = MailAccount.normalizedAliases(aliases + [newAlias], address: address)
+        newAlias = ""
     }
 }
 

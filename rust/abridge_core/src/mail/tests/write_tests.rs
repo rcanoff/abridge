@@ -500,4 +500,124 @@ fn sender_name_absent_leaves_a_bare_address() {
   assert_eq!(sent, draft);
   assert_eq!(account["display_name"], "Work");
   assert!(account.get("sender_name").is_none());
+  assert!(account.get("aliases").is_none());
+}
+
+const ALIAS: &str = "jordan@park.example";
+
+/// `acct0001.m<row>` of the message at `uid` in the mailbox with `role`.
+fn role_id(env: &Env, role: MailboxRole, uid: u32) -> String {
+  let account = &env.mail.accounts()[0];
+  let row = account
+    .read(|s| {
+      let mailbox = s.mailbox_by_role(role)?.unwrap();
+      s.message_at(mailbox.id, uid)
+    })
+    .unwrap()
+    .unwrap();
+  format!("acct0001.m{row}")
+}
+
+fn with_alias(config: &mut MailAccountConfig) {
+  config.aliases = vec![ALIAS.into()];
+}
+
+#[test]
+fn draft_from_alias_carries_it() {
+  let env = Env::new(with_alias);
+  let draft = env
+    .call(
+      "create_draft",
+      json!({ "to": [RILEY], "subject": "Hi", "body": "Hello.", "from": "Jordan@Park.example" }),
+    )
+    .unwrap();
+  let raw = env.raw("Drafts", 0);
+  assert_eq!(from_line(&raw), format!("From: <{ALIAS}>"));
+  let message_id = raw.lines().find(|line| line.starts_with("Message-ID:")).unwrap();
+  assert!(message_id.trim_end().ends_with("@park.example>"), "{message_id}");
+  let shown = draft["from"].to_string();
+  assert!(shown.contains(ALIAS), "{draft}");
+  let sent = env
+    .call(
+      "send_message",
+      json!({ "to": [RILEY], "subject": "Hi", "body": "Hello.", "from": ALIAS }),
+    )
+    .unwrap();
+  assert!(sent["from"].to_string().contains(ALIAS), "{sent}");
+  let bytes = String::from_utf8_lossy(&env.server.state().sent[0].bytes).into_owned();
+  assert_eq!(from_line(&bytes), format!("From: <{ALIAS}>"));
+}
+
+#[test]
+fn from_outside_the_account_is_refused() {
+  let env = Env::new(with_alias);
+  for operation in ["create_draft", "send_message"] {
+    let error = env
+      .call(
+        operation,
+        json!({ "to": [RILEY], "subject": "Hi", "body": "Hello.", "from": "rbrooks@example.com" }),
+      )
+      .unwrap_err();
+    assert_eq!(error.code, "from_not_allowed");
+    assert!(error.message.contains("jpark@example.com"), "{}", error.message);
+    assert!(error.message.contains(ALIAS), "{}", error.message);
+    assert!(error.message.contains("Nothing was saved or sent"), "{}", error.message);
+  }
+  assert_eq!(env.count("Drafts"), 0);
+  assert!(env.server.state().sent.is_empty());
+}
+
+#[test]
+fn reply_to_an_alias_goes_out_from_it() {
+  let to_alias = format!(
+    "Message-ID: <a1@example.com>\nDate: 12 Nov 2026 10:00:00 +0000\nFrom: {RILEY}\nTo: Jordan Park <{ALIAS}>\nCc: Jordan Park <jpark@example.com>, Casey Lee <clee@example.com>\nSubject: Alias plans\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\nSee you there.\n"
+  );
+  let env = Env::seeded(with_alias, &[("INBOX", to_alias)]);
+  let draft = env
+    .call(
+      "create_draft",
+      json!({ "reply_to_message_identifier": env.inbox_id(3), "body": "Sounds good.", "reply_all": true }),
+    )
+    .unwrap();
+  assert_eq!(
+    draft["recipients"],
+    json!({ "to": [RILEY], "cc": ["Casey Lee <clee@example.com>"] })
+  );
+  assert_eq!(from_line(&env.raw("Drafts", 0)), format!("From: <{ALIAS}>"));
+}
+
+#[test]
+fn follow_up_on_own_alias_message_keeps_its_from() {
+  let own = format!(
+    "Message-ID: <s9@park.example>\nDate: 12 Nov 2026 10:00:00 +0000\nFrom: Jordan Alias <{ALIAS}>\nTo: {RILEY}\nCc: Jordan Park <jpark@example.com>\nSubject: Checking in\nMIME-Version: 1.0\nContent-Type: text/plain; charset=utf-8\n\nAny news?\n"
+  );
+  let env = Env::seeded(with_alias, &[("Sent", own)]);
+  let draft = env
+    .call(
+      "create_draft",
+      json!({ "reply_to_message_identifier": role_id(&env, MailboxRole::Sent, 1), "body": "Following up." }),
+    )
+    .unwrap();
+  assert_eq!(draft["recipients"], json!({ "to": [RILEY] }));
+  // The alias is an owner address in the cache, so the Sent name on it is the inherited sender name.
+  assert_eq!(
+    from_line(&env.raw("Drafts", 0)),
+    format!("From: \"Jordan Alias\" <{ALIAS}>")
+  );
+  let account = env.call("list_accounts", json!({})).unwrap()["accounts"][0].clone();
+  assert_eq!(account["aliases"], json!([ALIAS]));
+  assert_eq!(account["sender_name"], "Jordan Alias");
+}
+
+#[test]
+fn forward_without_own_address_uses_the_main_address() {
+  let env = Env::new(with_alias);
+  env
+    .call(
+      "create_draft",
+      json!({ "forward_message_identifier": env.inbox_id(1), "to": ["Casey Lee <clee@example.com>"], "body": "FYI." }),
+    )
+    .unwrap();
+  // m1 is addressed to the main address.
+  assert_eq!(from_line(&env.raw("Drafts", 0)), "From: <jpark@example.com>");
 }

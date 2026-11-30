@@ -34,6 +34,17 @@ pub(crate) fn validate_mail_config(accounts: &[MailAccountConfig], data_dir: &st
       )));
     }
   }
+  for account in accounts {
+    for alias in &account.aliases {
+      if !addresses.insert(alias.trim().to_ascii_lowercase()) {
+        return Err(invalid(format!(
+          "mail account {}: alias {} is already the address or an alias of a mail account",
+          account.identifier,
+          alias.trim()
+        )));
+      }
+    }
+  }
   Ok(())
 }
 
@@ -49,6 +60,20 @@ pub(crate) fn validate_account(account: &MailAccountConfig) -> Result<(), CoreEr
     return Err(invalid(format!(
       "mail account {id}: address is not a valid email address"
     )));
+  }
+  let mut own = HashSet::from([account.address.trim().to_ascii_lowercase()]);
+  for alias in &account.aliases {
+    let alias = alias.trim();
+    if !is_plausible_address(alias) {
+      return Err(invalid(format!(
+        "mail account {id}: alias {alias:?} is not a valid email address"
+      )));
+    }
+    if !own.insert(alias.to_ascii_lowercase()) {
+      return Err(invalid(format!(
+        "mail account {id}: alias {alias} is already the address or an alias of a mail account"
+      )));
+    }
   }
   for (field, host) in [("IMAP", &account.imap_host), ("SMTP", &account.smtp_host)] {
     if !is_plausible_host(host) {
