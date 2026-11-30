@@ -7,6 +7,7 @@ struct MailSettingsView: View {
     @Bindable var serverStore: ServerStore
 
     @State private var isAddingAccount = false
+    @State private var editedAccount: MailAccount?
     @State private var passwordChangeAccount: MailAccount?
     @State private var removalCandidate: MailAccount?
     @State private var isConfirmingRemoval = false
@@ -53,6 +54,9 @@ struct MailSettingsView: View {
         }
         .sheet(item: $passwordChangeAccount) { account in
             MailChangePasswordSheet(account: account, mailAccountsStore: mailAccountsStore)
+        }
+        .sheet(item: $editedAccount) { account in
+            MailEditAccountSheet(account: account, mailAccountsStore: mailAccountsStore)
         }
         .confirmationDialog(
             "Remove \(removalCandidate?.address ?? "this account")?",
@@ -110,6 +114,7 @@ struct MailSettingsView: View {
             onAllowSendChange: { allowed in
                 Task { await mailAccountsStore.setAllowSend(allowed, for: account) }
             },
+            onEdit: { editedAccount = account },
             onChangePassword: { passwordChangeAccount = account },
             onRemove: {
                 removalCandidate = account

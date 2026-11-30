@@ -53,6 +53,7 @@ fn account(identifier: &str, address: &str, allow: bool) -> MailAccountConfig {
     identifier: identifier.into(),
     address: address.into(),
     display_name: "Jordan Park".into(),
+    sender_name: String::new(),
     imap_host: "imap.example.com".into(),
     imap_port: 993,
     smtp_host: "smtp.example.com".into(),
@@ -628,6 +629,30 @@ fn errors_name_choices_and_accounts_refuse_writes() {
   );
   assert_eq!(compose["code"], "invalid_arguments");
   mail.assert_no_secrets();
+}
+
+#[test]
+fn list_accounts_reports_label_and_sender_name() {
+  let mut config = account("acct0001", "jpark@example.com", true);
+  config.display_name = "Personal".into();
+  let mail = Mail::start(vec![config], &ALL_MAIL, |fake| {
+    fake.add_message(
+      "Sent",
+      &message(
+        "mine",
+        "Jordan A Park <jpark@example.com>",
+        "Notes",
+        "Here are the notes.",
+        5,
+      ),
+      &["\\Seen"],
+    );
+  });
+  mail.synced(1);
+  let accounts = mail.ok("mail_list_accounts", json!({}));
+  let first = &accounts["accounts"][0];
+  assert_eq!(first["display_name"], "Personal");
+  assert_eq!(first["sender_name"], "Jordan A Park");
 }
 
 #[test]

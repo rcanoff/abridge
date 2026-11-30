@@ -29,7 +29,10 @@ enum MailSMTPSecurity: String, Codable, CaseIterable, Identifiable, Sendable {
 struct MailAccount: Codable, Equatable, Identifiable, Sendable {
     let identifier: String
     var address: String
+    /// The account's label in ABridge and for MCP clients; never put on outgoing mail.
     var displayName: String
+    /// The name recipients see. Empty: the core uses the name on the account's own sent mail.
+    var senderName: String
     var imapHost: String
     var imapPort: UInt16
     var smtpHost: String
@@ -48,6 +51,7 @@ struct MailAccount: Codable, Equatable, Identifiable, Sendable {
             identifier: identifier,
             address: address,
             displayName: displayName,
+            senderName: senderName,
             imapHost: imapHost,
             imapPort: imapPort,
             smtpHost: smtpHost,
@@ -59,6 +63,25 @@ struct MailAccount: Codable, Equatable, Identifiable, Sendable {
             allowWrite: allowWrite,
             allowSend: allowSend
         )
+    }
+}
+
+extension MailAccount {
+    /// Accounts saved before the sender name existed decode with it empty.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        identifier = try container.decode(String.self, forKey: .identifier)
+        address = try container.decode(String.self, forKey: .address)
+        displayName = try container.decode(String.self, forKey: .displayName)
+        senderName = try container.decodeIfPresent(String.self, forKey: .senderName) ?? ""
+        imapHost = try container.decode(String.self, forKey: .imapHost)
+        imapPort = try container.decode(UInt16.self, forKey: .imapPort)
+        smtpHost = try container.decode(String.self, forKey: .smtpHost)
+        smtpPort = try container.decode(UInt16.self, forKey: .smtpPort)
+        smtpSecurity = try container.decode(MailSMTPSecurity.self, forKey: .smtpSecurity)
+        username = try container.decode(String.self, forKey: .username)
+        allowWrite = try container.decode(Bool.self, forKey: .allowWrite)
+        allowSend = try container.decode(Bool.self, forKey: .allowSend)
     }
 }
 

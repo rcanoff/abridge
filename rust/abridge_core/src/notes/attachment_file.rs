@@ -961,7 +961,7 @@ fn no_file() -> NotesError {
 fn unavailable() -> NotesError {
   NotesError::new(
     "attachment_file_unavailable",
-    "the attachment's file is not on this Mac; Notes may not have downloaded it from iCloud yet",
+    "the attachment's file is not on the server Mac; Notes may not have downloaded it from iCloud yet",
   )
 }
 

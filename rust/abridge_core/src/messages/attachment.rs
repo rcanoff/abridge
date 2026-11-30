@@ -303,7 +303,7 @@ pub(crate) fn resolve_file(store_path: &Path, filename: &str) -> Result<PathBuf,
 fn file_unavailable() -> MessagesError {
   MessagesError::new(
     "attachment_file_unavailable",
-    "the attachment's file is not on this Mac (Messages may not have downloaded it from iCloud yet); open the \
+    "the attachment's file is not on the server Mac (Messages may not have downloaded it from iCloud yet); open the \
      conversation in Messages to download it, then try again",
   )
 }

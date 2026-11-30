@@ -397,7 +397,7 @@ pub(crate) fn list_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -
         .collect::<Vec<_>>()
         .join(", ")
     );
-    // With file_available, only attachments whose file is on this Mac count; `kind` then defaults to any.
+    // With file_available, only attachments whose file is on the server Mac count; `kind` then defaults to any.
     let wanted_kind = kind.or(file_available.then_some("any"));
     let kinds = match wanted_kind {
       Some(_) if file_available => Some(rows::available_attachment_kinds(conn, path, Some(&rowids))?),

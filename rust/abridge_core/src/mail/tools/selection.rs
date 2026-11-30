@@ -336,7 +336,7 @@ pub(crate) fn search_schema() -> Value {
       "from": text(PARTY_RULE),
       "to": text("Recipient (to, cc, bcc); same rules as from."),
       "subject": text("Words (or a quoted phrase) that must appear in the subject."),
-      "after": text("On or after: YYYY-MM-DD (midnight in time_zone, else this Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
+      "after": text("On or after: YYYY-MM-DD (midnight in time_zone, else the server Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
       "before": text("Before: same forms as after."),
       "time_zone": text("IANA time zone (America/New_York) for bare dates and wall times in after and before."),
       "unread": { "type": "boolean" },

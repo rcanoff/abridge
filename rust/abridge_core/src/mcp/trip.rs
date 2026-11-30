@@ -62,7 +62,7 @@ pub(super) fn legs(kind: LegKind, arguments: &Value, provider: &dyn ProviderBrid
     }
   }
 
-  // Without a date the trip leaves now (this Mac's clock, as MapKit would use), so each later leg
+  // Without a date the trip leaves now (the server Mac's clock, as MapKit would use), so each later leg
   // still leaves when the one before it arrives.
   let mut time = match (
     text_unix(arguments, "departure_date"),
@@ -110,7 +110,7 @@ pub(super) fn legs(kind: LegKind, arguments: &Value, provider: &dyn ProviderBrid
   })
 }
 
-/// Opens Apple Maps on this Mac through every stop. A stop with only a MapKit identifier is looked
+/// Opens Apple Maps on the server Mac through every stop. A stop with only a MapKit identifier is looked
 /// up for its coordinate first.
 pub(super) fn open_navigation(arguments: &Value, provider: &dyn ProviderBridge) -> Result<Value, String> {
   let stops = stops(arguments);

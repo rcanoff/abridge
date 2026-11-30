@@ -49,8 +49,10 @@ pub struct MailAccountConfig {
   pub identifier: String,
   /// The account's email address.
   pub address: String,
-  /// Name shown to the agent and used as the sender name.
+  /// The account's label in ABridge (Settings and `mail_list_accounts`). Never put on outgoing mail.
   pub display_name: String,
+  /// The name recipients see on composed mail. Empty: the newest own-address name in the Sent mailbox, else none.
+  pub sender_name: String,
   pub imap_host: String,
   pub imap_port: u16,
   pub smtp_host: String,
@@ -74,6 +76,7 @@ impl fmt::Debug for MailAccountConfig {
       .field("identifier", &self.identifier)
       .field("address", &self.address)
       .field("display_name", &self.display_name)
+      .field("sender_name", &self.sender_name)
       .field("imap_host", &self.imap_host)
       .field("imap_port", &self.imap_port)
       .field("smtp_host", &self.smtp_host)

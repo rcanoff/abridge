@@ -729,9 +729,13 @@ public struct MailAccountConfig: Equatable, Hashable {
      */
     public var address: String
     /**
-     * Name shown to the agent and used as the sender name.
+     * The account's label in ABridge (Settings and `mail_list_accounts`). Never put on outgoing mail.
      */
     public var displayName: String
+    /**
+     * The name recipients see on composed mail. Empty: the newest own-address name in the Sent mailbox, else none.
+     */
+    public var senderName: String
     public var imapHost: String
     public var imapPort: UInt16
     public var smtpHost: String
@@ -768,8 +772,11 @@ public struct MailAccountConfig: Equatable, Hashable {
          * The account's email address.
          */address: String, 
         /**
-         * Name shown to the agent and used as the sender name.
-         */displayName: String, imapHost: String, imapPort: UInt16, smtpHost: String, smtpPort: UInt16, smtpSecurity: MailSmtpSecurity, 
+         * The account's label in ABridge (Settings and `mail_list_accounts`). Never put on outgoing mail.
+         */displayName: String, 
+        /**
+         * The name recipients see on composed mail. Empty: the newest own-address name in the Sent mailbox, else none.
+         */senderName: String, imapHost: String, imapPort: UInt16, smtpHost: String, smtpPort: UInt16, smtpSecurity: MailSmtpSecurity, 
         /**
          * Login name (for iCloud the full address).
          */username: String, 
@@ -788,6 +795,7 @@ public struct MailAccountConfig: Equatable, Hashable {
         self.identifier = identifier
         self.address = address
         self.displayName = displayName
+        self.senderName = senderName
         self.imapHost = imapHost
         self.imapPort = imapPort
         self.smtpHost = smtpHost
@@ -819,6 +827,7 @@ public struct FfiConverterTypeMailAccountConfig: FfiConverterRustBuffer {
                 identifier: FfiConverterString.read(from: &buf), 
                 address: FfiConverterString.read(from: &buf), 
                 displayName: FfiConverterString.read(from: &buf), 
+                senderName: FfiConverterString.read(from: &buf), 
                 imapHost: FfiConverterString.read(from: &buf), 
                 imapPort: FfiConverterUInt16.read(from: &buf), 
                 smtpHost: FfiConverterString.read(from: &buf), 
@@ -836,6 +845,7 @@ public struct FfiConverterTypeMailAccountConfig: FfiConverterRustBuffer {
         FfiConverterString.write(value.identifier, into: &buf)
         FfiConverterString.write(value.address, into: &buf)
         FfiConverterString.write(value.displayName, into: &buf)
+        FfiConverterString.write(value.senderName, into: &buf)
         FfiConverterString.write(value.imapHost, into: &buf)
         FfiConverterUInt16.write(value.imapPort, into: &buf)
         FfiConverterString.write(value.smtpHost, into: &buf)

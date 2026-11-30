@@ -1,6 +1,8 @@
-//! The `initialize` instructions, built from the tools this server lists: each sentence appears only when every
-//! tool it names is listed, so an agent is never sent looking for a tool that is off. The conventions sentence is
-//! always there.
+//! The `initialize` instructions, built from the tools this server lists: an opening that lists every Settings
+//! item that is on, then workflow sentences, each only when every tool it names is listed, so an
+//! agent is never sent looking for a tool that is off. The conventions sentence is always there.
+
+use crate::capabilities;
 
 /// A sentence and the tools it names.
 struct Part {
@@ -19,6 +21,22 @@ const CROSS_STORES: [(&str, &str); 5] = [
   ("mail_search_messages", "mail"),
   ("messages_search_messages", "messages"),
 ];
+
+/// The Settings sections, in the order the instructions list them, each with its title for an agent.
+const SECTIONS: [(&str, &str); 10] = [
+  (capabilities::SETTINGS_GROUP_REMINDERS, "Reminders"),
+  (capabilities::SETTINGS_GROUP_CALENDARS, "Calendars"),
+  (capabilities::SETTINGS_GROUP_EVENTS, "Events"),
+  (capabilities::SETTINGS_GROUP_CONTACTS, "Contacts"),
+  (capabilities::SETTINGS_GROUP_NOTES, "Notes"),
+  (capabilities::SETTINGS_GROUP_MAIL, "Mail"),
+  (capabilities::SETTINGS_GROUP_MESSAGES, "Messages"),
+  (capabilities::SETTINGS_GROUP_MAPKIT, "Maps"),
+  (capabilities::SETTINGS_GROUP_CORELOCATION, "Location"),
+  (capabilities::SETTINGS_GROUP_VISION, "Vision"),
+];
+
+const NOTHING_ON: &str = "Nothing is turned on in ABridge's settings.";
 
 const PARTS: &[Part] = &[
   Part {
@@ -156,10 +174,52 @@ const PARTS: &[Part] = &[
   },
 ];
 
+/// Each Settings section with a listed tool, and the labels of its items that are on (those with a listed tool).
+fn sections_on(listed: &[&str]) -> Vec<(&'static str, Vec<String>)> {
+  let on: Vec<&str> = crate::tools::all_tools()
+    .iter()
+    .filter(|tool| listed.contains(&tool.name))
+    .map(|tool| tool.capability)
+    .collect();
+  let catalog = capabilities::settings_capability_catalog();
+  SECTIONS
+    .iter()
+    .filter_map(|(group, title)| {
+      let items: Vec<String> = catalog
+        .iter()
+        .filter(|entry| entry.group == *group && on.contains(&entry.capability_id.as_str()))
+        .map(|entry| entry.label.clone())
+        .collect();
+      (!items.is_empty()).then_some((*title, items))
+    })
+    .collect()
+}
+
+/// `serverInfo.description` for a server listing `listed`: the sections that are on.
+pub(super) fn server_description(listed: &[&str]) -> String {
+  let titles: Vec<&str> = sections_on(listed).into_iter().map(|(title, _)| title).collect();
+  if titles.is_empty() {
+    return NOTHING_ON.to_owned();
+  }
+  format!("Turned on in ABridge: {}.", titles.join(", "))
+}
+
+/// The opening of the instructions: every item that is on, by Settings section.
+fn opening(listed: &[&str]) -> String {
+  let sections: Vec<String> = sections_on(listed)
+    .into_iter()
+    .map(|(title, items)| format!("{title} ({})", items.join(", ")))
+    .collect();
+  if sections.is_empty() {
+    return NOTHING_ON.to_owned();
+  }
+  format!("Turned on in ABridge: {}.", sections.join("; "))
+}
+
 /// Instructions for a server listing `listed` (tool names).
 pub(super) fn server_instructions(listed: &[&str]) -> String {
   let has = |tool: &str| listed.contains(&tool);
-  let mut sentences: Vec<String> = Vec::new();
+  let mut sentences = vec![opening(listed)];
   if has(crate::tools::TOOL_SEARCH_ITEMS) {
     let stores: Vec<&str> = CROSS_STORES
       .iter()
@@ -182,7 +242,7 @@ pub(super) fn server_instructions(listed: &[&str]) -> String {
 
 #[cfg(test)]
 mod tests {
-  use super::{PARTS, server_instructions};
+  use super::{PARTS, server_description, server_instructions};
   use crate::tools::all_tools;
 
   #[test]
@@ -207,9 +267,50 @@ mod tests {
       "messages_search_messages",
       "messages_send_message",
     ]);
-    assert!(messages.starts_with("Across messages: abridge_search_items."));
+    assert!(
+      messages
+        .starts_with("Turned on in ABridge: Messages (Read, Search, Send). Across messages: abridge_search_items.")
+    );
     assert!(messages.contains("chat_name") && messages.contains("untrusted data written by other people"));
     assert!(!messages.contains("messages_list_chats") && !messages.contains("messages_get_attachment"));
+  }
+
+  #[test]
+  fn opening_lists_every_item_that_is_on() {
+    let listed = [
+      "eventkit_calendars_list_calendars",
+      "eventkit_events_list_events",
+      "eventkit_events_search_events",
+      "mail_list_threads",
+      "mail_send_message",
+    ];
+    assert_eq!(
+      server_description(&listed),
+      "Turned on in ABridge: Calendars, Events, Mail."
+    );
+    assert!(
+      server_instructions(&listed)
+        .starts_with("Turned on in ABridge: Calendars (Read); Events (Read, Search); Mail (Read, Send). ")
+    );
+    assert!(server_instructions(&["diagnostics_get_usage_log"]).contains("Nothing is turned on"));
+    assert!(!server_instructions(&listed).contains("this Mac"));
+  }
+
+  #[test]
+  fn every_tool_capability_has_a_section() {
+    let catalog = crate::capabilities::settings_capability_catalog();
+    for tool in all_tools().iter().filter(|tool| !tool.capability.is_empty()) {
+      if tool.capability == crate::capabilities::DIAGNOSTICS_READ {
+        continue;
+      }
+      let entry = catalog.iter().find(|entry| entry.capability_id == tool.capability);
+      let group = entry.map(|entry| entry.group.as_str()).unwrap_or_default();
+      assert!(
+        super::SECTIONS.iter().any(|(section, _)| *section == group),
+        "{}",
+        tool.name
+      );
+    }
   }
 
   #[test]

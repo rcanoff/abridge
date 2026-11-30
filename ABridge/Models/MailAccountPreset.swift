@@ -75,6 +75,7 @@ struct MailAccountDraft: Equatable {
     var preset: MailAccountPreset = .iCloud
     var address = ""
     var displayName = ""
+    var senderName = ""
     var imapHost = ""
     var imapPort = "993"
     var smtpHost = ""
@@ -96,6 +97,7 @@ struct MailAccountDraft: Equatable {
         let address = trimmedAddress
         guard Self.looksLikeAddress(address) else { return .failure(.invalidAddress) }
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let senderName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if let servers = preset.servers {
             // The full address is the user name for iCloud, gmail.com, and Google Workspace alike.
@@ -103,6 +105,7 @@ struct MailAccountDraft: Equatable {
                 identifier: identifier,
                 address: address,
                 displayName: name,
+                senderName: senderName,
                 imapHost: servers.imapHost,
                 imapPort: servers.imapPort,
                 smtpHost: servers.smtpHost,
@@ -124,6 +127,7 @@ struct MailAccountDraft: Equatable {
             identifier: identifier,
             address: address,
             displayName: name,
+            senderName: senderName,
             imapHost: imapHost,
             imapPort: imapPort,
             smtpHost: smtpHost,

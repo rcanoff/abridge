@@ -49,7 +49,10 @@ pub(crate) fn owner_addresses(address: &str) -> Vec<String> {
 pub(crate) struct AccountSettings {
   pub(crate) identifier: String,
   pub(crate) address: String,
+  /// The account's label; never put on outgoing mail.
   pub(crate) display_name: String,
+  /// The sender name the user set; empty inherits ([`MailAccount::sender_name`]).
+  pub(crate) sender_name: String,
   pub(crate) imap: ImapEndpoint,
   pub(crate) smtp: SmtpEndpoint,
   pub(crate) credentials: Credentials,
@@ -82,6 +85,7 @@ impl AccountSettings {
       identifier: config.identifier.clone(),
       address: config.address.trim().to_owned(),
       display_name: config.display_name.trim().to_owned(),
+      sender_name: config.sender_name.trim().to_owned(),
       imap,
       smtp,
       credentials,
@@ -167,6 +171,21 @@ impl MailAccount {
 
   pub(crate) fn display_name(&self) -> &str {
     &self.settings.display_name
+  }
+
+  /// The name recipients see on composed mail (blocking: may read the cache): the sender name set for the account,
+  /// else the newest non-empty name on a message from the account's own addresses in its Sent mailbox, else none.
+  pub(crate) fn sender_name(&self) -> Option<String> {
+    if !self.settings.sender_name.is_empty() {
+      return Some(self.settings.sender_name.clone());
+    }
+    match self.cache.read(|store| store.own_sender_name()) {
+      Ok(name) => name,
+      Err(error) => {
+        tracing::debug!(error = %error, "could not read the sender name from Sent");
+        None
+      }
+    }
   }
 
   pub(crate) fn allow_write(&self) -> bool {

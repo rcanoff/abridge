@@ -113,7 +113,7 @@ pub(crate) fn send_message(path: &Path, arguments: &Value, ctx: &Context<'_>) ->
       MessagesError::new(
         "send_unconfirmed",
         "Messages did not answer within 60 seconds and the message has not appeared in the Messages store. A \
-         macOS permission prompt asking whether ABridge may control Messages may be waiting on this Mac's screen: \
+         macOS permission prompt asking whether ABridge may control Messages may be waiting on the server Mac's screen: \
          answer it there (or allow ABridge under System Settings > Privacy & Security > Automation), then try \
          again. It may still have been sent; check with messages_list_messages before retrying",
       )
@@ -231,7 +231,7 @@ fn check_file(path: &Path) -> Result<PathBuf, MessagesError> {
     return Err(nothing_sent(format!("{shown} is not an absolute path without ..")));
   }
   let file = crate::private_dir::open_regular(path)
-    .map_err(|_| nothing_sent(format!("{shown} is not a readable regular file on this Mac")))?;
+    .map_err(|_| nothing_sent(format!("{shown} is not a readable regular file on the server Mac")))?;
   let size = file
     .metadata()
     .map_err(|_| nothing_sent(format!("{shown} could not be read")))?

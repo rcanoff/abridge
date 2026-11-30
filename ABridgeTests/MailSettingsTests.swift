@@ -45,6 +45,22 @@ struct MailSettingsTests {
     }
 
     @Test
+    func accountSavedWithoutSenderNameDecodesWithItEmpty() throws {
+        let (_, defaults) = MailTestSupport.isolatedSettings("MailSettingsTests.noSenderName")
+        var account = MailTestSupport.account()
+        account.senderName = "Jordan Q Park"
+        let encoded = try JSONEncoder().encode([account])
+        var objects = try #require(JSONSerialization.jsonObject(with: encoded) as? [[String: Any]])
+        objects[0]["senderName"] = nil
+        try defaults.set(JSONSerialization.data(withJSONObject: objects), forKey: "mailAccounts")
+
+        let loaded = try #require(AppSettings(defaults: defaults).mailAccounts.first)
+        #expect(loaded.senderName.isEmpty)
+        #expect(loaded.displayName == "Jordan Park")
+        #expect(loaded.address == MailTestSupport.address)
+    }
+
+    @Test
     func applyMailAccountsChangeRestartsWithAccounts() async {
         let (settings, _) = MailTestSupport.isolatedSettings("MailSettingsTests.restart")
         settings.mcpEnabled = true

@@ -99,14 +99,14 @@ macro_rules! fuzzy_query {
 
 macro_rules! event_time_offset {
   () => {
-    "Timed start and end carry a numeric offset from the event's time zone, or the server Mac's when the event has none, not the caller's. All-day start_date and end_date are calendar dates YYYY-MM-DD; end_date is exclusive (the day after the last day). The day is the serialized instant in the event's time zone, or this Mac's zone when the event has none."
+    "Timed start and end carry a numeric offset from the event's time zone, or the server Mac's when the event has none, not the caller's. All-day start_date and end_date are calendar dates YYYY-MM-DD; end_date is exclusive (the day after the last day). The day is the serialized instant in the event's time zone, or the server Mac's zone when the event has none."
   };
 }
 
 macro_rules! client_resolves_relative_date {
   () => {
     "for example 2026-10-26T09:00:00-04:00, or wall time 2026-10-26T09:00:00 with time_zone \
-     America/New_York. This Mac's zone is not applied"
+     America/New_York. The server Mac's zone is not applied"
   };
 }
 
@@ -114,7 +114,7 @@ macro_rules! client_resolves_relative_date {
 macro_rules! absolute_instant {
   () => {
     "Absolute time with a numeric offset (Z or ±HH:MM), for example 2026-10-26T09:00:00-04:00. A wall time \
-     without an offset is rejected; this Mac's zone is not applied."
+     without an offset is rejected; the server Mac's zone is not applied."
   };
 }
 
@@ -579,7 +579,7 @@ const BASE_TOOLS: [ToolDefinition; 69] = [
     operation: "estimate_travel_time",
     description: "Travel time between two places. Each of source and destination is a MapKit identifier from \
                   mapkit_search_places, or a coordinate. name is a label and does not geocode. Provide exactly one of \
-                  departure_date or arrival_date, or neither (neither uses this Mac's clock). A returned arrival or \
+                  departure_date or arrival_date, or neither (neither uses the server Mac's clock). A returned arrival or \
                   departure is local wall time with a numeric offset from the place's time zone, or the server Mac's time \
                   zone when the place has none (not the caller's). waypoints are stops in order: the totals add each \
                   leg, and legs lists each leg's time and distance. maps_url opens the trip in Apple Maps.",
@@ -628,7 +628,7 @@ const BASE_TOOLS: [ToolDefinition; 69] = [
     provider: "vision",
     operation: "recognize_text",
     description: "OCR a local image on the server Mac. Pass image_path or base64 image_data, not both. \
-                  image_path is an absolute path of a regular file on this Mac (a symlink is followed when the \
+                  image_path is an absolute path of a regular file on the server Mac (a symlink is followed when the \
                   final target is a regular file), at most 20 MiB. A PDF is accepted by content, not \
                   extension. page selects one page (default 1); a PDF result includes page and page_count. \
                   A page past the end is page_out_of_range. page greater than 1 on an image is \
@@ -646,7 +646,7 @@ const BASE_TOOLS: [ToolDefinition; 69] = [
     operation: "recognize_documents",
     description: "Recognize a document's text, tables, and lists in a local image on the server Mac. Pass \
                   image_path or base64 image_data, not both. image_path is an absolute path of a regular file on \
-                  this Mac (a symlink is followed when the final target is a regular file), at most 20 MiB. A PDF is \
+                  the server Mac (a symlink is followed when the final target is a regular file), at most 20 MiB. A PDF is \
                   accepted by content, not extension. page selects one page (default 1); a PDF result includes \
                   page and page_count. A page past the end is page_out_of_range. page greater than 1 on an image \
                   is invalid_arguments. An encrypted or unreadable PDF is an error. Returns markdown: paragraphs \
@@ -663,7 +663,7 @@ const BASE_TOOLS: [ToolDefinition; 69] = [
     provider: "vision",
     operation: "detect_barcodes",
     description: "Detect barcodes and QR codes in a local image on the server Mac. Pass image_path or base64 \
-                  image_data, not both. image_path is an absolute path of a regular file on this Mac (a symlink is \
+                  image_data, not both. image_path is an absolute path of a regular file on the server Mac (a symlink is \
                   followed when the final target is a regular file), at most 20 MiB. A PDF is accepted by content, \
                   not extension. page selects one page (default 1); a PDF result includes page and page_count. \
                   A page past the end is page_out_of_range. page greater than 1 on an image is invalid_arguments. \
@@ -676,7 +676,7 @@ const BASE_TOOLS: [ToolDefinition; 69] = [
     provider: "vision",
     operation: "detect_face_landmarks",
     description: "Detect faces and facial landmarks in a local image on the server Mac. Pass image_path or \
-                  base64 image_data, not both. image_path is an absolute path of a regular file on this Mac (a \
+                  base64 image_data, not both. image_path is an absolute path of a regular file on the server Mac (a \
                   symlink is followed when the final target is a regular file), at most 20 MiB. A PDF is accepted \
                   by content, not extension. page selects one page (default 1); a PDF result includes page and \
                   page_count. A page past the end is page_out_of_range. page greater than 1 on an image is \
@@ -1201,7 +1201,7 @@ fn reminder_date_components_schema(nullable: bool) -> serde_json::Value {
     "type": type_value,
     "description": "Omit hour and minute for a date-only value. A clock time with no time_zone stays floating (wall \
      time wherever the user is, returned with floating: true and no offset). For 09:00 in New York on \
-     2026-10-26, set year 2026, month 10, day 26, hour 9, minute 0, and time_zone America/New_York. This Mac's \
+     2026-10-26, set year 2026, month 10, day 26, hour 9, minute 0, and time_zone America/New_York. The server Mac's \
      zone is not applied.",
     "properties": {
       "year": { "type": "integer" },
@@ -1489,7 +1489,7 @@ fn vision_image_path_schema() -> serde_json::Value {
   serde_json::json!({
     "type": "string",
     "minLength": 1,
-    "description": "Absolute path of a regular image or PDF file on this Mac, at most 20 MiB. A symlink is followed when the final target is a regular file."
+    "description": "Absolute path of a regular image or PDF file on the server Mac, at most 20 MiB. A symlink is followed when the final target is a regular file."
   })
 }
 
@@ -1645,12 +1645,12 @@ pub fn input_schema(tool: &ToolDefinition) -> serde_json::Value {
         "due_date_starting": {
           "type": "string",
           "format": "date-time",
-          "description": "Start of an incomplete due window, for example 2026-10-26T09:00:00-04:00. This Mac's zone is not applied. A due window returns only reminders that have a due date; undated reminders are included only when this window is omitted. Dropped when include_overdue is true."
+          "description": "Start of an incomplete due window, for example 2026-10-26T09:00:00-04:00. The server Mac's zone is not applied. A due window returns only reminders that have a due date; undated reminders are included only when this window is omitted. Dropped when include_overdue is true."
         },
         "due_date_ending": {
           "type": "string",
           "format": "date-time",
-          "description": "End of an incomplete due window, for example 2026-10-26T17:00:00-04:00. This Mac's zone is not applied. A due window returns only reminders that have a due date."
+          "description": "End of an incomplete due window, for example 2026-10-26T17:00:00-04:00. The server Mac's zone is not applied. A due window returns only reminders that have a due date."
         },
         "completion_date_starting": offset_date_time_schema(),
         "completion_date_ending": offset_date_time_schema(),
@@ -1681,7 +1681,7 @@ pub fn input_schema(tool: &ToolDefinition) -> serde_json::Value {
         "due_date_starting": {
           "type": "string",
           "format": "date-time",
-          "description": "Incomplete due-window start, for example 2026-10-26T09:00:00-04:00. This Mac's zone is not applied. A due window returns only reminders that have a due date; undated reminders are included only when this window is omitted. Dropped when include_overdue is true."
+          "description": "Incomplete due-window start, for example 2026-10-26T09:00:00-04:00. The server Mac's zone is not applied. A due window returns only reminders that have a due date; undated reminders are included only when this window is omitted. Dropped when include_overdue is true."
         },
         "due_date_ending": offset_date_time_schema(),
         "completion_date_starting": offset_date_time_schema(),

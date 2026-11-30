@@ -9,6 +9,7 @@ struct MailAccountRow: View {
     let needsPassword: Bool
     let onAllowWriteChange: (Bool) -> Void
     let onAllowSendChange: (Bool) -> Void
+    let onEdit: () -> Void
     let onChangePassword: () -> Void
     let onRemove: () -> Void
 
@@ -29,6 +30,7 @@ struct MailAccountRow: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 8) {
+                    Button("Edit…", action: onEdit)
                     Button("Change Password…", action: onChangePassword)
                     Button("Remove…", role: .destructive, action: onRemove)
                 }

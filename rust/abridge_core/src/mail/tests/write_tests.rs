@@ -39,6 +39,11 @@ struct Env {
 
 impl Env {
   fn new(configure: impl FnOnce(&mut MailAccountConfig)) -> Self {
+    Self::seeded(configure, &[])
+  }
+
+  /// INBOX with two messages from Riley Brooks, plus `extra` as `(mailbox, raw message)`.
+  fn seeded(configure: impl FnOnce(&mut MailAccountConfig), extra: &[(&str, String)]) -> Self {
     let server = FakeServer::new(true);
     server.add(
       "INBOX",
@@ -46,6 +51,10 @@ impl Env {
       &[],
     );
     server.add("INBOX", WITH_ATTACHMENT, &[]);
+    for (mailbox, raw) in extra {
+      server.add(mailbox, raw, &["\\Seen"]);
+    }
+    let expected = 2 + extra.len() as u64;
     let rt = runtime();
     let dir = tempfile::tempdir().unwrap();
     let mut config = account_config("acct0001", PASSWORD, KEY_HEX);
@@ -61,7 +70,7 @@ impl Env {
     let account = mail.accounts()[0].clone();
     assert!(eventually(Duration::from_secs(10), || {
       let status = account.status();
-      status.state == MailAccountState::Idle && status.message_count == 2
+      status.state == MailAccountState::Idle && status.message_count == expected
     }));
     Self {
       rt,
@@ -410,4 +419,85 @@ fn permissions_refuse_with_nothing_sent() {
   assert_eq!(flags.code, "account_write_disabled");
   assert!(env.server.state().sent.is_empty());
   assert_eq!(env.count("Drafts"), 0);
+}
+
+/// The `From:` header line of a raw message.
+fn from_line(raw: &str) -> String {
+  raw
+    .lines()
+    .find(|line| line.starts_with("From:"))
+    .unwrap()
+    .trim_end()
+    .to_owned()
+}
+
+/// From lines of a new draft and a sent message, and the account as `mail_list_accounts` reports it.
+fn compose_both(env: &Env) -> (String, String, Value) {
+  env
+    .call(
+      "create_draft",
+      json!({ "to": [RILEY], "subject": "Hi", "body": "Hello." }),
+    )
+    .unwrap();
+  env
+    .call(
+      "send_message",
+      json!({ "to": [RILEY], "subject": "Hi", "body": "Hello." }),
+    )
+    .unwrap();
+  let draft = from_line(&env.raw("Drafts", 0));
+  let sent = from_line(&String::from_utf8_lossy(&env.server.state().sent[0].bytes));
+  let account = env.call("list_accounts", json!({})).unwrap()["accounts"][0].clone();
+  (draft, sent, account)
+}
+
+#[test]
+fn sender_name_overrides_the_from_name() {
+  let env = Env::new(|config| {
+    config.display_name = "Work".into();
+    config.sender_name = "Jordan Q Park".into();
+  });
+  let (draft, sent, account) = compose_both(&env);
+  assert_eq!(draft, "From: \"Jordan Q Park\" <jpark@example.com>");
+  assert_eq!(sent, draft);
+  assert_eq!(account["display_name"], "Work");
+  assert_eq!(account["sender_name"], "Jordan Q Park");
+}
+
+#[test]
+fn sender_name_inherits_the_newest_own_name_in_sent() {
+  let env = Env::seeded(
+    |config| config.display_name = "Work".into(),
+    &[
+      ("Sent", message("s1", JORDAN, "Older", "Old.", 5)),
+      (
+        "Sent",
+        message("s2", "Jordan A Park <JPark@example.com>", "Newer", "New.", 7),
+      ),
+      ("Sent", message("s3", "jpark@example.com", "Unnamed", "Bare.", 8)),
+      (
+        "Sent",
+        message("s4", "Riley Q Brooks <rbrooks@example.com>", "Not mine", "Other.", 9),
+      ),
+      (
+        "INBOX",
+        message("i1", "Jordan Inbox <jpark@example.com>", "Inbox", "In.", 10),
+      ),
+    ],
+  );
+  let (draft, sent, account) = compose_both(&env);
+  assert_eq!(draft, "From: \"Jordan A Park\" <jpark@example.com>");
+  assert_eq!(sent, draft);
+  assert_eq!(account["display_name"], "Work");
+  assert_eq!(account["sender_name"], "Jordan A Park");
+}
+
+#[test]
+fn sender_name_absent_leaves_a_bare_address() {
+  let env = Env::new(|config| config.display_name = "Work".into());
+  let (draft, sent, account) = compose_both(&env);
+  assert_eq!(draft, "From: <jpark@example.com>");
+  assert_eq!(sent, draft);
+  assert_eq!(account["display_name"], "Work");
+  assert!(account.get("sender_name").is_none());
 }

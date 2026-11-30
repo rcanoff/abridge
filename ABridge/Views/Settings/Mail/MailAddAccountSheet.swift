@@ -19,7 +19,7 @@ struct MailAddAccountSheet: View {
                     }
                     TextField("Email address", text: $draft.address, prompt: Text("name@example.com"))
                         .textContentType(.emailAddress)
-                    TextField("Name", text: $draft.displayName, prompt: Text("Optional"))
+                    MailAccountNameFields(label: $draft.displayName, senderName: $draft.senderName)
                     SecureField("App-specific password", text: $password)
                         .textContentType(.password)
                 } footer: {
@@ -32,8 +32,8 @@ struct MailAddAccountSheet: View {
             }
             .formStyle(.grouped)
             // A grouped Form in a sheet takes only its minimum height and clips the Custom fields;
-            // 540 shows them on small screens and leaves room for the buttons (the Form scrolls).
-            .frame(minHeight: draft.preset == .custom ? 540 : 300)
+            // 580 shows them on small screens and leaves room for the buttons (the Form scrolls).
+            .frame(minHeight: draft.preset == .custom ? 580 : 340)
             .disabled(mailAccountsStore.isVerifying)
             .onChange(of: draft) { failure = nil }
 
@@ -64,6 +64,19 @@ struct MailAddAccountSheet: View {
                 dismiss()
             }
         }
+    }
+}
+
+/// The account's label and the name recipients see, both optional.
+struct MailAccountNameFields: View {
+    @Binding var label: String
+    @Binding var senderName: String
+
+    var body: some View {
+        TextField("Label", text: $label, prompt: Text("Optional"))
+            .help("Shown only here and to MCP clients. Never sent with mail.")
+        TextField("Sender name", text: $senderName, prompt: Text("Optional"))
+            .help("The name recipients see. Leave empty to use the name on your sent mail.")
     }
 }
 

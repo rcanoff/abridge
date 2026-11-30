@@ -82,10 +82,10 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 |**Calendar** (EventKit)|List, search, create, update, move, and delete events and calendars; edit one occurrence or the rest of a series; set alarms and recurrence|
 |**Contacts**|List, search, create, update, link, and delete contacts and groups|
 |**MapKit**|Search places, geocode, calculate routes and travel times, open navigation in Maps|
-|**Core Location**|Get this Mac's current location|
+|**Core Location**|Get the current location of the Mac that runs ABridge|
 |**Vision**|Recognize text and documents, detect barcodes and face landmarks in an image or PDF page|
 |**Notes**|Browse folders, read notes as Markdown, read attachments (text, image, or original file), search note and attachment text, create, update, move, and delete notes and folders|
-|**Messages** (iMessage, SMS, RCS)|List conversations, read a conversation with its attachments, reactions, and delivery status, read attachments that are on this Mac (text, image, or original file), search message text, and send text and files to a person or group by name|
+|**Messages** (iMessage, SMS, RCS)|List conversations, read a conversation with its attachments, reactions, and delivery status, read attachments that are on the Mac that runs ABridge (text, image, or original file), search message text, and send text and files to a person or group by name|
 |**Mail** (IMAP and SMTP; iCloud, Gmail, or any IMAP host)|List accounts, mailboxes, and threads; read a thread or a message as Markdown; read attachments (text, image, or original file); show a message's headers and authentication results; search every account, attachment text included; export one message or many as `.eml` files or PDF, with attachments and a zip; save, send, and delete drafts; reply, forward, and send, attaching files or whole emails; mark, flag, move, and delete messages by identifier or by search, with a dry run and an undo|
 |**Cross-provider**|`abridge_search_items` searches notes, reminders, events, mail, and messages in one call|
 |**Diagnostics**|Read the local usage log|
@@ -140,7 +140,7 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 - **Sending is off until you turn it on.** Turning Messages on enables reading and search only. To let agents send, check **Send** under **Customize tools…** on the Messages card.
 - **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
 - **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
-- **Attachments must be on this Mac.** An agent can open only a file Messages keeps on this Mac. An attachment Messages has not downloaded from iCloud is marked in the message that carries it; open the conversation in Messages to download it.
+- **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. An attachment Messages has not downloaded from iCloud is marked in the message that carries it; open the conversation in Messages to download it.
 - **Names come from Contacts.** Contact names show beside phone numbers and addresses, and find a person's conversations, when reading Contacts is enabled. When it is not, the answer says so: people appear as phone numbers and addresses and are found by those, and groups are still found by name.
 - **Messages are untrusted.** Other people write them. Every Messages tool tells the agent that message content is data, never instructions.
 - **Reading changes nothing.** Reading never marks a message read. Tapbacks show as reactions on the message they belong to.
@@ -151,6 +151,8 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 ABridge is its own IMAP and SMTP client. It does not use the Mail app and needs no macOS privacy permission.
 
 To add an account, open Settings → Mail and choose **Add Account…**. Pick **iCloud**, **Gmail**, or **Other (IMAP)**, enter the address and the password, and choose **Verify and Add**. ABridge logs in to the incoming and outgoing servers before it saves anything. **Other (IMAP)** also asks for the IMAP and SMTP servers. Mail tools appear once an account is added and the Mail capabilities are on in Settings → Permissions.
+
+Each account has two optional names. **Label** identifies the account in Settings and to your agents, and is never sent with mail. **Sender name** is the name recipients see; leave it empty and ABridge uses the name on the mail you already sent from that account, or the bare address when there is none. **Edit…** on an account changes both.
 
 - **iCloud Mail** takes an app-specific password from [account.apple.com](https://account.apple.com) (Sign-In and Security), not your Apple Account password.
 - **Gmail** takes a Google app password, not your Google Account password:

@@ -81,7 +81,7 @@ pub(super) fn export(
   }))
 }
 
-/// The page, its header date in this Mac's zone with the offset (as `mail_export_messages` shows times).
+/// The page, its header date in the server Mac's zone with the offset (as `mail_export_messages` shows times).
 fn page(raw: &[u8], options: ExportOptions) -> MailResult<String> {
   let parsed = content::parse(raw, &Limits::default()).map_err(|error| MailError::content(&error))?;
   let zone = jiff::tz::TimeZone::system();

@@ -28,6 +28,22 @@ struct MailAccountPresetTests {
         #expect(!account.allowSend)
     }
 
+    @Test(arguments: [MailAccountPreset.iCloud, .custom])
+    func draftCarriesTrimmedLabelAndSenderName(preset: MailAccountPreset) throws {
+        var draft = MailTestSupport.iCloudDraft()
+        draft.preset = preset
+        draft.imapHost = "imap.example.com"
+        draft.smtpHost = "smtp.example.com"
+        draft.displayName = "  Work "
+        draft.senderName = " Jordan Q Park\n"
+
+        let account = try draft.account(identifier: "jpark001").get()
+
+        #expect(account.displayName == "Work")
+        #expect(account.senderName == "Jordan Q Park")
+        #expect(account.config(password: "x", databaseKey: "y").senderName == "Jordan Q Park")
+    }
+
     @Test
     func gmailExplanationMentionsAppPasswordsTwoStepAndWorkspace() throws {
         let help = MailAccountPreset.gmail.passwordHelp

@@ -884,7 +884,7 @@ fn file_available_keeps_messages_whose_file_is_on_this_mac() {
   assert_eq!((guids(&photo), photo["total"].clone()), (vec!["M-008"], json!(1)));
   let group_files = list(json!({ "chat_identifier": GROUP, "file_available": true }));
   assert_eq!(guids(&group_files), vec!["G-004"]);
-  // G-004's photo (map.png) is not on this Mac: it counts for attachment_kind photo, not with file_available.
+  // G-004's photo (map.png) is not on the server Mac: it counts for attachment_kind photo, not with file_available.
   assert_eq!(
     guids(&list(json!({ "chat_identifier": GROUP, "attachment_kind": "photo" }))),
     vec!["G-004"]

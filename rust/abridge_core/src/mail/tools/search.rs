@@ -191,7 +191,7 @@ pub(crate) fn base_query(arguments: &Value, kind: Option<&str>) -> MailResult<Se
 }
 
 /// Unix seconds of a bound: an instant with a numeric offset; a wall time with `time_zone`; or a `YYYY-MM-DD` day,
-/// starting at midnight in `time_zone`, else in this Mac's zone. A wall time without `time_zone` is refused: the
+/// starting at midnight in `time_zone`, else in the server Mac's zone. A wall time without `time_zone` is refused: the
 /// server's clock is not the caller's.
 pub(crate) fn date_bound(arguments: &Value, key: &str) -> MailResult<Option<i64>> {
   use crate::datetime::{self, EventDateInput};

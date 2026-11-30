@@ -132,6 +132,14 @@ final class MailAccountsStore {
         await update(account) { $0.allowSend = allowed }
     }
 
+    /// Saves the account's label and sender name, trimmed; an empty sender name inherits the name on sent mail.
+    func setNames(label: String, senderName: String, for account: MailAccount) async {
+        await update(account) {
+            $0.displayName = label.trimmingCharacters(in: .whitespacesAndNewlines)
+            $0.senderName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
     /// Restarts the server without the account, then deletes its Keychain items and its local
     /// cache. Mail on the server is untouched.
     func removeAccount(_ account: MailAccount) async {

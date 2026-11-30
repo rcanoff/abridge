@@ -40,7 +40,7 @@ macro_rules! compose_rules {
      original, so to, cc, and subject are refused; bcc is allowed. A forward (forward_message_identifier) needs \
      to, refuses subject (Fwd: is added), and carries the original's attachments unless include_attachments is \
      false. Reply and forward are exclusive. account is optional with one account, and for a reply or forward \
-     (the original's account is used). Attach files with attachment_paths (absolute paths on this Mac), whole \
+     (the original's account is used). Attach files with attachment_paths (absolute paths on the server Mac), whole \
      emails as .eml files with attach_message_identifiers, and other emails' files with \
      attach_attachment_identifiers; all attachments together may be about 18 MiB, and a larger set is refused \
      with the sizes (send several messages or share the files another way). Addresses are \
@@ -70,7 +70,9 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     provider: "mail",
     operation: "list_accounts",
     description: concat!(
-      "List the configured mail accounts: account_identifier, address, display_name, state (connecting, \
+      "List the configured mail accounts: account_identifier, address, display_name (the account's label in \
+       ABridge, never put on mail), sender_name (the name recipients see on mail composed from this account; \
+       absent when mail goes out as the bare address), state (connecting, \
        syncing, idle, offline, auth_failed, error), message_count (messages cached with their headers), \
        bodies_cached_count (messages whose body is cached too), sync_note while the first message list load is \
        running (from the first moment, so an empty account and one still loading differ) or bodies are still \
@@ -179,7 +181,7 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
        true: unread, flagged, answered, draft, has_attachments. has_quoted and has_signature say quoted history \
        or a signature was left out; include_quoted adds quoted (Markdown with its own > prefixes) and \
        signature. format eml (the raw source), html (a self-contained page with remote content blocked), or \
-       pdf saves a file in a private temporary folder on this Mac and returns kind, mime_type, file_path, \
+       pdf saves a file in a private temporary folder on the server Mac and returns kind, mime_type, file_path, \
        file_uri, and file_size instead; the files are removed after a day. remote_images (pdf only) loads the \
        message's https images as a mail client would: that contacts the senders' servers and can tell them the \
        mail was opened; plain-http images are not loaded. For several messages, one combined PDF, or a folder \
@@ -226,7 +228,7 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     provider: "mail",
     operation: "export_messages",
     description: concat!(
-      "Export many messages to files in a NEW folder on this Mac, for keeping, sending to someone (lawyers, an \
+      "Export many messages to files in a NEW folder on the server Mac, for keeping, sending to someone (lawyers, an \
        accountant), or consolidating into one PDF. Select with message_identifiers and/or thread_identifiers \
        (a thread is all its messages), or with search: an object of mail_search_messages arguments meaning \
        every message that matches (no paging; it must narrow by more than mailbox or account), never both. At \
@@ -245,7 +247,7 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
        lists number, date, sender, subject, message_identifier, file, and for a combined PDF of up to 100 \
        messages each one's pages (above 100, notes says page numbers are left out), plus saved attachment \
        files. Every time shown (PDF header, index, file names) is one zone with its UTC offset: time_zone, \
-       else the search's time_zone, else this Mac's. destination_directory is the absolute path of an \
+       else the search's time_zone, else the server Mac's. destination_directory is the absolute path of an \
        existing folder in the user's home (such as /Users/<name>/Desktop): the export becomes a new subfolder \
        there named title (or Mail export <date time>); an existing name is refused, never overwritten; files \
        are 0600 and folders 0700. Without it the export goes to a private temporary folder removed after a \
@@ -279,7 +281,7 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
        in the display name, one word a word of it), subject (words or a phrase in the subject; for the latest \
        receipts or invoices from someone use subject with from and sort newest), after and before (YYYY-MM-DD, \
        starting at midnight in \
-       time_zone or else this Mac's time zone; or an instant with a numeric offset or Z; or a wall time with \
+       time_zone or else the server Mac's time zone; or an instant with a numeric offset or Z; or a wall time with \
        time_zone; a time without an offset or time_zone is refused), unread, flagged, has_attachment, \
        attachment_kind (pdf, photo, document, text, audio, video, message, file; implies has_attachment). Trash \
        and junk are left out unless mailbox names them. sort relevance (default) puts the best matches first \
@@ -504,7 +506,7 @@ fn compose() -> Value {
     "reply_all": { "type": "boolean", "description": "With a reply: also address the original's other recipients." },
     "forward_message_identifier": identifier("Message to forward."),
     "include_attachments": { "type": "boolean", "description": "Forward only: include the original's attachments (default true)." },
-    "attachment_paths": string_list("Absolute paths of files on this Mac to attach."),
+    "attachment_paths": string_list("Absolute paths of files on the server Mac to attach."),
     "attach_message_identifiers": string_list("Messages to attach as .eml files, exactly as received (to pass whole emails on, for example to a lawyer)."),
     "attach_attachment_identifiers": string_list("Files of other emails to attach, by attachment_identifier (no export needed).")
   })
@@ -524,8 +526,8 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
         "subject": with_description(non_whitespace_string(), "Words (or a quoted phrase) that must appear in the subject of a message of the thread."),
         "unread_only": { "type": "boolean", "description": "Only threads with unread mail; without mailbox, searches all." },
         "attachment_kind": attachment_kind(),
-        "after": date_bound("Threads whose newest message in the listed mailboxes is on or after: YYYY-MM-DD (midnight in time_zone, else this Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
-        "before": date_bound("Threads whose newest message in the listed mailboxes is before: YYYY-MM-DD (midnight in time_zone, else this Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
+        "after": date_bound("Threads whose newest message in the listed mailboxes is on or after: YYYY-MM-DD (midnight in time_zone, else the server Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
+        "before": date_bound("Threads whose newest message in the listed mailboxes is before: YYYY-MM-DD (midnight in time_zone, else the server Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
         "time_zone": with_description(non_whitespace_string(), "IANA time zone (America/New_York) for bare dates and wall times in after and before."),
         "min_message_count": { "type": "integer", "minimum": 1, "description": "Only threads with at least this many messages in the whole thread; 2 finds conversations." },
         "include_body": include_body(),
@@ -582,7 +584,7 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
         "archive": { "type": "string", "enum": ["none", "zip"], "description": "zip also writes one .zip of the export. Defaults to none." },
         "destination_directory": with_description(non_whitespace_string(), "Absolute path of an existing folder in the user's home; the export becomes a new subfolder there. Defaults to a private temporary folder removed after a day."),
         "title": with_description(non_whitespace_string(), "Name of the export folder, the combined PDF, and the zip. Defaults to Mail export <date time>."),
-        "time_zone": with_description(non_whitespace_string(), "IANA time zone (America/New_York) for every time the export shows. Defaults to the search's time_zone, else this Mac's zone.")
+        "time_zone": with_description(non_whitespace_string(), "IANA time zone (America/New_York) for every time the export shows. Defaults to the search's time_zone, else the server Mac's zone.")
       }),
       &[],
     ),
@@ -594,8 +596,8 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
         "from": with_description(non_whitespace_string(), crate::mail::tools::selection::PARTY_RULE),
         "to": with_description(non_whitespace_string(), "Recipient (to, cc, bcc); same rules as from."),
         "subject": with_description(non_whitespace_string(), "Words (or a quoted phrase) that must appear in the subject. For the latest receipts or invoices from someone, pass subject (receipt, invoice) with from and sort newest rather than a query, which also matches mentions in bodies."),
-        "after": date_bound("On or after: YYYY-MM-DD (midnight in time_zone, else this Mac's zone), an instant with an offset or Z (2026-11-28T05:00:00Z), or a wall time with time_zone."),
-        "before": date_bound("Before: YYYY-MM-DD (midnight in time_zone, else this Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
+        "after": date_bound("On or after: YYYY-MM-DD (midnight in time_zone, else the server Mac's zone), an instant with an offset or Z (2026-11-28T05:00:00Z), or a wall time with time_zone."),
+        "before": date_bound("Before: YYYY-MM-DD (midnight in time_zone, else the server Mac's zone), an instant with an offset or Z, or a wall time with time_zone."),
         "time_zone": with_description(non_whitespace_string(), "IANA time zone (America/New_York) for bare dates and wall times in after and before."),
         "unread": { "type": "boolean" },
         "flagged": { "type": "boolean" },

@@ -132,7 +132,7 @@ pub(crate) struct AttachmentRow {
   pub uti: Option<String>,
   pub size: Option<u64>,
   pub kind: &'static str,
-  /// The file is on this Mac, inside the Messages folder, where `messages_get_attachment` can read it.
+  /// The file is on the server Mac, inside the Messages folder, where `messages_get_attachment` can read it.
   pub available: bool,
 }
 
@@ -205,7 +205,7 @@ pub(crate) fn attachment_kinds(
   }
 }
 
-/// Kinds of the attachments whose file is on this Mac, for every message or the messages of the given chats. The
+/// Kinds of the attachments whose file is on the server Mac, for every message or the messages of the given chats. The
 /// rule is the one behind `file_unavailable` and `messages_get_attachment`: a regular file inside the Messages
 /// folder. `transfer_state` is not used, since a file can be on disk whatever it says.
 pub(crate) fn available_attachment_kinds(

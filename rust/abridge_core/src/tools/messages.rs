@@ -24,7 +24,7 @@ macro_rules! message_shape {
   () => {
     "Each message: message_identifier, date (the server Mac's local wall time with a numeric offset, not the \
      caller's), from_me, sender {handle, name}, text, attachments [{attachment_identifier, title, kind (photo, pdf, \
-     audio, video, document, text, file), mime_type, size, file_unavailable (true when the file is not on this Mac, \
+     audio, video, document, text, file), mime_type, size, file_unavailable (true when the file is not on the server Mac, \
      usually not downloaded from iCloud: messages_get_attachment cannot read it)}], reactions [{kind (love, like, \
      dislike, laugh, emphasis, question, emoji with emoji), sender or from_me}] (tapbacks are folded in, never \
      separate messages), reply_to (message_identifier of the thread's first message), edited, unsent, service \
@@ -60,7 +60,7 @@ macro_rules! message_filters {
      handle (any format) or a contact whose name matches; from_me true keeps only yours, false only received ones. \
      attachment_kind (photo, pdf, audio, video, document, text, file, or any) keeps messages with such an \
      attachment; file_available true keeps only messages with such an attachment (any, without attachment_kind) \
-     whose file is on this Mac, so messages_get_attachment can read it. total counts every message matching the \
+     whose file is on the server Mac, so messages_get_attachment can read it. total counts every message matching the \
      filters; next_offset is set while more remain."
   };
 }
@@ -132,7 +132,7 @@ pub(super) const MESSAGES_TOOLS: [ToolDefinition; 5] = [
     operation: "get_attachment",
     description: concat!(
       "Read one attachment by attachment_identifier, from a message's attachments. An attachment marked \
-       file_unavailable cannot be fetched (its file is not on this Mac; Messages has not downloaded it): pick one \
+       file_unavailable cannot be fetched (its file is not on the server Mac; Messages has not downloaded it): pick one \
        without the mark, or list with file_available true. format: markdown (default) returns content: text of \
        documents, PDFs, and text files (converted locally; files over 50 MiB are not read, extraction_too_large), \
        or Vision text of a photo or an image-only PDF; image returns a viewable JPEG (page selects a PDF page, \
@@ -252,7 +252,7 @@ fn message_filters(mut properties: Value) -> Value {
       "file_available".into(),
       json!({
         "type": "boolean",
-        "description": "true: only messages with an attachment (of attachment_kind, when given) whose file is on this Mac."
+        "description": "true: only messages with an attachment (of attachment_kind, when given) whose file is on the server Mac."
       }),
     );
   }
@@ -321,7 +321,7 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
           "minItems": 1,
           "maxItems": 10,
           "items": non_whitespace_string(),
-          "description": "Absolute paths of files on this Mac, each sent as its own message after the text."
+          "description": "Absolute paths of files on the server Mac, each sent as its own message after the text."
         }
       }),
       &[],

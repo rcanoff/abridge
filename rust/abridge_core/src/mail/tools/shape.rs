@@ -92,6 +92,7 @@ pub(crate) fn account(account: &MailAccount) -> Value {
   put(&mut object, "account_identifier", json!(account.identifier()));
   put(&mut object, "address", json!(account.address()));
   put(&mut object, "display_name", json!(account.display_name()));
+  put(&mut object, "sender_name", json!(account.sender_name()));
   put(&mut object, "state", json!(state_word(status.state)));
   object.insert("message_count".into(), json!(status.message_count));
   object.insert("bodies_cached_count".into(), json!(status.indexed_count));

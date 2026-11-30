@@ -288,6 +288,29 @@ impl Store {
     )
   }
 
+  /// The name on the newest message in the Sent-role mailbox whose From is one of the owner's addresses
+  /// ([`Store::set_owner_addresses`]), skipping empty names; `None` when there is none.
+  ///
+  /// # Errors
+  /// Database errors.
+  pub fn own_sender_name(&self) -> StoreResult<Option<String>> {
+    Ok(
+      self
+        .conn
+        .prepare_cached(
+          "SELECT trim(a.name) FROM mailboxes mb \
+           JOIN locations l ON l.mailbox_id = mb.id AND l.deleted = 0 \
+           JOIN messages m ON m.id = l.message_id AND m.orphaned_at IS NULL \
+           JOIN message_addresses a ON a.message_id = m.id AND a.kind = 0 \
+           JOIN owner_addresses o ON o.address = lower(trim(a.address)) \
+           WHERE mb.role = ?1 AND trim(coalesce(a.name, '')) <> '' \
+           ORDER BY m.date DESC, m.id DESC LIMIT 1",
+        )?
+        .query_row(params![MailboxRole::Sent.as_str()], |row| row.get(0))
+        .optional()?,
+    )
+  }
+
   /// Queued operations due at `now` (Unix seconds), oldest first.
   ///
   /// # Errors

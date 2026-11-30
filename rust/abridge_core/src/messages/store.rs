@@ -68,7 +68,7 @@ fn open_read_only(path: &Path) -> Result<Connection, MessagesError> {
   if !path.exists() {
     return Err(MessagesError::new(
       "messages_store_not_found",
-      "the Messages store (~/Library/Messages/chat.db) was not found; Messages has not been set up on this Mac",
+      "the Messages store (~/Library/Messages/chat.db) was not found; Messages has not been set up on the server Mac",
     ));
   }
   let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)

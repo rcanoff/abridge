@@ -126,6 +126,7 @@ fn account() -> MailAccountConfig {
     identifier: "acct0001".into(),
     address: "jpark@example.com".into(),
     display_name: "Jordan Park".into(),
+    sender_name: String::new(),
     imap_host: "imap.example.com".into(),
     imap_port: 993,
     smtp_host: "smtp.example.com".into(),

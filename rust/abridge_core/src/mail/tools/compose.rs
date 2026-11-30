@@ -1,5 +1,5 @@
 //! Composing a draft or a message to send from tool arguments: a new message, a reply (recipients from the
-//! original), or a forward (the original's text and, by default, its attachments), with files from this Mac.
+//! original), or a forward (the original's text and, by default, its attachments), with files from the server Mac.
 //! Nothing is saved or sent here; every error says so.
 
 mod attached;
@@ -64,7 +64,7 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
   )?);
   let limits = Limits::default();
   let mut outgoing = Outgoing {
-    from: Address::new(Some(account.display_name()), account.address()),
+    from: Address::new(account.sender_name().as_deref(), account.address()),
     bcc: bcc.clone(),
     body_markdown: body.to_owned(),
     attachments,

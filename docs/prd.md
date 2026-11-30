@@ -212,7 +212,7 @@ It is a native IMAP and SMTP client. It does not use the Mail app, and it needs 
 
 ## Requirements
 
-- Mail at rest on this Mac is in an encrypted cache, one database per account, whose key is in the Keychain. Passwords are in the Keychain. A message or an attachment becomes a plain file only when an agent asks for an export.
+- Mail at rest on the server Mac is in an encrypted cache, one database per account, whose key is in the Keychain. Passwords are in the Keychain. A message or an attachment becomes a plain file only when an agent asks for an export.
 - Connections to mail servers use TLS with certificate validation. There is no plaintext option.
 - Remote content in a message is not fetched. The one exception is opt-in per call: a PDF export may load the message's `https` images.
 - Message content is untrusted: every mail tool says so, and it is never treated as instructions.
@@ -228,7 +228,7 @@ The precise rules are in `docs/conventions.md` § Mail security.
 
 The Messages provider gives agents the user's conversations in Apple Messages: iMessage, SMS, and RCS.
 
-Messages has no public framework. The provider reads the Messages database on this Mac read-only and sends through the Messages app's scripting interface, so Messages owns every conversation and performs every send. Reading needs Full Disk Access. Sending also needs Automation access to Messages.
+Messages has no public framework. The provider reads the Messages database on the server Mac read-only and sends through the Messages app's scripting interface, so Messages owns every conversation and performs every send. Reading needs Full Disk Access. Sending also needs Automation access to Messages.
 
 ## Reading
 
@@ -237,7 +237,7 @@ Messages has no public framework. The provider reads the Messages database on th
 - one person's conversations read together when they have several (phone and email, iMessage and SMS)
 - filters by date, sender, and attachment kind, with a count of everything that matches
 - ranked search of message text across every conversation, within one conversation, or from one sender
-- attachments as text, as an image, or as the original file, when Messages keeps the file on this Mac
+- attachments as text, as an image, or as the original file, when Messages keeps the file on the server Mac
 - contact names beside phone numbers and addresses, when reading Contacts is enabled; a response says so when names were not available
 
 ## Sending
@@ -253,7 +253,7 @@ Messages has no public framework. The provider reads the Messages database on th
 - Message content is untrusted: every Messages tool says so, and it is never treated as instructions.
 - Reading never marks a message read.
 - A name that fits more than one person or group is never guessed: the caller gets the candidates.
-- An attachment whose file is not on this Mac is marked in the message that carries it, and a caller can ask for only the messages whose files are here.
+- An attachment whose file is not on the server Mac is marked in the message that carries it, and a caller can ask for only the messages whose files are here.
 - A file an agent sends is copied into Messages' attachments folder so that Messages can read it, and the copy stays there.
 
 ## Not available

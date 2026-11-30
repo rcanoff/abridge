@@ -91,16 +91,17 @@ fn handle_initialize(id: Option<Value>, _params: Value, state: &McpState) -> Res
     return StatusCode::NO_CONTENT.into_response();
   };
 
+  let listed: Vec<&str> = listed_tools(state).iter().map(|tool| tool.name).collect();
   let result = serde_json::json!({
     "protocolVersion": PROTOCOL_VERSION,
     "capabilities": { "tools": {} },
     "serverInfo": {
       "name": SERVER_NAME,
+      "title": "ABridge",
+      "description": instructions::server_description(&listed),
       "version": state.app_version
     },
-    "instructions": instructions::server_instructions(
-      &listed_tools(state).iter().map(|tool| tool.name).collect::<Vec<_>>()
-    )
+    "instructions": instructions::server_instructions(&listed)
   });
 
   state.audit_store.record(EVENT_MCP_INITIALIZE, None, true, None);

@@ -1,4 +1,4 @@
-//! Files from this Mac attached to outgoing mail: absolute paths, regular files only, bounded size, MIME type from
+//! Files from the server Mac attached to outgoing mail: absolute paths, regular files only, bounded size, MIME type from
 //! the content's signature, else the extension (the shared `attachment::sniff`).
 
 use std::io::Read;
@@ -33,7 +33,9 @@ fn read_attachment(text: &str) -> MailResult<OutgoingAttachment> {
   let unreadable = |reason: &dyn std::fmt::Display| {
     MailError::new(
       "attachment_unreadable",
-      format!("cannot read {text:?} ({reason}); pass the absolute path of a readable file on this Mac. {NOTHING}"),
+      format!(
+        "cannot read {text:?} ({reason}); pass the absolute path of a readable file on the server Mac. {NOTHING}"
+      ),
     )
   };
   if !path.is_absolute() {

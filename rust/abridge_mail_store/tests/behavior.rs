@@ -1021,3 +1021,70 @@ fn sync_state_and_outbox_round_trip() {
   store.complete_operation(id).unwrap();
   assert!(store.due_operations(i64::MAX, 10).unwrap().is_empty());
 }
+
+#[test]
+fn own_sender_name_is_the_newest_named_owner_in_sent() {
+  let mut fixture = open();
+  let store = &mut fixture.store;
+  let (inbox, _, sent) = standard_mailboxes(store);
+  store.set_owner_addresses(&["jpark@example.com".to_owned()]).unwrap();
+  assert_eq!(store.own_sender_name().unwrap(), None);
+  let named = |name: Option<&str>, address: &str| abridge_mail_store::Address {
+    name: name.map(str::to_owned),
+    address: address.to_owned(),
+  };
+  store
+    .apply_delta(
+      sent.id,
+      &delta(
+        1,
+        vec![
+          new_message(1, envelope("s1@example.com", "Old", BASE_DATE, jordan(), riley())),
+          new_message(
+            2,
+            envelope(
+              "s2@example.com",
+              "New",
+              BASE_DATE + DAY,
+              named(Some("Jordan A Park"), "JPark@example.com"),
+              riley(),
+            ),
+          ),
+          new_message(
+            3,
+            envelope(
+              "s3@example.com",
+              "Bare",
+              BASE_DATE + 2 * DAY,
+              named(Some("  "), "jpark@example.com"),
+              riley(),
+            ),
+          ),
+          new_message(
+            4,
+            envelope("s4@example.com", "Other", BASE_DATE + 3 * DAY, riley(), jordan()),
+          ),
+        ],
+      ),
+    )
+    .unwrap();
+  store
+    .apply_delta(
+      inbox.id,
+      &delta(
+        1,
+        vec![new_message(
+          1,
+          envelope(
+            "i1@example.com",
+            "In",
+            BASE_DATE + 4 * DAY,
+            named(Some("Jordan Inbox"), "jpark@example.com"),
+            riley(),
+          ),
+        )],
+      ),
+    )
+    .unwrap();
+  assert_eq!(store.own_sender_name().unwrap().as_deref(), Some("Jordan A Park"));
+}

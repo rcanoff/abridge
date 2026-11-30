@@ -1,6 +1,6 @@
 //! The time convention of an export and its Markdown index. Every time an export shows (the PDF header block, the
 //! index, file names) is the same instant in one zone: the `time_zone` argument, else the `search`'s `time_zone`,
-//! else this Mac's zone, always with its numeric offset (`2026-11-27 14:50 -05:00`).
+//! else the server Mac's zone, always with its numeric offset (`2026-11-27 14:50 -05:00`).
 
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -9,7 +9,7 @@ use serde_json::Value;
 use super::args::{self, invalid};
 use crate::mail::error::MailResult;
 
-/// The export's zone: `time_zone`, else `search.time_zone`, else this Mac's.
+/// The export's zone: `time_zone`, else `search.time_zone`, else the server Mac's.
 pub(crate) fn zone(arguments: &Value) -> MailResult<TimeZone> {
   let named = args::string(arguments, "time_zone").or_else(|| {
     arguments

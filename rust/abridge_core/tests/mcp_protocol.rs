@@ -140,6 +140,11 @@ fn mcp_initialize_reports_app_version() {
   assert_eq!(status, 200);
   let envelope: Value = serde_json::from_str(&resp).expect("json");
   assert_eq!(envelope["result"]["serverInfo"]["version"], APP_VERSION);
+  assert_eq!(envelope["result"]["serverInfo"]["title"], "ABridge");
+  assert_eq!(
+    envelope["result"]["serverInfo"]["description"],
+    "Turned on in ABridge: Reminders."
+  );
 }
 
 #[test]
