@@ -20,7 +20,15 @@ pub(crate) const SEND_SCRIPT: &str = r#"function run(argv) {
       var account = null;
       var accounts = app.accounts();
       for (var i = 0; i < accounts.length; i++) {
-        if (String(accounts[i].serviceType()) === wanted && accounts[i].enabled()) {
+        var serviceType;
+        try {
+          serviceType = accounts[i].serviceType();
+        } catch (error) {
+          // Messages can fail to describe one account even when the next one works.
+          if (error.errorNumber === -10000) continue;
+          throw error;
+        }
+        if (String(serviceType) === wanted && accounts[i].enabled()) {
           account = accounts[i];
           break;
         }
@@ -28,8 +36,8 @@ pub(crate) const SEND_SCRIPT: &str = r#"function run(argv) {
       if (!account) {
         return JSON.stringify({ok: false, phase: 'not_started', number: 0, reason: 'no_account', sent: 0});
       }
-      var known = account.participants.whose({handle: request.to})();
-      target = known.length > 0 ? known[0] : account.participants.byName(request.to);
+      // Messages can resolve a handle directly even when enumerating participants fails.
+      target = account.participants.byName(request.to);
     }
     if (request.text) {
       phase = 'dispatch_started';
