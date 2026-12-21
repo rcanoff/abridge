@@ -224,6 +224,27 @@ struct ScriptedAppCapabilityGateTests {
         let sent = try #require(await harness.mock.lastEnabledCapabilities)
         #expect(Set(sent) == ["diagnostics.read", "vision.barcodes"])
     }
+
+    @Test
+    @MainActor
+    func revokingExperimentalAccessDropsBothAppsDespiteMacGrantsAndKeepsOtherTools() async throws {
+        let harness = try await makeGrantLossHarness(app: .messages, label: "experimental", alsoEnableNotes: true)
+        let permissions = harness.permissions
+        permissions.setProviderEnabled(true, for: .vision)
+        let grant = accessGrant(fullDiskAccess: .granted, automation: .granted)
+        await apply(grant, for: .messages, to: harness.settingsStore)
+        #expect(try await capabilityIDs(of: .messages, sentBy: harness.mock).contains("messages.send"))
+        #expect(try await capabilityIDs(of: .notes, sentBy: harness.mock).contains("notes.read"))
+        permissions.appSettings.experimentalFeaturesEnabled = false
+        await apply(grant, for: .messages, to: harness.settingsStore)
+        let sent = try #require(await harness.mock.lastEnabledCapabilities)
+        #expect(Set(sent) == ["diagnostics.read", "vision.barcodes"])
+        #expect(!permissions.requiresAppleNotesAccess)
+        #expect(!permissions.requiresAppleMessagesAccess)
+        permissions.appSettings.experimentalFeaturesEnabled = true
+        await apply(grant, for: .messages, to: harness.settingsStore)
+        #expect(try await capabilityIDs(of: .messages, sentBy: harness.mock).contains("messages.send"))
+    }
 }
 
 /// Which scripted app a grant-loss scenario exercises.
@@ -298,6 +319,7 @@ private func makeGrantLossHarness(
     defaults.removePersistentDomain(forName: suiteName)
     let appSettings = AppSettings(defaults: defaults)
     appSettings.mcpEnabled = true
+    appSettings.experimentalFeaturesEnabled = true
     var capabilities = app.capabilities
     if alsoEnableNotes {
         capabilities += CapabilityCatalog.notesCapabilities
@@ -308,13 +330,7 @@ private func makeGrantLossHarness(
     await mock.setRefreshResult(.running)
     let serverStore = ServerStore(serverService: mock)
     await serverStore.startServer(port: 3020, enabledCapabilities: [])
-    let settingsStore = TestStores.settingsStore(
-        appSettings: appSettings,
-        serverStore: serverStore,
-        fullDiskAccessService: MockFullDiskAccessService(),
-        notesAutomationService: MockAutomationService(),
-        messagesAutomationService: MockAutomationService()
-    )
+    let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
     return GrantLossHarness(
         settingsStore: settingsStore,
         mock: mock,

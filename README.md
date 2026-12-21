@@ -48,7 +48,7 @@ Both options install the same signed and notarized app. Manage automatic updates
 ## Connect your MCP client
 
 1. Open ABridge and choose **Start server**. If you already use ABridge, open **Overview** from the menu bar. Keep the app open while using it.
-2. Choose the apps you want your agent to read. For example, grant access to Reminders and Calendars, then choose which lists and calendars to share. Neither requires Full Disk Access. You can skip setup and change these choices later in **Permissions**.
+2. Choose apps to share. **Read-only** is the default for new apps. Choose **Full access** before turning on an app to allow all its tools, or open the app to choose individual tools. Calendars and Reminders still require you to choose calendars and lists. To share Notes or Messages, turn on **Allow experimental features** during setup or in **Settings → Experimental**.
 3. Choose your agent during setup or use **Overview → Add agent**. ABridge supports OMP, Claude Code, Codex, Grok, Pi, Hermes, OpenClaw, and Antigravity. For other clients, use the [manual settings](#any-other-client).
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
 5. Reconnect your agent, then choose **Continue** to check for a new authenticated connection from that agent. **Overview** shows which agents have connected since the server started, not a live socket count. **Activity** lets you filter and clear recent events.
@@ -88,8 +88,8 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 ## Privacy and permissions
 
 - **Local server.** ABridge listens only on `127.0.0.1` and requires a bearer token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
-- **Your choice of tools.** New apps start read-only. In **Permissions**, turn off an app without losing its tool choices, or use **Use read-only** to remove changes, including from paused apps. New calendars and lists stay private if you share only a selection. Cross-app search includes only sources with search enabled.
-- **Notes and Messages.** Reading either requires Full Disk Access. Editing notes or sending messages also requires Automation permission for the respective app. [Sending messages](#messages) is off by default.
+- **Your choice of tools.** In **Permissions** and **Experimental**, the shortcuts apply only to apps on that page. **Allow full access** enables all tools for apps that are on. **Use read-only** removes actions from enabled and paused apps without removing analysis tools. Neither changes calendar or list selections, macOS permissions, or Mail account settings. All Vision tools are read-only; only Barcodes starts on. Maps navigation opens directions on your Mac.
+- **Notes and Messages.** These experimental apps are off by default, including after upgrading. Turning off experimental features pauses both without erasing your choices. Review the saved tools shown in **Settings → Experimental** before turning them back on. Reading either app needs Full Disk Access. Editing notes or sending messages also requires Automation permission for the respective app.
 - **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Changes and sending are separate switches, both off by default for each account.
 
 ## MCP tools
@@ -148,19 +148,19 @@ Mail search is stricter with short words: a plain term under 5 characters must s
 
 ### Notes
 
-Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. Reads need **Full Disk Access**; writes also need **Automation** access to Notes. Settings → Permissions shows both.
+Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. Reads need **Full Disk Access**; writes also need **Automation** access to Notes. Settings → Experimental shows both.
 
 Deleting a note moves it to Recently Deleted; ABridge never erases notes. `notes_update_note` refuses, and changes nothing, when replacing the body would drop a checklist, a file, or a locked note's content.
 
 ### Messages
 
-Apple Messages has no public framework either. ABridge reads its database (`chat.db`) read-only and sends through the Messages app, so Messages owns every conversation. Reading and search need **Full Disk Access**; sending also needs **Automation** access to Messages. Settings → Permissions shows both on the Messages card.
+Apple Messages has no public framework either. ABridge reads its database (`chat.db`) read-only and sends through the Messages app, so Messages owns every conversation. Reading and search need **Full Disk Access**; sending also needs **Automation** access to Messages. Settings → Experimental shows both on the Messages card.
 
 <details>
 <summary>Sending, attachments, delivery status, and limitations</summary>
 
 - **What agents can do.** List your conversations, read one by the person's or group's name, count or filter its messages by date, sender, and attachment kind, search message text across every conversation, open an attachment as text, as an image, or as the original file, and, once you allow it, send text and files.
-- **Sending is off until you turn it on.** Turning Messages on for the first time enables reading and search only. To let agents send, select **Send** under **Permissions → Messages** and grant Automation access.
+- **Sending is off by default.** Choose **Allow sending** under **Experimental → Messages**, or select **Full access** before enabling Messages during setup. Grant Automation access to send.
 - **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
 - **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
 - **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. An attachment Messages has not downloaded from iCloud is marked in the message that carries it; open the conversation in Messages to download it.

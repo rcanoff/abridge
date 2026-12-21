@@ -8,6 +8,7 @@ final class AppSettings {
         static let mcpPort = "mcpPort"
         static let mcpEnabled = "mcpEnabled"
         static let usageLoggingEnabled = "usageLoggingEnabled"
+        static let experimentalFeaturesEnabled = "experimentalFeaturesEnabled"
         static let launchAtLogin = "launchAtLogin"
         static let savedCapabilityIDs = "savedCapabilityIDs"
         static let pausedCapabilityIDs = "pausedCapabilityIDs"
@@ -21,6 +22,7 @@ final class AppSettings {
     var hasSavedConfiguration: Bool {
         [
             Keys.mcpPort, Keys.mcpEnabled, Keys.usageLoggingEnabled, Keys.launchAtLogin,
+            Keys.experimentalFeaturesEnabled,
             Keys.savedCapabilityIDs, Keys.useKeychainForAPIKey, Keys.appIconMode, Keys.mailAccounts,
         ].contains { defaults.object(forKey: $0) != nil }
     }
@@ -43,6 +45,14 @@ final class AppSettings {
         didSet {
             guard usageLoggingEnabled != oldValue else { return }
             defaults.set(usageLoggingEnabled, forKey: Keys.usageLoggingEnabled)
+        }
+    }
+
+    var experimentalFeaturesEnabled: Bool {
+        didSet {
+            guard experimentalFeaturesEnabled != oldValue else { return }
+            defaults.set(experimentalFeaturesEnabled, forKey: Keys.experimentalFeaturesEnabled)
+            refreshActiveCapabilities()
         }
     }
 
@@ -70,10 +80,23 @@ final class AppSettings {
     private(set) var savedCapabilityIDs: Set<String> {
         didSet {
             defaults.set(Array(savedCapabilityIDs), forKey: Keys.savedCapabilityIDs)
+            refreshActiveCapabilities()
         }
     }
 
-    /// Only active IDs go to the server. An empty paused selection means the user removed every tool.
+    /// Keep the user's choices across opt-out, but never publish them without consent.
+    private(set) var activeCapabilityIDs = Set<String>()
+
+    private static let experimentalIDs = Set(
+        ProviderPermissionKind.experimentalApps.flatMap { $0.shippedCapabilities.map(\.id) }
+    )
+
+    private func refreshActiveCapabilities() {
+        activeCapabilityIDs = experimentalFeaturesEnabled
+            ? savedCapabilityIDs : savedCapabilityIDs.subtracting(Self.experimentalIDs)
+    }
+
+    /// An empty paused selection means the user removed every tool.
     var pausedCapabilityIDs: [String: [String]] {
         didSet {
             guard pausedCapabilityIDs != oldValue else { return }
@@ -101,6 +124,7 @@ final class AppSettings {
             mcpPort = 3020
         }
         mcpEnabled = defaults.bool(forKey: Keys.mcpEnabled)
+        experimentalFeaturesEnabled = defaults.bool(forKey: Keys.experimentalFeaturesEnabled)
         if defaults.object(forKey: Keys.usageLoggingEnabled) != nil {
             usageLoggingEnabled = defaults.bool(forKey: Keys.usageLoggingEnabled)
         } else {
@@ -123,10 +147,16 @@ final class AppSettings {
 
         mailAccounts = defaults.data(forKey: Keys.mailAccounts)
             .flatMap { try? JSONDecoder().decode([MailAccount].self, from: $0) } ?? []
+        refreshActiveCapabilities()
     }
 
     func saveCapabilityIDs(_ ids: Set<String>) {
-        savedCapabilityIDs = ids
+        if experimentalFeaturesEnabled {
+            savedCapabilityIDs = ids
+        } else {
+            savedCapabilityIDs = ids.subtracting(Self.experimentalIDs)
+                .union(savedCapabilityIDs.intersection(Self.experimentalIDs))
+        }
     }
 
     var enabledMCPCapabilityIDs: [String] {
@@ -162,13 +192,13 @@ final class AppSettings {
 
     var enabledNotesCapabilityIDs: [String] {
         CapabilityCatalog.notesCapabilities
-            .filter { $0.shipped && savedCapabilityIDs.contains($0.id) }
+            .filter { $0.shipped && activeCapabilityIDs.contains($0.id) }
             .map(\.capabilityID)
     }
 
     var enabledMessagesCapabilityIDs: [String] {
         CapabilityCatalog.messagesCapabilities
-            .filter { $0.shipped && savedCapabilityIDs.contains($0.id) }
+            .filter { $0.shipped && activeCapabilityIDs.contains($0.id) }
             .map(\.capabilityID)
     }
 

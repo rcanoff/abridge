@@ -93,6 +93,8 @@ struct AgentConnectionView: View {
                 Label { Text(agent.label) } icon: { AgentLogo(agent: agent, size: 18) }
                     .tag(agent)
             }
+        } currentValueLabel: {
+            Text(harness.label)
         }
         HStack(alignment: .top) {
             Image(systemName: "terminal").foregroundStyle(.tint)

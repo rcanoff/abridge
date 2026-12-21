@@ -42,14 +42,13 @@ struct SetupGuide: View {
                 welcome
             case .apps:
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Which apps can your agent read?").font(.title2.bold())
-                    Text("Choose an app to review access. Changes take effect when you enable it.")
+                    Text("Which apps can your agent use?").font(.title2.bold())
+                    Text("Open an app to review its tools. You can change these choices later in Settings.")
                         .foregroundStyle(.secondary)
                     PermissionsSettingsView(
                         permissionsStore: permissions, settingsStore: settings, appStore: app,
-                        calendarSharingStore: calendars, readOnlySetup: true
+                        calendarSharingStore: calendars, page: .setup
                     )
-                    .scrollContentBackground(.hidden)
                 }
                 HStack {
                     Button("Back") { move(.start) }

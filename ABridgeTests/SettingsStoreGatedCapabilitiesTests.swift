@@ -212,4 +212,39 @@ struct SettingsStoreGatedCapabilitiesTests {
         )
         #expect(await mock.lastEnabledCapabilities == ["diagnostics.read", "corelocation.read"])
     }
+
+    @Test
+    @MainActor
+    func launchAndPermissionRepairRespectExperimentalConsentOnUpgrade() async throws {
+        let suite = "SettingsStoreTests.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["messages-send", "notes-read", "mapkit-search"], forKey: "savedCapabilityIDs")
+        let appSettings = AppSettings(defaults: defaults)
+        appSettings.mcpEnabled = true
+        let disk = MockFullDiskAccessService()
+        disk.status = .granted
+        let automation = MockAutomationService()
+        automation.status = .granted
+        let mock = MockServerService()
+        let settings = TestStores.settingsStore(
+            appSettings: appSettings, serverStore: ServerStore(serverService: mock),
+            fullDiskAccessService: disk, notesAutomationService: automation, messagesAutomationService: automation
+        )
+        await settings.performLaunchRestoreIfNeeded()
+        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read", "mapkit.search"])
+        settings.reviewPermissions(for: .messages)
+        #expect(settings.selectedTab == .experimental)
+        #expect(settings.focusedProvider == nil)
+        appSettings.experimentalFeaturesEnabled = true
+        await settings.restartServer()
+        let tools = try #require(await mock.lastEnabledCapabilities)
+        #expect(Set(tools) == ["diagnostics.read", "mapkit.search", "notes.read", "messages.send"])
+        settings.reviewPermissions(for: .notes)
+        #expect(settings.selectedTab == .experimental)
+        #expect(settings.focusedProvider == .notes)
+        settings.reviewPermissions(for: .contacts)
+        #expect(settings.selectedTab == .permissions)
+        #expect(settings.focusedProvider == .contacts)
+    }
 }

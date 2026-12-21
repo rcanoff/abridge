@@ -4,6 +4,7 @@ import Observation
 enum SettingsTab: String, CaseIterable, Identifiable {
     case overview = "Overview"
     case permissions = "Permissions"
+    case experimental = "Experimental"
     case mail = "Mail"
     case activity = "Activity"
     case mcp = "MCP Server"
@@ -22,7 +23,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 @MainActor
 final class SettingsStore {
     var selectedTab: SettingsTab = .overview {
-        didSet { if selectedTab != .permissions { focusedProvider = nil } }
+        didSet { if selectedTab != oldValue { focusedProvider = nil } }
     }
 
     private(set) var focusedProvider: ProviderPermissionKind?
@@ -109,8 +110,9 @@ final class SettingsStore {
     }
 
     func reviewPermissions(for kind: ProviderPermissionKind? = nil) {
-        focusedProvider = kind
-        selectedTab = .permissions
+        let experimental = kind?.isExperimental == true
+        selectedTab = experimental ? .experimental : .permissions
+        focusedProvider = experimental && !appSettings.experimentalFeaturesEnabled ? nil : kind
     }
 
     func applyUsageLoggingChange(_ enabled: Bool) async {
@@ -233,14 +235,15 @@ final class SettingsStore {
     }
 
     private var serverEnabledCapabilities: [String] {
-        appSettings.serverEnabledMCPCapabilityIDs(
+        let experimental = appSettings.experimentalFeaturesEnabled
+        return appSettings.serverEnabledMCPCapabilityIDs(
             remindersAuthorized: permissionService.currentStatus().grantsReadAccess,
             eventsAuthorized: eventsPermissionService.currentStatus().grantsReadAccess,
             contactsAuthorized: contactsPermissionService.currentStatus().grantsReadAccess,
             locationAuthorized: locationPermissionService.currentStatus().grantsReadAccess,
-            fullDiskAccessGranted: fullDiskAccessService.currentStatus().grantsAccess,
-            notesAutomationDenied: notesAutomationService.currentStatus() != .granted,
-            messagesAutomationDenied: messagesAutomationService.currentStatus() != .granted
+            fullDiskAccessGranted: experimental && fullDiskAccessService.currentStatus().grantsAccess,
+            notesAutomationDenied: !experimental || notesAutomationService.currentStatus() != .granted,
+            messagesAutomationDenied: !experimental || messagesAutomationService.currentStatus() != .granted
         )
     }
 

@@ -12,6 +12,7 @@ struct AppSettingsNotesTests {
         defaults.removePersistentDomain(forName: suiteName)
 
         let appSettings = AppSettings(defaults: defaults)
+        appSettings.experimentalFeaturesEnabled = true
         let notesIDs = Set(CapabilityCatalog.notesCapabilities.map(\.id))
         appSettings.saveCapabilityIDs(notesIDs)
 

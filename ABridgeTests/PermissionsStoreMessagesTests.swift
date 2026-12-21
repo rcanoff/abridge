@@ -48,6 +48,7 @@ struct PermissionsStoreMessagesTests {
         defaults.removePersistentDomain(forName: suiteName)
         let send = try settingsID(for: "messages.send")
         let store = PermissionsStore(appSettings: AppSettings(defaults: defaults))
+        store.appSettings.experimentalFeaturesEnabled = true
 
         store.setProviderEnabled(true, for: .messages)
         store.setChecked(true, for: send)
@@ -128,7 +129,9 @@ struct PermissionsStoreMessagesTests {
     private func isolatedStore(_ suiteName: String) throws -> PermissionsStore {
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
-        return PermissionsStore(appSettings: AppSettings(defaults: defaults))
+        let settings = AppSettings(defaults: defaults)
+        settings.experimentalFeaturesEnabled = true
+        return PermissionsStore(appSettings: settings)
     }
 
     private func settingsID(for capabilityID: String) throws -> String {

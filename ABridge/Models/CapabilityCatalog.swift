@@ -31,7 +31,7 @@ enum CapabilityCatalog {
     private static let all: [SettingsCapabilityDefinition] = listSettingsCapabilities()
 
     /// New capabilities require explicit selection until reviewed for this preset.
-    static let readOnlyCapabilityIDs: Set<String> = [
+    static let defaultCapabilityIDs: Set<String> = [
         "eventkit.reminders.read", "eventkit.reminders.search",
         "eventkit.calendars.read", "eventkit.events.read", "eventkit.events.search",
         "contacts.read", "contacts.search", "notes.read", "notes.search",
@@ -39,6 +39,9 @@ enum CapabilityCatalog {
         "mapkit.search", "mapkit.geocode", "mapkit.routing", "mapkit.read",
         "corelocation.read", "vision.barcodes",
     ]
+
+    /// Analysis is read-only, but OCR, document and face analysis still require explicit selection.
+    static let readOnlyCapabilityIDs = defaultCapabilityIDs.union(["vision.text", "vision.document", "vision.faces"])
 
     private static func definitions(in group: String) -> [CapabilityDefinition] {
         all.filter { $0.group == group }.map(CapabilityDefinition.init)

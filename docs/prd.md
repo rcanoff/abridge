@@ -314,7 +314,8 @@ Its responsibilities include:
 | Tab | Purpose |
 |-----|---------|
 | **Overview** | Live server controls, recent authenticated agents, app access and permission repair. New users can start the server, choose apps, connect an agent and verify a new handshake. |
-| **Permissions** | Per-app tools, read-only defaults, pause and restore, Apple grants, and calendar and reminder list scope |
+| **Permissions** | Per-app tools, read-only or full access during setup, pause and restore, Apple grants, and calendar and reminder list scope |
+| **Experimental** | Opt in to Messages and Notes during setup or later. Upgrading pauses existing access until you opt in. |
 | **Mail** | Accounts: add with the iCloud or Gmail preset or a custom host, sync status, switches for changes and for sending, change password, remove |
 | **Activity** | Recent events, success and failure filters, recovery links, recording, copy and clear |
 | **MCP Server** | Server on/off, pause, port, active endpoint, access key, restart and agent setup |

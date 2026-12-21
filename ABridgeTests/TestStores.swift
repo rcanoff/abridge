@@ -15,6 +15,7 @@ enum TestStores {
         fullDiskAccessService: any FullDiskAccessChecking = MockFullDiskAccessService(),
         notesAutomationService: any AutomationChecking = MockAutomationService(),
         messagesAutomationService: any AutomationChecking = MockAutomationService(),
+        experimentalFeaturesEnabled: @escaping () -> Bool = { true },
         urlOpener: any URLOpening = NSWorkspace.shared
     ) -> AppStore {
         AppStore(
@@ -25,6 +26,7 @@ enum TestStores {
             fullDiskAccessService: fullDiskAccessService,
             notesAutomationService: notesAutomationService,
             messagesAutomationService: messagesAutomationService,
+            experimentalFeaturesEnabled: experimentalFeaturesEnabled,
             urlOpener: urlOpener
         )
     }

@@ -100,6 +100,32 @@ struct AppStoreMessagesTests {
 
         #expect(store.hasPendingOSAccessRequest)
     }
+
+    @Test
+    @MainActor
+    func optOutSkipsDiskAndAutomationChecksAndPrompts() async {
+        let disk = MockFullDiskAccessService()
+        disk.status = .granted
+        let automation = MockAutomationService()
+        automation.status = .granted
+        let store = TestStores.appStore(
+            permissionService: MockRemindersPermissionService(),
+            eventsPermissionService: MockEventsPermissionService(),
+            contactsPermissionService: MockContactsPermissionService(),
+            locationPermissionService: MockLocationPermissionService(),
+            fullDiskAccessService: disk, notesAutomationService: automation, messagesAutomationService: automation,
+            experimentalFeaturesEnabled: { false }
+        )
+        store.refreshStatus()
+        store.refreshMessagesStatus()
+        store.refreshNotesStatus()
+        await store.requestMessagesAutomationAccess()
+        await store.requestNotesAutomationAccess()
+        #expect(store.fullDiskAccessStatus == .unknown)
+        #expect(store.notesAutomationStatus == .unknown)
+        #expect(store.messagesAutomationStatus == .unknown)
+        #expect(automation.requestCallCount == 0)
+    }
 }
 
 private struct MessagesAutomationRequestFailure: LocalizedError {

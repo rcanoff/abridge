@@ -3,12 +3,12 @@ import SwiftUI
 struct PermissionAppRow: View {
     let kind: ProviderPermissionKind
     let summary: ProviderPermissionSummary
-    let readOnlySetup: Bool
+    let onboarding: Bool
     let edit: () -> Void
     let toggle: @MainActor (Bool) -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
+        ZStack(alignment: .trailing) {
             Button(action: edit) {
                 HStack(spacing: 12) {
                     ProviderLogo(kind: kind, size: 32)
@@ -24,6 +24,9 @@ struct PermissionAppRow: View {
                         .foregroundStyle(.secondary)
                         .accessibilityHidden(true)
                 }
+                .padding(.trailing, 68) // Leave room for the switch and its gap.
+                .padding(.vertical, 3)
+                .padding(SettingsDesign.rowInset)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain)
@@ -32,8 +35,9 @@ struct PermissionAppRow: View {
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .accessibilityLabel("Share \(kind.title)")
+                .padding(.trailing, SettingsDesign.rowInset)
         }
-        .padding(.vertical, 3)
+        .padding(-SettingsDesign.rowInset)
         .accessibilityElement(children: .contain)
     }
 
@@ -41,9 +45,9 @@ struct PermissionAppRow: View {
         if let issue = summary.issue {
             return summary.availableCount == 0 ? issue : "\(summary.detail) · \(issue)"
         }
-        if readOnlySetup, !summary.isEnabled {
+        if onboarding, !summary.isEnabled {
             switch kind {
-            case .vision: return "Barcodes only"
+            case .vision: return "Image and document analysis"
             case .notes, .messages: return "Full Disk Access"
             case .reminders: return "Choose lists"
             case .calendarsAndEvents: return "Choose calendars"
@@ -62,7 +66,6 @@ struct PermissionEditor: View {
     let permissionsStore: PermissionsStore
     let appStore: AppStore
     let calendarSharingStore: CalendarSharingStore
-    let readOnlySetup: Bool
     let openMail: (() -> Void)?
     let applyLatest: () -> Void
 
@@ -71,7 +74,6 @@ struct PermissionEditor: View {
         permissionsStore: PermissionsStore,
         appStore: AppStore,
         calendarSharingStore: CalendarSharingStore,
-        readOnlySetup: Bool,
         openMail: (() -> Void)?,
         applyLatest: @escaping () -> Void
     ) {
@@ -79,7 +81,6 @@ struct PermissionEditor: View {
         self.permissionsStore = permissionsStore
         self.appStore = appStore
         self.calendarSharingStore = calendarSharingStore
-        self.readOnlySetup = readOnlySetup
         self.openMail = openMail
         self.applyLatest = applyLatest
     }
@@ -89,7 +90,7 @@ struct PermissionEditor: View {
     }
 
     private var tools: [CapabilityDefinition] {
-        readOnlySetup ? kind.shippedCapabilities.filter(\.isReadOnly) : kind.shippedCapabilities
+        kind.shippedCapabilities
     }
 
     private func availability(_ access: ProviderToolAccess) -> String {
@@ -149,12 +150,7 @@ struct PermissionEditor: View {
                     HStack {
                         Text("Tools")
                         Spacer()
-                        if tools.contains(where: { !$0.isReadOnly && draft.selectedIDs.contains($0.id) }) {
-                            Button("Use read-only") { draft.restrictToReadOnly() }
-                                .buttonStyle(.link)
-                        } else {
-                            Text("Read-only").foregroundStyle(.secondary)
-                        }
+                        toolShortcuts
                     }
                 }
             }
@@ -178,6 +174,31 @@ struct PermissionEditor: View {
         .frame(width: 490, height: 540)
     }
 
+    @ViewBuilder private var toolShortcuts: some View {
+        if tools.allSatisfy(\.isReadOnly) {
+            Text("Read-only").foregroundStyle(.secondary)
+            if tools.count > 1 {
+                Button("Select all") { draft.allowFullAccess() }
+                    .buttonStyle(.link)
+                    .disabled(draft.selectedIDs.count == tools.count)
+            }
+        } else {
+            let allowsActions = tools.contains { !$0.isReadOnly && draft.selectedIDs.contains($0.id) }
+            Button("Use read-only") { draft.restrictToReadOnly() }
+                .buttonStyle(.link)
+                .disabled(!allowsActions)
+            if kind == .messages || kind == .mapkit {
+                Button(kind == .messages ? "Allow sending" : "Allow navigation") { draft.allowActions() }
+                    .buttonStyle(.link)
+                    .disabled(allowsActions)
+            } else {
+                Button("Allow full access") { draft.allowFullAccess() }
+                    .buttonStyle(.link)
+                    .disabled(draft.selectedIDs.count == tools.count)
+            }
+        }
+    }
+
     private func selection(for tool: CapabilityDefinition) -> Binding<Bool> {
         Binding(get: { draft.selectedIDs.contains(tool.id) }, set: { checked in
             if checked {
@@ -194,6 +215,7 @@ struct PermissionEditor: View {
         }
         switch tool.capabilityID {
         case "messages.send": return "Sending is separate from reading messages. Sends are real and immediate."
+        case "mapkit.navigation": return "Opens directions in Maps on this Mac."
         case "vision.text": return "Also required for text in message attachments."
         case "mail.send": return "Also requires sending permission on a Mail account."
         case "mail.draft", "mail.edit", "mail.delete": return "Also requires changes enabled on a Mail account."

@@ -11,6 +11,7 @@ struct ProviderPermissionPresentationTests {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: defaults)
+        settings.experimentalFeaturesEnabled = true
         settings.saveCapabilityIDs(["messages-read", "messages-send"])
         let permissions = PermissionsStore(appSettings: settings)
         let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }

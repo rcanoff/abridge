@@ -21,7 +21,7 @@ struct MCPSettingsView: View {
     }
 
     var body: some View {
-        Form {
+        SettingsForm {
             Section {
                 Toggle("Enable server", isOn: Binding(
                     get: { settingsStore.appSettings.mcpEnabled },
@@ -97,7 +97,6 @@ struct MCPSettingsView: View {
                 Text("Restarting keeps your app choices and recent activity. Agents may need to reconnect.")
             }
         }
-        .formStyle(.grouped)
         .onChange(of: settingsStore.appSettings.mcpPort, initial: true) { _, value in portText = String(value) }
         .sheet(isPresented: $isAddingToAgent) { AgentSetupSheet(settings: settingsStore) }
         .confirmationDialog("Reset access key?", isPresented: $showResetConfirmation, titleVisibility: .visible) {

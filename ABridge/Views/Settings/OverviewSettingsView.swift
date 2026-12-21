@@ -7,6 +7,7 @@ struct OverviewSettingsView: View {
     let calendars: CalendarSharingStore
     @AppStorage("preferredAgent") private var preferredAgent: AgentHarness = .omp
     @State private var addingAgent = false
+    @State private var editor: ProviderPermissionDraft?
 
     private var server: ServerStore {
         settings.serverStore
@@ -17,7 +18,7 @@ struct OverviewSettingsView: View {
             let summary = permissions.summary(for: kind, appStore: app, calendarSharingStore: calendars)
             return summary.isEnabled ? Access(kind: kind, summary: summary) : nil
         }
-        Form {
+        SettingsForm {
             Section {
                 route(access.filter { $0.summary.availableCount > 0 })
                 ServerSummary(settings: settings)
@@ -31,22 +32,26 @@ struct OverviewSettingsView: View {
             }
             agents
             Section {
+                if permissions.savedCapabilityIDs != permissions.checkedCapabilityIDs {
+                    HStack {
+                        Label("Experimental app access is paused.", systemImage: "flask")
+                        Spacer()
+                        Button("Review access") { settings.selectedTab = .experimental }
+                    }
+                }
                 if access.isEmpty {
                     Button("Choose apps…") { settings.reviewPermissions() }
                     Text("Nothing is shared. Start with read-only access and adjust individual tools later.")
                         .foregroundStyle(.secondary)
                 }
                 ForEach(access) { row in
-                    Button {
-                        if row.kind == .mail {
-                            settings.selectedTab = .mail
-                        } else {
-                            settings.reviewPermissions(for: row.kind)
-                        }
-                    } label: {
+                    Button { edit(row.kind) } label: {
                         AccessRow(access: row)
+                            .padding(SettingsDesign.rowInset)
+                            .contentShape(.rect)
                     }
                     .buttonStyle(.plain)
+                    .padding(-SettingsDesign.rowInset)
                 }
             } header: {
                 HStack {
@@ -56,7 +61,6 @@ struct OverviewSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .toolbar {
             Button("Add agent", systemImage: "plus") { addingAgent = true }
                 .labelStyle(.titleAndIcon)
@@ -64,6 +68,13 @@ struct OverviewSettingsView: View {
                 .help(settings.canConfigureAgent ? "Connect an agent" : "Start the server to add an agent")
         }
         .sheet(isPresented: $addingAgent) { AgentSetupSheet(settings: settings) }
+        .sheet(item: $editor) { draft in
+            PermissionEditor(
+                draft: draft, permissionsStore: permissions, appStore: app, calendarSharingStore: calendars,
+                openMail: { settings.selectedTab = .mail },
+                applyLatest: { Task { await permissions.applyLatest(to: settings, appStore: app) } }
+            )
+        }
         .task(id: settings.canConfigureAgent) {
             guard settings.canConfigureAgent else { return }
             while !Task.isCancelled {
@@ -71,6 +82,10 @@ struct OverviewSettingsView: View {
                 do { try await Task.sleep(for: .seconds(5)) } catch { return }
             }
         }
+    }
+
+    private func edit(_ kind: ProviderPermissionKind) {
+        editor = permissions.draft(for: kind, calendarSharingStore: calendars)
     }
 
     private func route(_ available: [Access]) -> some View {
@@ -93,19 +108,31 @@ struct OverviewSettingsView: View {
             }
             .frame(width: 90)
             connector(active: server.runState == .running && !available.isEmpty)
-            Button { settings.reviewPermissions() } label: {
-                VStack(spacing: 7) {
-                    HStack(spacing: -10) {
-                        if available.isEmpty {
-                            Image(systemName: "lock.shield").font(.largeTitle).foregroundStyle(.secondary)
+            VStack(spacing: 7) {
+                if available.isEmpty {
+                    Button { settings.reviewPermissions() } label: {
+                        Image(systemName: "lock.shield").font(.largeTitle).foregroundStyle(.secondary)
+                    }
+                    .accessibilityLabel("Choose apps")
+                    .frame(height: 44)
+                } else {
+                    HStack(spacing: 0) {
+                        ForEach(available.prefix(3)) { item in
+                            Button { edit(item.kind) } label: {
+                                ProviderLogo(kind: item.kind, size: 36)
+                                    .contentShape(.rect)
+                            }
+                            .accessibilityLabel("Review \(item.kind.title) access")
                         }
-                        ForEach(available.prefix(3)) { item in ProviderLogo(kind: item.kind, size: 38) }
                     }
                     .frame(height: 44)
-                    Text(available.isEmpty ? "Choose apps" : available.count == 1 ? "1 app" : "\(available.count) apps")
                 }
-                .frame(width: 108)
+                let count = available.count
+                Button(count == 0 ? "Choose apps" : count == 1 ? "1 app" : "\(count) apps") {
+                    settings.reviewPermissions()
+                }
             }
+            .frame(width: 108)
         }
         .font(.callout.weight(.medium))
         .buttonStyle(.plain)
