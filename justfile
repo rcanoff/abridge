@@ -6,7 +6,7 @@ review *FLAGS='':
 review-strict:
     @local/review/bin/review.sh --strict
 
-test-swift:
+test-swift: check-core-arch
     #!/usr/bin/env bash
     set -euo pipefail
     # arm64-only (see main); build + test-without-building avoids destination ambiguity and pipe hangs.
@@ -14,9 +14,9 @@ test-swift:
         -destination 'platform=macOS,arch=arm64' -quiet
     TZ=UTC xcodebuild test-without-building -project ABridge.xcodeproj -scheme ABridge \
         -only-testing:ABridgeTests -destination 'platform=macOS,arch=arm64' \
-        -parallel-testing-enabled NO -quiet
+        -parallel-testing-enabled NO {{ if env("CI", "") == "true" { "" } else { "-quiet" } }}
 
-test-swift-verbose:
+test-swift-verbose: check-core-arch
     #!/usr/bin/env bash
     set -euo pipefail
     # arm64-only (see main); build + test-without-building avoids destination ambiguity and pipe hangs.
@@ -25,6 +25,34 @@ test-swift-verbose:
     TZ=UTC xcodebuild test-without-building -project ABridge.xcodeproj -scheme ABridge \
         -only-testing:ABridgeTests -destination 'platform=macOS,arch=arm64' \
         -parallel-testing-enabled NO
+
+# Check the actual binary outside the app-hosted test process.
+check-core-arch:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    archive=ABridgeCore/abridge_core.xcframework/macos-arm64/libabridge_core.a
+    archs=$(xcrun lipo -archs "$archive")
+    if [[ "$archs" != arm64 ]]; then
+        echo "error: expected arm64 only in $archive, got: $archs" >&2
+        exit 1
+    fi
+
+# Local hardware gate: require real OCR and document results, not just error translation.
+test-live-vision: check-core-arch
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export TZ=UTC
+    args=(-project ABridge.xcodeproj -scheme ABridge -destination platform=macOS,arch=arm64)
+    xcodebuild build-for-testing "${args[@]}" -quiet
+    log=$(mktemp)
+    trap 'rm -f "$log"' EXIT
+    xcodebuild test-without-building "${args[@]}" -parallel-testing-enabled NO \
+        -only-testing:ABridgeTests/VisionRecognizeTextLiveTests \
+        -only-testing:ABridgeTests/VisionTextTilesTests | tee "$log"
+    if ! grep -q '^RECEIPT_SIZE documents_before=' "$log" || ! grep -q '^TALL_STRIP words_before=' "$log"; then
+        echo "error: both live Vision fixtures must produce recognized content" >&2
+        exit 1
+    fi
 
 # Guard: rust recipes require rust/Cargo.toml (lands with PR 2+)
 _rust-workspace:
@@ -87,7 +115,7 @@ ci-macos:
 
 ci:
     just ci-rust
-    @uname | grep -qi darwin && just ci-macos-steps || echo "skipped: ci-macos (not macOS)"
+    just ci-macos
 
 # Full local CI — run before pushing to avoid failed macOS runner minutes
 preflight:

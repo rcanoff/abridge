@@ -7,6 +7,7 @@ import Foundation
 import ImageIO
 import Testing
 import UniformTypeIdentifiers
+import Vision
 
 @Suite("VisionRecognizeTextLive")
 struct VisionRecognizeTextLiveTests {
@@ -35,7 +36,16 @@ struct VisionRecognizeTextLiveTests {
             operation: "recognize_text",
             payloadJson: #"{"image_data":"\#(encoded)"}"#
         )
-        #expect(response.ok == true, "Expected success, got: \(response.errorJson ?? "nil")")
+        guard response.ok else {
+            try VisionTestFixtures.expectRecognitionFailure(response) {
+                let request = VNRecognizeTextRequest()
+                request.recognitionLevel = .accurate
+                request.usesLanguageCorrection = true
+                request.automaticallyDetectsLanguage = true
+                try VNImageRequestHandler(data: image, options: [:]).perform([request])
+            }
+            return
+        }
         let payload = response.payloadJson
         let assembled = try normalize(assembledText(from: payload))
         #expect(assembled == expected, "Vision read:\n\(assembled)")
@@ -45,7 +55,7 @@ struct VisionRecognizeTextLiveTests {
             operation: "recognize_documents",
             payloadJson: #"{"image_data":"\#(encoded)"}"#
         )
-        #expect(documents.ok == true, "Expected documents success, got: \(documents.errorJson ?? "nil")")
+        try #require(documents.ok, "Expected documents success, got: \(documents.errorJson ?? "nil")")
         for word in ["ALPHA", "BRAVO", "CHARLIE", "DELTA", "ECHO", "FOXTROT", "GOLF", "HOTEL"] {
             #expect(documents.payloadJson.contains(word), "Missing \(word) in document JSON")
         }
