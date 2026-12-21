@@ -10,6 +10,13 @@
   font-style: italic;
   font-display: swap;
 }
+/* Match the narrow headline while Instrument Serif loads so the anchor stays put. */
+@font-face {
+  font-family: 'Headline Fallback';
+  src: local('Georgia Italic'), local('Times New Roman Italic'), local('Liberation Serif Italic');
+  font-style: italic;
+  size-adjust: 78%;
+}
 
 :root {
   --ink: #122234;
@@ -32,8 +39,8 @@ button, label, summary { cursor: pointer; }
 button { color: inherit; background: none; border: 0; padding: 0; }
 svg { display: block; width: 20px; height: 20px; stroke: currentColor; fill: none; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 strong, b { font-weight: 630; color: var(--ink); }
-:focus-visible, label:has(:focus-visible) { outline: 3px solid #0972bd; outline-offset: 4px; }
-.skip { position: absolute; top: -100px; left: 1rem; z-index: 4; background: white; padding: .6em 1em; }
+:focus-visible, label:has(:focus-visible) { outline: 3px solid var(--link); outline-offset: 4px; }
+.skip { position: absolute; top: -100px; left: 1rem; z-index: 4; background: var(--paper); padding: .6em 1em; }
 .skip:focus { top: 1rem; }
 .sr-only, input[type=radio] { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden; }
 h1, h2 { font-weight: 590; line-height: 1.03; letter-spacing: -.065em; text-wrap: balance; }
@@ -56,12 +63,12 @@ h2 + p { font-size: 1.08rem; margin-top: 22px; text-wrap: pretty; }
   background: #d8ebf3;
 }
 .landscape { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
-/* Keep the sun circular as the illustrated sky changes aspect ratio. */
+/* Keep the sun and moon circular as the illustrated sky changes aspect ratio. */
 .hero::after {
   content: '';
   position: absolute;
   z-index: -1;
-  left: 72%;
+  left: 74%;
   top: 50%;
   transform: translate(-50%, -50%);
   width: min(5.1vw, 8.5svh);
@@ -160,6 +167,25 @@ code { font: .9em/1.45 ui-monospace, 'SFMono-Regular', Consolas, monospace; over
 .copy { flex-shrink: 0; padding: 10px; border-radius: 8px; }
 .copy:hover { background: #fff2; }
 .command [role=status] { position: absolute; top: calc(100% + 4px); right: 0; font-size: .84rem; color: var(--ink); }
+.intro .command {
+  width: min(100%, 434px);
+  margin: 16px auto 0;
+  min-height: 46px;
+  padding-block: 3px;
+  gap: 4px;
+  font-size: clamp(.74rem, 3.5vw, .95rem);
+  background: #102239ed;
+  border: 1px solid #ffffff47;
+  box-shadow: 0 3px 12px #07142b20;
+}
+.intro .command [role=status]:not(:empty) {
+  top: auto;
+  bottom: calc(100% + 4px);
+  background: #091525;
+  color: white;
+  padding: 4px 10px;
+  border-radius: 7px;
+}
 .steps { list-style: none; counter-reset: step; margin: 0; padding: 0; }
 .steps li { margin-top: 24px; padding-left: 46px; position: relative; }
 .steps li::before { counter-increment: step; content: counter(step); position: absolute; left: 0; top: -2px; width: 30px; text-align: center; line-height: 30px; background: #fff9; border: 1px solid #192e4622; border-radius: 50%; color: var(--ink); font-size: .9rem; font-weight: 600; }
@@ -168,7 +194,7 @@ code { font: .9em/1.45 ui-monospace, 'SFMono-Regular', Consolas, monospace; over
 .switch label { padding: 7px 21px; font-size: .91rem; font-weight: 550; border-radius: inherit; }
 .switch label:has(:checked) { background: white; box-shadow: 0 1px 4px #1222341a; }
 .screens a { display: none; cursor: zoom-in; }
-.screens:has([aria-controls=mcp-screen]:checked) #mcp-screen,
+.screens:has([aria-controls=overview-screen]:checked) #overview-screen,
 .screens:has([aria-controls=permissions-screen]:checked) #permissions-screen { display: block; }
 .screens img, .guide main img { display: block; width: 100%; height: auto; border-radius: 2%; box-shadow: 0 20px 46px -14px #15304438, 0 1px 4px #15304412; }
 
@@ -206,7 +232,7 @@ footer .brand { margin-right: auto; font-size: 1.29rem; }
 @media (min-width: 761px) and (max-width: 1160px) {
   .hero { background: linear-gradient(#99cbed, #cce5f6 60%); }
   .landscape { top: auto; height: 78%; mask-image: linear-gradient(transparent, black 24%); }
-  .hero::after { top: 61%; }
+  .hero::after { top: 46%; left: 80%; }
 }
 @media (max-width: 760px) {
   .hero picture { position: absolute; inset: 0; overflow: hidden; z-index: -1; }
@@ -226,7 +252,7 @@ footer .brand { margin-right: auto; font-size: 1.29rem; }
   .intro { padding: calc(var(--scene) * .055) 12px calc(var(--scene) * .33); }
   .fan { font-size: clamp(44px, 12.5vw, 60px); }
   .intro h1 { margin-top: 26px; font-size: clamp(38px, 13vw, 78px); line-height: 1.05; }
-  .intro h1 em { display: block; }
+  .intro h1 em { display: block; font-family: 'Instrument Serif', 'Headline Fallback', Georgia, serif; }
   .hero-copy { margin-top: 20px; font-size: clamp(1rem, 3.8vw, 1.16rem); width: min(96%, 22em); }
   .actions { margin-top: 25px; gap: 9px; }
   .button { padding-inline: 16px; font-size: .88rem; gap: 7px; min-height: 48px; }
@@ -257,12 +283,54 @@ footer .brand { margin-right: auto; font-size: 1.29rem; }
   .catalog h3 { margin-top: 0; font-size: 1.24rem; }
 }
 @media (max-width: 378px) {
+  .hero-copy { width: 100%; }
   .button { font-size: .82rem; padding-inline: 11px; }
   .secondary svg { display: none; }
   .spec { font-size: .72rem; }
   .command { font-size: .84rem; padding-left: 12px; }
   .menu:not([hidden]) { margin-left: 4px; }
   nav a { padding-inline: 4px; }
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #0e1825;
+    --ink: #f4f8ff;
+    --body: #c4d2e3;
+    --rule: #34465c;
+    --link: #91d4ff;
+  }
+  .hero { background: #0c1932; }
+  .hero picture { position: absolute; inset: 0; overflow: hidden; z-index: -1; }
+  .landscape { filter: brightness(.77) saturate(.9); }
+  .hero picture::after {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(#07142bf7, #102649ed 35%, #152e55db 52%, #1c335aca 62%, #273b6366 73%, #0e18253d 86%, #0e1825);
+  }
+  .hero::after {
+    background: radial-gradient(circle at 35% 30%, #fffef1 25%, #f3f6ff 67%, #cbdcff);
+    box-shadow: 0 0 12px #fffde47a, 0 0 44px 12px #c5ddff57, 0 0 110px 40px #92bcff33;
+  }
+  .brand img, .github img, .chat-header img { filter: brightness(0) invert(1); }
+  .hero-copy { color: #edf5ff; }
+  .spec { color: #edf5ff; }
+  .primary { color: #0d2038; background: #f3f8ff; }
+  .primary img { filter: brightness(0); }
+  .primary:hover { background: #d3ebff; }
+  .secondary, .github { background: #10233d99; border-color: #b6d6ff80; }
+  .secondary:hover, .github:hover, .scenarios label:hover { background: #213955; }
+  .demo { background: linear-gradient(155deg, #30587e, #273953 55%, #78564e); }
+  .chat, .setup, .guide blockquote { background: #162538; }
+  .chat, .chat-header, .answer li { border-color: var(--rule); }
+  .chat-header small { color: var(--body); }
+  .scenarios label:has(:checked), .question, .switch label:has(:checked), .steps li::before { background: #2a4968; }
+  .switch, .command { background: #091525; }
+  .guide { background: linear-gradient(#173555, transparent 520px); }
+  @media (max-width: 760px) {
+    .github { background: none; }
+    .hero picture::after { background: linear-gradient(#07142bf7, #102649ed 53%, #152e55de 70%, #24375a73 83%, #0e1825); }
+  }
 }
 @media (prefers-reduced-motion: no-preference) {
   html { scroll-behavior: smooth; }

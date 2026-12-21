@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>Search iMessage on macOS with a local MCP server | ABridge</title>
   <meta name="description" content="Give Claude Code or Codex read-only access to Apple Messages with ABridge. Search iMessage, SMS and RCS conversations on your Mac without enabling sends.">
   <link rel="canonical" href="https://rcanoff.github.io/abridge/imessage-mcp/">
@@ -26,12 +27,12 @@
     <p>Find an address someone texted you or check the last change of plans in a group chat. ABridge reads the iMessage, SMS, and RCS conversations available in Messages on your Mac. Reading doesn’t mark messages as read.</p>
 
     <h2>1. Give ABridge access to Messages</h2>
-    <p><a href="../#setup">Install ABridge</a> on an Apple silicon Mac running macOS 26 or later. In the menu bar app, go to <b>Settings → Permissions → Messages</b>. Follow the prompt to grant ABridge Full Disk Access in System Settings. This is a broad macOS permission. Reopen ABridge if prompted.</p>
+    <p><a href="../#setup">Install ABridge</a> on an Apple silicon Mac running macOS 27 or later. In <b>Settings → Experimental</b>, turn on <b>Allow experimental features</b> and enable Messages. Follow the prompt to grant ABridge Full Disk Access in System Settings. This is a broad macOS permission. Reopen ABridge if prompted.</p>
     <h2>2. Keep sending off</h2>
-    <p>Enable <b>Use with MCP</b> on the Messages card. This turns on reading and search. Check <b>Customize tools…</b> and leave <b>Send</b> unchecked. You don’t need Automation to search.</p>
+    <p>Open the Messages row and leave <b>Allow sending</b> off. You don’t need Automation to search.</p>
     <p>Enable Contacts read access only if you want to find people by name. Without it, use a phone number, email address, or group chat name.</p>
     <h2>3. Connect Claude Code or Codex</h2>
-    <p>In <b>Settings → MCP</b>, turn on <b>Enable server</b>. Choose <b>Add to an agent…</b>, select your client, and run the copied command in Terminal. Keep the command private: it contains the token that grants access to your enabled tools.</p>
+    <p>In <b>Settings → MCP Server</b>, turn on <b>Enable server</b>. Choose <b>Overview → Add agent</b>, select your client, and run the copied command in Terminal. Keep the command private: it contains the access key for your enabled tools.</p>
     <p>Keep ABridge running and ask your client a focused question. Replace the group name with one of yours:</p>
     <blockquote>In the “Friday dinner” group, where and when did we agree to meet? Quote the most recent confirmation. Don’t send anything.</blockquote>
     <h2>Can it read a photo or PDF?</h2>

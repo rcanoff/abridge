@@ -3,6 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
   <title>ABridge — Apple MCP server for macOS | Claude Code &amp; Codex</title>
   <meta name="description" content="Search Apple Notes, iMessage, Calendar, Reminders and email in one call from Claude Code or Codex. ABridge is a free, open-source MCP server for your Mac.">
   <meta name="google-site-verification" content="NJXvpuVpmWaTDbka51msgRPQGi_gmP-KipvgF6bsCfQ" />
@@ -28,7 +29,7 @@
     "url": "https://rcanoff.github.io/abridge/",
     "image": "https://rcanoff.github.io/abridge/assets/app-icon.png",
     "description": "A local Model Context Protocol server for Apple Notes, Messages, Calendar, Reminders, email and other Mac tools.",
-    "operatingSystem": "macOS 26 or later",
+    "operatingSystem": "macOS 27 or later",
     "processorRequirements": "Apple silicon",
     "applicationCategory": "UtilitiesApplication",
     "downloadUrl": "https://github.com/rcanoff/abridge/releases/latest",
@@ -77,7 +78,14 @@
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 4v16m-7-7 7 7 7-7"/></svg>
         </a>
       </div>
-      <p class="spec">Free &amp; open source <span>·</span> macOS 26+ <span>·</span> Apple silicon</p>
+      <div class="command">
+        <code>brew install --cask rcanoff/tap/abridge</code>
+        <button type="button" class="copy" aria-label="Copy Homebrew command" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4q0-1-1-1H5Q3 3 3 5v9q0 2 2 2"/></svg>
+        </button>
+        <span role="status"></span>
+      </div>
+      <p class="spec">Free &amp; open source <span>·</span> macOS 27+ <span>·</span> Apple silicon</p>
     </div>
   </div>
 
@@ -191,19 +199,29 @@
             <span role="status"></span>
           </div>
           <ol class="steps">
-            <li><h3>Start the server</h3>Open ABridge from the menu bar. In <b>Settings → MCP</b>, turn on <b>Enable server</b> and look for the green Running status.</li>
-            <li><h3>Pick your tools</h3>Open <b>Permissions</b>. Grant Reminders and Calendars &amp; Events access, then turn on <b>Use with MCP</b>. For read-only access, turn off tools that make changes under <b>Customize tools…</b></li>
-            <li><h3>Connect your agent</h3>Open <b>MCP → Add to an agent…</b> and choose Claude Code or Codex. Copy the command and run it in Terminal. It contains your private token. Keep ABridge open.</li>
+            <li><h3>Start the server</h3>Open ABridge and choose <b>Start server</b>. Already set up? Open <b>Overview</b> from the menu bar and check for the green Running status.</li>
+            <li><h3>Pick your tools</h3>In <b>Permissions</b>, turn on Calendars and Reminders and choose which calendars and lists to share. New apps start read-only. Notes and Messages are under <b>Experimental</b>.</li>
+            <li><h3>Connect your agent</h3>Choose <b>Overview → Add agent</b> and select your client. For Claude Code or Codex, run the copied command in Terminal. It contains your private access key. Keep ABridge open.</li>
           </ol>
         </div>
         <fieldset class="screens">
           <legend class="sr-only">Preview ABridge settings</legend>
           <div class="switch">
-            <label><input type="radio" name="settings" checked aria-controls="mcp-screen">MCP</label>
+            <label><input type="radio" name="settings" checked aria-controls="overview-screen">Overview</label>
             <label><input type="radio" name="settings" aria-controls="permissions-screen">Permissions</label>
           </div>
-          <a href="assets/mcp.webp" id="mcp-screen"><img loading="lazy" src="assets/mcp.webp" width="1152" height="1248" alt="Enlarge MCP settings, showing a running server and Add to an agent"></a>
-          <a href="assets/permissions.webp" id="permissions-screen"><img loading="lazy" src="assets/permissions.webp" width="1152" height="1248" alt="Enlarge Permissions settings, showing Use with MCP and Customize tools for each app"></a>
+          <a href="assets/overview.webp" id="overview-screen">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="assets/overview-dark.webp">
+              <img loading="lazy" src="assets/overview.webp" width="1568" height="1426" alt="Enlarge ABridge Overview showing the running server, Add agent button and shared apps">
+            </picture>
+          </a>
+          <a href="assets/permissions.webp" id="permissions-screen">
+            <picture>
+              <source media="(prefers-color-scheme: dark)" srcset="assets/permissions-dark.webp">
+              <img loading="lazy" src="assets/permissions.webp" width="1568" height="1426" alt="Enlarge Permissions showing app switches and the Use read-only shortcut">
+            </picture>
+          </a>
         </fieldset>
       </div>
     </section>
@@ -225,7 +243,7 @@
         </details>
         <details>
           <summary>Can my agent send messages or email?</summary>
-          <p>Sending starts off for both. Sending a message requires enabling Send on the Messages card. Each email account has separate switches for drafts and changes, and for sending. An enabled send is real, so review the recipient and contents before asking your agent to send.</p>
+          <p>Sending is off by default. For Messages, review <b>Allow sending</b> under <b>Experimental → Messages</b>. Each email account has separate switches for drafts and changes, and for sending. An enabled send is real, so review the recipient and contents before asking your agent to send.</p>
         </details>
         <details>
           <summary>Which other agents can I connect?</summary>
@@ -233,7 +251,7 @@
         </details>
         <details>
           <summary>What do I need to run ABridge?</summary>
-          <p>A Mac with Apple silicon running macOS 26 or later and an MCP client. ABridge is free under the Apache 2.0 license. Your AI provider may charge for its services. The Homebrew cask and DMG install the same signed and notarized app.</p>
+          <p>A Mac with Apple silicon running macOS 27 or later and an MCP client. ABridge is free under the Apache 2.0 license. Your AI provider may charge for its services. The Homebrew cask and DMG install the same signed and notarized app.</p>
         </details>
       </div>
     </section>
