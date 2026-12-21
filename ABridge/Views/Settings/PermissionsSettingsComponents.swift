@@ -28,7 +28,7 @@ struct PermissionAppRow: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Review tools and access for \(kind.title)")
-            Toggle("Share \(kind.title)", isOn: Binding(get: { summary.isEnabled }, set: toggle))
+            Toggle("Share \(kind.title)", isOn: Binding(get: { summary.isEnabled }, set: { toggle($0) }))
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .accessibilityLabel("Share \(kind.title)")
