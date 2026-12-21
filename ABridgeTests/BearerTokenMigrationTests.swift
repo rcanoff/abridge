@@ -16,11 +16,13 @@ struct BearerTokenMigrationTests {
     }
 
     @Test
-    func migrateNoOpWhenSourceHasNoToken() throws {
+    func emptySourceCannotActivateAnOldDestination() throws {
         let source = MockBearerTokenStore()
         let destination = MockBearerTokenStore(storedToken: "keep-me")
 
-        try BearerTokenMigrator.migrate(from: source, to: destination)
+        #expect(throws: BotStoreError.unavailable) {
+            try BearerTokenMigrator.migrate(from: source, to: destination)
+        }
 
         #expect(try destination.loadBearerToken() == "keep-me")
     }

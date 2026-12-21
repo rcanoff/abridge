@@ -108,25 +108,34 @@ struct CalendarSharingTests {
 
     @Test
     func firstCalendarGrantRequiresScopeAndDoesNotPublishWhileEditing() throws {
-        let settings = AppSettings(defaults: defaults)
-        let permissions = PermissionsStore(appSettings: settings)
-        var draft = permissions.draft(for: .calendarsAndEvents, calendarSharingStore: sharing, enabling: true)
-        #expect(draft.canSave == false)
-        draft.calendarIDs = ["cal-work"]
-        #expect(draft.canSave)
-        #expect(settings.enabledEventsCapabilityIDs.isEmpty)
+        var grants = OSAccessGrantSnapshot(from: TestStores.appStore())
+        grants.events = true
+        let bot = try BotStore.newProfile(name: "Work", client: "custom")
+        let store = BotStore(profiles: [bot])
+        var draft = bot
+        draft.permissions["calendarsAndEvents"] = BotGrant(
+            enabled: true, tools: ["eventkit_events_list_events"], resources: []
+        )
+        func access(_ profile: BotProfile) throws -> BotAccess {
+            try #require(BotPolicy.access(for: profile, grants: grants, experimental: false, accounts: []))
+        }
+        #expect(try access(draft).toolNames.isEmpty)
+        draft.permissions["calendarsAndEvents"]?.resources = ["cal-work"]
+        #expect(try access(store.profiles[0]).toolNames.isEmpty)
+        try store.replace([draft])
+        let launch = try access(store.profiles[0])
+        #expect(launch.toolNames == ["eventkit_events_list_events"])
         #expect(sharing.sharedIdentifiers(for: .eventCalendars) == nil)
-        permissions.save(draft, calendarSharingStore: sharing)
-        #expect(settings.enabledEventsCapabilityIDs == ["eventkit.events.read", "eventkit.events.search"])
+        let ids = try #require(launch.calendarIds)
+        let provider = EventKitProvider(
+            store: SharedCalendarsEventKitStore(base: mockStore, sharing: [.eventCalendars: Set(ids)])
+        )
         #expect(try identifiers(provider.handle(operation: "list_events", payloadJson: Self.eventWindow))
             == ["evt-work"])
     }
 
     @Test
     func queuedMutationKeepsLaunchScopeAfterPermissionAndCalendarChanges() throws {
-        let settings = AppSettings(defaults: defaults)
-        settings.saveCapabilityIDs(["calendars-delete", "events-read"])
-        let permissions = PermissionsStore(appSettings: settings)
         sharing.setSharedIdentifiers(["cal-home"], for: .eventCalendars)
         sharing.setSharedIdentifiers([], for: .reminderLists)
         let old = EventKitProvider(
@@ -139,18 +148,13 @@ struct CalendarSharingTests {
         mockStore.eventAuthorizationStatusValue = .denied
         let denied = old.handle(operation: "list_calendars", payloadJson: "{}")
         #expect(denied.errorJson?.contains("permission_denied") == true)
-        var draft = permissions.draft(for: .calendarsAndEvents, calendarSharingStore: sharing)
-        draft.restrictToReadOnly()
-        draft.calendarIDs = ["cal-work"]
-        permissions.save(draft, calendarSharingStore: sharing)
+        sharing.setSharedIdentifiers(["cal-work"], for: .eventCalendars)
         sharing.setSharedIdentifiers(nil, for: .reminderLists)
         mockStore.eventAuthorizationStatusValue = .fullAccess
         let current = EventKitProvider(
             store: SharedCalendarsEventKitStore(base: mockStore, sharing: sharing.sharedIdentifiersByKind)
         )
 
-        #expect(settings.enabledCalendarCapabilityIDs.isEmpty)
-        #expect(settings.enabledEventsCapabilityIDs == ["eventkit.events.read"])
         let result = queuedDelete()
         #expect(result.errorJson?.contains("Unknown calendar_identifier") == true)
         #expect(try identifiers(old.handle(operation: "list_events", payloadJson: Self.eventWindow)) == ["evt-home"])

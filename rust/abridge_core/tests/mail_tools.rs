@@ -1,6 +1,8 @@
 //! The mail tools through the MCP HTTP surface, against the in-process IMAP/SMTP fake (`test-sync` feature).
 #![cfg(feature = "test-sync")]
 
+#[path = "mail_tools/bot_access.rs"]
+mod bot_access;
 mod support;
 
 use std::os::unix::fs::PermissionsExt;
@@ -91,6 +93,7 @@ fn with_files() -> String {
 
 struct Mail {
   handle: Arc<ServerHandle>,
+  token: &'static str,
   port: u16,
   dir: tempfile::TempDir,
   fake: FakeMailServer,
@@ -100,6 +103,16 @@ struct Mail {
 
 impl Mail {
   fn start(accounts: Vec<MailAccountConfig>, capabilities: &[&str], seed: impl FnOnce(&FakeMailServer)) -> Self {
+    let bots = support::mail_bots(TOKEN, &accounts);
+    Self::start_with_bots(accounts, capabilities, bots, seed)
+  }
+
+  fn start_with_bots(
+    accounts: Vec<MailAccountConfig>,
+    capabilities: &[&str],
+    bots: Vec<abridge_core::BotAccess>,
+    seed: impl FnOnce(&FakeMailServer),
+  ) -> Self {
     let fake = FakeMailServer::new();
     fake.add_mailbox("Drafts", &["\\HasNoChildren", "\\Drafts"], 500);
     fake.add_mailbox("Junk", &["\\HasNoChildren", "\\Junk"], 600);
@@ -112,7 +125,7 @@ impl Mail {
     let config = ServerConfig {
       host: "127.0.0.1".into(),
       port,
-      bearer_token: TOKEN.into(),
+      bots,
       app_version: "1.0.0".into(),
       enabled_providers: ["mail", "notes", "webkit"]
         .iter()
@@ -129,6 +142,7 @@ impl Mail {
     start_server(handle.clone()).unwrap();
     Self {
       handle,
+      token: TOKEN,
       port,
       dir,
       fake,
@@ -141,7 +155,7 @@ impl Mail {
     let id = self.next_id.get();
     self.next_id.set(id + 1);
     let body = json!({ "jsonrpc": "2.0", "id": id, "method": method, "params": params }).to_string();
-    let (status, response) = http_post_json("/mcp", "127.0.0.1", self.port, &body, TOKEN);
+    let (status, response) = http_post_json("/mcp", "127.0.0.1", self.port, &body, self.token);
     assert_eq!(status, 200, "{response}");
     self.transcript.borrow_mut().push_str(&response);
     serde_json::from_str(&response).unwrap()

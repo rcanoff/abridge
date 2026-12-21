@@ -30,7 +30,7 @@ fn config_on_port(port: u16, enabled_capabilities: Vec<String>) -> ServerConfig 
   ServerConfig {
     host: "127.0.0.1".into(),
     port,
-    bearer_token: TEST_TOKEN.into(),
+    bots: support::bots(TEST_TOKEN),
     app_version: APP_VERSION.into(),
     enabled_providers: vec![ProviderConfig {
       name: "eventkit".into(),
@@ -46,7 +46,7 @@ fn contacts_config_on_port(port: u16, enabled_capabilities: Vec<String>) -> Serv
   ServerConfig {
     host: "127.0.0.1".into(),
     port,
-    bearer_token: TEST_TOKEN.into(),
+    bots: support::bots(TEST_TOKEN),
     app_version: APP_VERSION.into(),
     enabled_providers: vec![ProviderConfig {
       name: "contacts".into(),
@@ -62,7 +62,7 @@ fn mapkit_config_on_port(port: u16, enabled_capabilities: Vec<String>) -> Server
   ServerConfig {
     host: "127.0.0.1".into(),
     port,
-    bearer_token: TEST_TOKEN.into(),
+    bots: support::bots(TEST_TOKEN),
     app_version: APP_VERSION.into(),
     enabled_providers: vec![ProviderConfig {
       name: "mapkit".into(),
@@ -78,7 +78,7 @@ fn corelocation_config_on_port(port: u16, enabled_capabilities: Vec<String>) -> 
   ServerConfig {
     host: "127.0.0.1".into(),
     port,
-    bearer_token: TEST_TOKEN.into(),
+    bots: support::bots(TEST_TOKEN),
     app_version: APP_VERSION.into(),
     enabled_providers: vec![ProviderConfig {
       name: "corelocation".into(),
@@ -94,7 +94,7 @@ fn vision_config_on_port(port: u16, enabled_capabilities: Vec<String>) -> Server
   ServerConfig {
     host: "127.0.0.1".into(),
     port,
-    bearer_token: TEST_TOKEN.into(),
+    bots: support::bots(TEST_TOKEN),
     app_version: APP_VERSION.into(),
     enabled_providers: vec![ProviderConfig {
       name: "vision".into(),
@@ -327,7 +327,7 @@ fn mcp_tools_list_excludes_disabled_provider() {
     ServerConfig {
       host: "127.0.0.1".into(),
       port,
-      bearer_token: TEST_TOKEN.into(),
+      bots: support::bots(TEST_TOKEN),
       app_version: APP_VERSION.into(),
       enabled_providers: vec![ProviderConfig {
         name: "eventkit".into(),

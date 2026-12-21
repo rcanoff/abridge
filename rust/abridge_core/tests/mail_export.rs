@@ -186,10 +186,11 @@ impl Mail {
     let data_dir = dir.path().to_str().unwrap().to_owned();
     fake.route_mail_dir(&data_dir);
     let port = allocate_test_port();
+    let accounts = vec![account()];
     let config = ServerConfig {
       host: "127.0.0.1".into(),
       port,
-      bearer_token: TOKEN.into(),
+      bots: support::mail_bots(TOKEN, &accounts),
       app_version: "1.0.0".into(),
       enabled_providers: ["mail", "webkit"]
         .iter()
@@ -199,7 +200,7 @@ impl Mail {
         })
         .collect(),
       enabled_capabilities: vec!["mail.read".into(), "mail.search".into()],
-      mail_accounts: vec![account()],
+      mail_accounts: accounts,
       mail_data_dir: data_dir,
     };
     let calls: Calls = Arc::default();

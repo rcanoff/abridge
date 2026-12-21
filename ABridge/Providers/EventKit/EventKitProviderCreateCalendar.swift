@@ -13,6 +13,12 @@ extension EventKitProvider {
         guard isEventAuthorized else {
             return errorResponse(code: "permission_denied", message: "Calendars access not granted")
         }
+        guard !isRestricted(.eventCalendars) else {
+            return errorResponse(
+                code: "permission_denied",
+                message: "Creating a calendar requires access to all calendars"
+            )
+        }
 
         do {
             let arguments = try parseCreateCalendarArguments(payloadJson)
@@ -40,7 +46,8 @@ extension EventKitProvider {
 
     func resolveEventSource(sourceIdentifier: String?) throws -> EKSource {
         if let sourceIdentifier {
-            guard let source = store.sources().first(where: { $0.sourceIdentifier == sourceIdentifier }) else {
+            let sources = isRestricted(.eventCalendars) ? store.eventCalendars().compactMap(\.source) : store.sources()
+            guard let source = sources.first(where: { $0.sourceIdentifier == sourceIdentifier }) else {
                 throw EventKitProviderError.invalidArguments(
                     "Unknown source_identifier: \(sourceIdentifier)"
                 )

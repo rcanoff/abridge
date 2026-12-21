@@ -1,0 +1,133 @@
+import Foundation
+import Observation
+
+enum BotStoreError: LocalizedError, Equatable {
+    case invalidName
+    case duplicateName
+    case invalidProfile
+    case invalidCredential
+    case generationFailed
+    case unavailable
+    case saveFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidName: "Enter a bot name between 1 and 48 characters."
+        case .duplicateName: "A bot already has that name. Choose another name."
+        case .invalidProfile: "Each bot needs its own identifier and a valid client."
+        case .invalidCredential: "Each active bot needs its own valid access key."
+        case .generationFailed: "ABridge couldn’t generate an access key. Try again."
+        case .unavailable: "ABridge couldn’t safely load the saved bots. Check credential storage and reopen ABridge."
+        case .saveFailed: "ABridge couldn’t save the bots. No changes were applied."
+        }
+    }
+}
+
+@Observable
+@MainActor
+final class BotStore {
+    private(set) var profiles: [BotProfile] = []
+    private(set) var loadError: String?
+
+    @ObservationIgnored private var storage: (any BearerTokenPersisting)?
+    @ObservationIgnored private var lastRecord: String?
+
+    init(settings: AppSettings, calendars: CalendarSharingStore?, storage: any BearerTokenPersisting) {
+        self.storage = storage
+        do {
+            guard let raw = try storage.loadBearerToken() else { return }
+            lastRecord = raw
+            if BotRecord.isIssuedKey(raw) {
+                let grants = BotPolicy.migratedGrants(settings: settings, calendars: calendars)
+                try replace([BotProfile(name: "Default", client: "custom", token: raw, permissions: grants)])
+            } else {
+                let record = try BotRecord.decode(raw, accounts: settings.mailAccounts)
+                if record.migrated {
+                    try replace(record.profiles)
+                } else {
+                    profiles = record.profiles
+                }
+            }
+        } catch {
+            loadError = BotStoreError.unavailable.localizedDescription
+        }
+    }
+
+    init(profiles: [BotProfile]) {
+        self.profiles = profiles
+    }
+
+    func replace(_ profiles: [BotProfile]) throws {
+        guard loadError == nil else { throw BotStoreError.unavailable }
+        let record = try BotRecord(validating: profiles, previous: self.profiles)
+        if let storage {
+            verifyStorage(storage)
+            guard loadError == nil else { throw BotStoreError.unavailable }
+            do {
+                let raw = try record.encoded()
+                try storage.saveBearerToken(raw)
+                lastRecord = raw
+            } catch {
+                throw BotStoreError.saveFailed
+            }
+        }
+        self.profiles = record.profiles
+    }
+
+    func removeMailAccess(for identifier: String) throws {
+        guard loadError == nil else { throw BotStoreError.unavailable }
+        let key = ProviderPermissionKind.mail.rawValue
+        var updated = profiles
+        var changed = false
+        for (index, profile) in profiles.enumerated() {
+            guard profile.mailTools[identifier] != nil else { continue }
+            var tools = profile.mailTools
+            tools[identifier] = nil
+            let enabled = profile.grant(for: .mail).enabled
+            updated[index].permissions[key] = tools.isEmpty ? nil : .mail(tools, enabled: enabled)
+            changed = true
+        }
+        if changed { try replace(updated) }
+    }
+
+    /// The migrator moves the record byte-for-byte before changing the selected store.
+    func useStorage(_ storage: any BearerTokenPersisting) {
+        self.storage = storage
+        verifyStorage(storage)
+    }
+
+    private func verifyStorage(_ storage: any BearerTokenPersisting) {
+        // Never restore a removed key or overwrite a newer record from a stale in-memory snapshot.
+        do {
+            if try storage.loadBearerToken() == lastRecord { return }
+        } catch {
+            // A read failure is not an empty store.
+        }
+        profiles = []
+        lastRecord = nil
+        loadError = BotStoreError.unavailable.localizedDescription
+    }
+
+    static func newProfile(name: String, client: String, copying: BotProfile? = nil) throws -> BotProfile {
+        try BotRecord.validateClient(client)
+        return try BotProfile(
+            name: BotRecord.validatedName(name), client: client, token: generateKey(),
+            permissions: copying?.permissions ?? [:]
+        )
+    }
+
+    static func renew(_ profile: BotProfile) throws -> BotProfile {
+        var renewed = profile
+        renewed.token = try generateKey()
+        renewed.issued = .now
+        return renewed
+    }
+
+    private static func generateKey() throws -> String {
+        do {
+            return try APIKeyFormatting.generateAPIKey()
+        } catch {
+            throw BotStoreError.generationFailed
+        }
+    }
+}

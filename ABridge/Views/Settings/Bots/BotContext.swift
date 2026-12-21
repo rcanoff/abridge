@@ -1,0 +1,112 @@
+import SwiftUI
+
+enum BotTab: String, CaseIterable {
+    case permissions = "Permissions"
+    case token = "Access token"
+    case activity = "Activity"
+}
+
+enum BotAction {
+    case clear, regenerate, revoke, issue
+}
+
+enum BotDialog {
+    case add, rename, duplicate
+    case confirm(BotAction)
+    case mailAccount(MailAccount?)
+    case removeMailAccount(MailAccount)
+    case editor(ProviderPermissionKind)
+    case preset(readOnly: Bool)
+    case test
+}
+
+@MainActor @Observable
+final class BotWorkspace {
+    var selectedID: String?
+    var tab = BotTab.permissions
+    var dialog: BotDialog?
+    var error: String?
+    var showingDiagnostics = false
+    var connecting = false
+    let activity = BotActivity()
+}
+
+@MainActor
+struct BotContext {
+    let settings: SettingsStore
+    let app: AppStore
+    let calendars: CalendarSharingStore
+    let workspace: BotWorkspace
+
+    var profiles: [BotProfile] {
+        settings.bots.profiles
+    }
+
+    var accounts: [MailAccount] {
+        settings.appSettings.mailAccounts
+    }
+
+    var grants: OSAccessGrantSnapshot {
+        OSAccessGrantSnapshot(from: app)
+    }
+
+    var selected: BotProfile? {
+        profiles.first { $0.id == workspace.selectedID } ?? profiles.first
+    }
+
+    func choose(_ bot: BotProfile, tab: BotTab = .permissions) {
+        workspace.selectedID = bot.id
+        workspace.tab = tab
+        settings.selectedTab = .overview
+    }
+
+    func openMail() {
+        dismiss()
+        settings.selectedTab = .mail
+    }
+
+    func dismiss() {
+        workspace.dialog = nil
+    }
+
+    func save(_ bot: BotProfile, event: String) async throws {
+        var profiles = profiles
+        if let index = profiles.firstIndex(where: { $0.id == bot.id }) {
+            profiles[index] = bot
+        } else {
+            profiles.append(bot)
+        }
+        try await settings.saveBots(profiles)
+        record(bot, event: event, detail: "")
+    }
+
+    func record(_ bot: BotProfile, event: String, detail: String) {
+        guard settings.appSettings.usageLoggingEnabled else { return }
+        workspace.activity.record(bot, event: event, detail: detail)
+    }
+
+    func resume() {
+        Task { await settings.toggleServer() }
+    }
+
+    func toggle(_ kind: ProviderPermissionKind, for bot: BotProfile) {
+        var grant = bot.grant(for: kind)
+        if grant.tools.isEmpty ||
+            (!grant.enabled && BotAccessHint.text(for: kind, grant: grant, context: self) != nil)
+        {
+            workspace.dialog = .editor(kind)
+            return
+        }
+        grant.enabled.toggle()
+        var updated = bot
+        updated.permissions[kind.rawValue] = grant
+        let event = kind.title + (grant.enabled ? " enabled" : " turned off")
+        Task {
+            do {
+                try await save(updated, event: event)
+            } catch {
+                workspace.error = error.localizedDescription
+            }
+        }
+    }
+}

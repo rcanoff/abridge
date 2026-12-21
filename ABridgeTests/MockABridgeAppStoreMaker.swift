@@ -44,20 +44,18 @@ final class MockABridgeAppStoreMaker: ABridgeAppStoreMaking, @unchecked Sendable
             notesAutomationService: notesAutomationService,
             messagesAutomationService: messagesAutomationService
         )
-        let permissionsStore = PermissionsStore(appSettings: appSettings)
         return ABridgeAppBootstrap.Stores(
             appSettings: appSettings,
             serverStore: serverStore,
             store: store,
-            permissionsStore: permissionsStore,
             settingsStore: settingsStore,
             calendarSharingStore: CalendarSharingStore(defaults: defaults) { _ in [] },
             mailAccountsStore: MailAccountsStore(
                 appSettings: appSettings,
+                settingsStore: settingsStore,
+                serverStore: serverStore,
                 credentials: MockMailCredentialStore(),
-                core: MockMailCoreService(),
-                fetchStatuses: { [] },
-                applyAccountsChange: {}
+                core: MockMailCoreService()
             )
         )
     }

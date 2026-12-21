@@ -6,19 +6,28 @@ import Testing
 @MainActor
 struct ServerControlTests {
     @Test
-    func revocationWinsWhileTheFirstBindIsSuspended() async {
+    func revocationWinsWhileTheFirstBindIsSuspended() async throws {
         let mock = MockServerService()
         let held = await mock.enableStartHold()
         let server = ServerStore(serverService: mock)
-        let first = Task { await server.startServer(port: 3020, enabledCapabilities: ["messages.send"]) }
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var bot = TestStores.bot(.mapkit, ["mapkit_search_places"])
+        let settings = TestStores.settingsStore(
+            appSettings: AppSettings(defaults: defaults), serverStore: server, bots: BotStore(profiles: [bot])
+        )
+        let first = Task { await settings.applyMCPEnabledChange(true) }
         for await _ in held {
             break
         }
         #expect(server.activePort == nil)
         Task { await mock.releaseHeldStart() }
-        await server.restartServer(port: 3020, enabledCapabilities: ["diagnostics.read"])
+        bot.token = nil
+        try await settings.saveBots([bot])
         await first.value
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read"])
+        #expect(await mock.lastEnabledCapabilities == [])
+        #expect(await mock.activeBots.isEmpty)
         #expect(await mock.stopCallCount == 1)
         #expect(server.activePort == 3020)
         #expect(server.runState == .running)
@@ -29,7 +38,9 @@ struct ServerControlTests {
         let mock = MockServerService()
         let held = await mock.enableStartHold()
         let server = ServerStore(serverService: mock)
-        let first = Task { await server.startServer(port: 3020, enabledCapabilities: []) }
+        let bot = BotAccess(botId: "test", bearerToken: "secret", toolNames: ["mapkit_search_places"],
+                            reminderListIds: nil, calendarIds: nil, mailAccountTools: [:])
+        let first = Task { await server.startServer(port: 3020, bots: [bot]) }
         for await _ in held {
             break
         }
@@ -38,7 +49,7 @@ struct ServerControlTests {
         await first.value
         #expect(server.runState == .stopped)
         #expect(server.activePort == nil)
-        #expect(await mock.activeBearerToken() == nil)
+        #expect(await mock.activeBots.isEmpty)
     }
 
     @Test
@@ -57,10 +68,14 @@ struct ServerControlTests {
         #expect(!settings.canConfigureAgent)
         await settings.applyPortChange(4123)
         await settings.applyMailAccountsChange()
+        let bot = TestStores.bot(.mapkit, ["mapkit_search_places"])
+        try await settings.saveBots([bot])
+        await settings.refreshBotAccess()
         #expect(await mock.startCallCount == 1)
         await settings.toggleServer()
         #expect(server.activePort == 4123)
         #expect(settings.canConfigureAgent)
+        #expect(await mock.activeBots.map(\.botId) == [bot.id])
     }
 
     @Test
@@ -77,7 +92,7 @@ struct ServerControlTests {
         await mock.setStartError(.init(message: "Port in use"))
         await settings.applyPortChange(4000)
         #expect(!settings.canConfigureAgent)
-        #expect(settings.copyBearerToken() == nil)
+        #expect(await mock.activeBots.isEmpty)
         #expect(server.activePort == nil)
         #expect(server.lastError == "Port in use")
         await mock.setStartError(nil)
@@ -89,10 +104,11 @@ struct ServerControlTests {
 
     @Test
     func setupRequiresANewHandshakeFromTheChosenAgent() {
-        let old = ClientHandshake(clientId: "omp", timestampUtc: "2026-01-19T13:00:00.000Z", count: 1)
-        let other = ClientHandshake(clientId: "codex", timestampUtc: "2026-01-19T13:01:00.000Z", count: 2)
-        #expect(!AgentHarness.omp.hasConnected(in: [old, other], after: 1))
-        #expect(AgentHarness.codex.hasConnected(in: [old, other], after: 1))
+        let bot = BotProfile(name: "Test", client: "omp", token: "secret")
+        let old = ClientHandshake(clientId: "omp", timestampUtc: "2026-01-19T13:00:00Z", count: 1, botId: bot.id)
+        let other = ClientHandshake(clientId: "codex", timestampUtc: "2026-01-19T13:01:00Z", count: 2, botId: bot.id)
+        #expect(bot.hasConnected(as: .omp, in: [old, other], after: 1) == false)
+        #expect(bot.hasConnected(as: .codex, in: [old, other], after: 1))
     }
 
     @Test
@@ -111,39 +127,47 @@ struct ServerControlTests {
     }
 
     @Test
-    func scopeOnlyChangesReplaceTheServerSnapshot() async throws {
-        let suite = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: suite))
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
-        sharing.setSharedIdentifiers(["home"], for: .eventCalendars)
+    func scopeOnlyChangesReplaceTheServerSnapshot() async {
+        var bot = BotAccess(botId: "test", bearerToken: "secret", toolNames: ["eventkit_events_list_events"],
+                            reminderListIds: nil, calendarIds: ["home"], mailAccountTools: [:])
         let mock = MockServerService()
-        let server = ServerStore(serverService: mock, calendarSharingStore: sharing)
-        await server.startServer(port: 3020, enabledCapabilities: ["eventkit.events.read"])
-        sharing.setSharedIdentifiers(["work"], for: .eventCalendars)
-        #expect(await mock.lastCalendarScope[.eventCalendars] == ["home"])
-        await server.startServer(port: 3020, enabledCapabilities: ["eventkit.events.read"])
-        #expect(await mock.lastCalendarScope[.eventCalendars] == ["work"])
+        let server = ServerStore(serverService: mock)
+        await server.startServer(port: 3020, bots: [bot])
+        bot.calendarIds = ["work"]
+        #expect(await mock.activeBots.first?.calendarIds == ["home"])
+        await server.startServer(port: 3020, bots: [bot])
+        #expect(await mock.activeBots.first?.calendarIds == ["work"])
         #expect(await mock.stopCallCount == 1)
     }
 
     @Test
-    func aNewConfigurationCannotHideFailedRotation() async {
+    func aNewConfigurationCannotHideFailedRetirementDuringRotation() async throws {
         let mock = MockServerService()
         let server = ServerStore(serverService: mock)
-        await server.startServer(port: 3020, enabledCapabilities: [])
-        await mock.setResetBearerTokenError(.init(message: "Rotation denied"))
-        let held = await mock.holdRotation()
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var bot = TestStores.bot(.mapkit, ["mapkit_search_places"])
+        let settings = TestStores.settingsStore(
+            appSettings: AppSettings(defaults: defaults), serverStore: server, bots: BotStore(profiles: [bot])
+        )
+        await settings.applyMCPEnabledChange(true)
+        let failure = ServerOperationError(message: "Stop failed")
+        await mock.setStopError(failure)
+        let held = await mock.holdStop()
+        bot.token = "22222222222222222222222222222222"
         let reset = Task {
-            await server.resetBearerToken(port: 3020, enabledCapabilities: [], restartIfRunning: true)
+            try await settings.saveBots([bot])
         }
         for await _ in held {
             break
         }
-        Task { await mock.resumeRotation() }
-        await server.startServer(port: 4100, enabledCapabilities: [])
-        await reset.value
-        #expect(server.lastError == "Rotation denied")
+        Task { await mock.resumeStop() }
+        await settings.applyPortChange(4100)
+        await #expect(throws: failure) { try await reset.value }
+        await server.refreshStatus()
+        #expect(server.lastError == "Stop failed")
+        #expect(settings.canConfigureAgent == false)
         #expect(server.activePort == nil)
         #expect(await mock.startCallCount == 1)
     }

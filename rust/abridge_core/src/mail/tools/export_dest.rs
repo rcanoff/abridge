@@ -8,9 +8,84 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::DirBuilderExt;
 use std::path::{Component, Path, PathBuf};
 
+use abridge_mail_store::{Identifier, IdentifierKind};
+
+use super::selection::SELECTION_CAP;
 use crate::attachment::export::{EXPORT_TTL, export_root};
 use crate::mail::error::{MailError, MailResult};
+use crate::mail::runtime::MailRuntime;
 use crate::private_dir::OpenDir;
+use crate::tools::{TOOL_MAIL_EXPORT_MESSAGES, TOOL_MAIL_GET_ATTACHMENT, TOOL_MAIL_GET_MESSAGE};
+
+// Neither header can be mistaken for an account identifier in an older, untyped export.
+const MESSAGES: &str = "#messages";
+const ATTACHMENTS: &str = "#attachments";
+
+/// Private bulk exports may contain mail from several accounts. Keep their IDs in the
+/// private parent, outside the user's folder, index and archive, until the export expires.
+const ACCOUNT_FILE: &str = ".accounts";
+
+/// Attaching a file by path must not bypass mail account selection or expose the bot store.
+pub(super) fn may_attach(runtime: &MailRuntime, resolved: &Path) -> bool {
+  if resolved.ancestors().any(|dir| {
+    dir
+      .file_name()
+      .and_then(|part| part.to_str())
+      .is_some_and(|name| name.eq_ignore_ascii_case("ABridge") || name.eq_ignore_ascii_case("ABridge Debug"))
+      && dir
+        .parent()
+        .is_some_and(|parent| parent.ends_with("Library/Application Support"))
+  }) {
+    return false;
+  }
+  let root = export_root();
+  // The system temp folder may itself be a symlink. Don't follow one at our private root.
+  let (Some(tmp), Some(name)) = (root.parent().and_then(|dir| dir.canonicalize().ok()), root.file_name()) else {
+    return false;
+  };
+  let root = tmp.join(name);
+  let Ok(relative) = resolved.strip_prefix(&root) else {
+    return true;
+  };
+  let Some(holder) = relative.components().next() else {
+    return false;
+  };
+  let holder = root.join(holder);
+  let Some(name) = holder.file_name().and_then(|part| part.to_str()) else {
+    return false;
+  };
+  let visible = |id: &str| runtime.accounts().iter().any(|account| account.identifier() == id);
+  if let Some(id) = Identifier::parse(name) {
+    let tool = match id.kind {
+      IdentifierKind::Message => TOOL_MAIL_GET_MESSAGE,
+      IdentifierKind::Attachment => TOOL_MAIL_GET_ATTACHMENT,
+      IdentifierKind::Thread => return false,
+    };
+    return visible(&id.account) && runtime.allows(&id.account, tool);
+  }
+  if !name.starts_with("mail-export-") {
+    return true;
+  }
+  // Unknown or expired provenance is not authority to attach a whole archive.
+  let marker = holder.join(ACCOUNT_FILE);
+  if resolved == marker {
+    return false;
+  }
+  // A line for the kind of export, then eight ASCII bytes and a newline per account.
+  let limit = (9 * SELECTION_CAP + ATTACHMENTS.len() + 1) as u64;
+  let Ok(ids) = OpenDir::establish(&holder).and_then(|dir| dir.read_file(ACCOUNT_FILE, limit)) else {
+    return false;
+  };
+  let Some((kind, ids)) = std::str::from_utf8(&ids).ok().and_then(|text| text.split_once('\n')) else {
+    return false;
+  };
+  !ids.is_empty()
+    && ids.lines().all(|id| {
+      visible(id)
+        && runtime.allows(id, TOOL_MAIL_EXPORT_MESSAGES)
+        && (kind == MESSAGES || (kind == ATTACHMENTS && runtime.allows(id, TOOL_MAIL_GET_ATTACHMENT)))
+    })
+}
 
 /// The export folder, open without following links.
 pub(crate) struct Destination {
@@ -80,7 +155,12 @@ pub(crate) fn check_destination(requested: &str, home: &Path) -> MailResult<Path
 }
 
 /// Creates the export folder `name` (already a clean name) in `requested`, or in the private export root.
-pub(crate) fn create(requested: Option<&str>, name: &str) -> MailResult<Destination> {
+pub(crate) fn create<'a>(
+  requested: Option<&str>,
+  name: &str,
+  accounts: impl Iterator<Item = &'a str>,
+  include_attachments: bool,
+) -> MailResult<Destination> {
   match requested {
     Some(requested) => {
       let home = std::env::home_dir().ok_or_else(|| refused(requested, "cannot be checked: no home folder"))?;
@@ -108,6 +188,12 @@ pub(crate) fn create(requested: Option<&str>, name: &str) -> MailResult<Destinat
       let root_dir = OpenDir::establish(&root).map_err(|error| write_failed(&error))?;
       root_dir.remove_older_than(EXPORT_TTL);
       drop(root_dir);
+      let mut ids = String::from(if include_attachments { ATTACHMENTS } else { MESSAGES });
+      ids.push('\n');
+      for account in accounts {
+        ids.push_str(account);
+        ids.push('\n');
+      }
       for attempt in 0..16u32 {
         let stamp = std::time::SystemTime::now()
           .duration_since(std::time::UNIX_EPOCH)
@@ -115,7 +201,11 @@ pub(crate) fn create(requested: Option<&str>, name: &str) -> MailResult<Destinat
         let path = root.join(format!("mail-export-{stamp:x}-{attempt}")).join(name);
         let Some(holder) = path.parent() else { continue };
         match new_dir(holder) {
-          Ok(_) => {}
+          Ok(parent) => {
+            parent
+              .write_bytes(ACCOUNT_FILE, ids.as_bytes())
+              .map_err(|error| write_failed(&error))?;
+          }
           Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
           Err(error) => return Err(write_failed(&error)),
         }

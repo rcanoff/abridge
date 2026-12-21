@@ -12,8 +12,7 @@ struct ProviderPermissionPresentationTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let settings = AppSettings(defaults: defaults)
         settings.experimentalFeaturesEnabled = true
-        settings.saveCapabilityIDs(["messages-read", "messages-send"])
-        let permissions = PermissionsStore(appSettings: settings)
+        let grant = BotGrant(enabled: true, tools: ["messages_list_chats", "messages_send_message"])
         let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
         let disk = MockFullDiskAccessService()
         disk.status = .granted
@@ -22,70 +21,85 @@ struct ProviderPermissionPresentationTests {
         let app = TestStores.appStore(fullDiskAccessService: disk, messagesAutomationService: messages)
         app.refreshMessagesStatus()
 
-        let summary = permissions.summary(for: .messages, appStore: app, calendarSharingStore: sharing)
-        #expect(summary.availableCount == (automation == .granted ? 2 : 1))
-        #expect((summary.issue == nil) == (automation == .granted))
+        let context = BotContext(settings: TestStores.settingsStore(
+            appSettings: settings, serverStore: ServerStore(serverService: MockServerService())
+        ), app: app, calendars: sharing, workspace: BotWorkspace())
+        let hint = BotAccessHint.text(for: .messages, grant: grant, context: context)
+        #expect(hint == (automation == .granted ? nil : "Messages Automation"))
+        let read = BotGrant(enabled: true, tools: ["messages_list_chats"])
+        #expect(BotAccessHint.text(for: .messages, grant: read, context: context) == nil)
         #expect(OSAccessGrantSnapshot(from: app).messagesAutomationAllowsWrite == (automation == .granted))
         disk.status = .notGranted
         app.refreshMessagesStatus()
-        let blocked = permissions.summary(for: .messages, appStore: app, calendarSharingStore: sharing)
-        #expect(blocked.availableCount == 0)
-        #expect(blocked.issue != nil)
+        #expect(BotAccessHint.text(for: .messages, grant: grant, context: context) == "Full Disk Access")
     }
 
     @Test
     @MainActor
-    func mailAvailabilityRequiresBothAccountAndSelectedTool() {
-        let (settings, defaults) = MailTestSupport.isolatedSettings("ProviderPermissionPresentation.mail")
-        let permissions = PermissionsStore(appSettings: settings)
+    func mailTestChecksTheExactToolForTheSelectedAddress() throws {
+        let suite = "ProviderPermissionPresentation.\(UUID().uuidString)"
+        let (settings, defaults) = MailTestSupport.isolatedSettings(suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
         let app = TestStores.appStore()
         let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
-        permissions.setChecked(true, for: "mail-send")
-        permissions.setChecked(true, for: "mail-read")
-        func summary() -> ProviderPermissionSummary {
-            permissions.summary(for: .mail, appStore: app, calendarSharingStore: sharing)
+        let context = BotContext(settings: TestStores.settingsStore(
+            appSettings: settings, serverStore: ServerStore(serverService: MockServerService())
+        ), app: app, calendars: sharing, workspace: BotWorkspace())
+        let work = MailTestSupport.account()
+        let home = MailTestSupport.account(identifier: "jpark002", address: "home@example.com")
+        let other = MailTestSupport.account(identifier: "jpark003", address: "other@example.com")
+        settings.mailAccounts = [work, home, other]
+        let grant = BotGrant.mail([work.id: ["mail_search_messages"], home.id: ["mail_send_message"]])
+        let bot = BotProfile(name: "Assistant", client: "Custom", token: "test", permissions: ["mail": grant])
+        let tools = ProviderPermissionKind.mail.botTools
+        let send = try #require(tools.first { $0.id == "mail_send_message" })
+        let search = try #require(tools.first { $0.id == "mail_search_messages" })
+        func issue(_ account: MailAccount, _ tool: BotTool) -> String? {
+            BotAccessHint.mailIssue(for: bot, tool: tool, item: BotResource(id: account.id, title: account.address),
+                                    context: context)
         }
-        #expect(summary().availableCount == 0)
-        settings.mailAccounts = [MailTestSupport.account()]
-        settings.mailAccounts[0].allowWrite = true
-        #expect(summary().availableCount == 1)
-        settings.mailAccounts[0].allowSend = true
-        #expect(summary().availableCount == 2)
+        #expect(BotAccessHint.text(for: .mail, grant: grant, context: context) == nil)
+        #expect(issue(work, search) == nil)
+        #expect(issue(home, send) == nil)
+        #expect(issue(work, send)?.contains(work.address) == true)
+        #expect(issue(home, search)?.contains(home.address) == true)
+        #expect(issue(other, search)?.contains(other.address) == true)
+        #expect(BotAccessHint.mailIssue(for: bot, tool: send, item: nil, context: context) != nil)
+        settings.mailAccounts = [work, other]
+        #expect(issue(home, send) != nil)
+        #expect(issue(work, search) == nil)
     }
 
     @Test
     @MainActor
     func invalidOrUnavailableMailAccountsCannotSupplyPermissionToSend() async {
-        let (settings, defaults) = MailTestSupport.isolatedSettings("ProviderPermissionPresentation.excludedMail")
+        let suite = "ProviderPermissionPresentation.\(UUID().uuidString)"
+        let (settings, defaults) = MailTestSupport.isolatedSettings(suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
         let service = MockServerService()
         let server = ServerStore(serverService: service)
-        let permissions = PermissionsStore(appSettings: settings, serverStore: server)
         let app = TestStores.appStore()
         let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
-        func summary() -> ProviderPermissionSummary {
-            permissions.summary(for: .mail, appStore: app, calendarSharingStore: sharing)
-        }
-        settings.saveCapabilityIDs(["mail-read", "mail-send", "mail-draft"])
+        let context = BotContext(settings: TestStores.settingsStore(appSettings: settings, serverStore: server),
+                                 app: app, calendars: sharing, workspace: BotWorkspace())
+        let send = BotGrant.mail(["jpark002": ["mail_send_message"]])
         var invalid = MailTestSupport.account(identifier: "jpark002", address: "broken@example.com")
         invalid.aliases = ["not-an-address"]
-        invalid.allowSend = true
-        var unavailable = MailTestSupport.account(identifier: "jpark003", address: "other@example.com")
-        unavailable.allowWrite = true
+        let unavailable = MailTestSupport.account(identifier: "jpark003", address: "other@example.com")
         settings.mailAccounts = [invalid, unavailable]
         await service.reportUnavailableAccounts([unavailable.identifier])
-        await server.startServer(port: 3020, enabledCapabilities: [], mailAccounts: settings.mailAccounts)
-        #expect(summary().availableCount == 0)
-        #expect(summary().issue?.contains("Repair") == true)
-        #expect(summary().scope == nil)
+        await server.startServer(port: 3020, bots: [], mailAccounts: settings.mailAccounts)
+        #expect(BotAccessHint.accounts(in: context).isEmpty)
+        #expect(BotAccessHint.text(for: .mail, grant: send, context: context) == "Mail account")
         settings.mailAccounts.append(MailTestSupport.account())
-        #expect(summary().availableCount == 1)
-        #expect(summary().scope == "1 account")
+        #expect(BotAccessHint.accounts(in: context).map(\.id) == ["jpark001"])
+        #expect(BotAccessHint.text(for: .mail, grant: send, context: context) == "Mail account")
         await service.reportUnavailableAccounts([])
-        await server.restartServer(port: 3020, enabledCapabilities: [], mailAccounts: settings.mailAccounts)
-        #expect(summary().availableCount == 2)
+        await server.startServer(port: 3020, bots: [], mailAccounts: settings.mailAccounts, forceRestart: true)
+        #expect(Set(BotAccessHint.accounts(in: context).map(\.id)) == ["jpark001", "jpark003"])
         settings.mailAccounts[0].aliases = []
-        #expect(summary().availableCount == 3)
-        #expect(summary().issue == nil)
+        #expect(Set(BotAccessHint.accounts(in: context).map(\.id)) == ["jpark001", "jpark002", "jpark003"])
+        #expect(BotAccessHint.text(for: .mail, grant: send, context: context) == nil)
     }
 
     @Test
@@ -102,8 +116,7 @@ struct ProviderPermissionPresentationTests {
         #expect(ProviderPermissionKind.messages.id == "messages")
         #expect(ProviderPermissionKind.messages.needsOSAccess)
         #expect(ProviderPermissionKind.messages.calendarSharingKind == nil)
-        #expect(ProviderPermissionKind.messages.accessSummary?.contains("Automation") == true)
-        #expect(ProviderPermissionKind.mail.accessSummary == nil)
+        #expect(BotAccessGate.messages.explanation.contains("Automation"))
     }
 
     @Test
@@ -112,8 +125,6 @@ struct ProviderPermissionPresentationTests {
         #expect(ProviderPermissionKind.mail.id == "mail")
         #expect(!ProviderPermissionKind.mail.needsOSAccess)
         #expect(ProviderPermissionKind.mail.calendarSharingKind == nil)
-        #expect(SettingsTab.mail.title == "Mail")
-        #expect(SettingsDesign.symbol(for: .mail) == "envelope")
     }
 
     @Test
@@ -132,22 +143,6 @@ struct ProviderPermissionPresentationTests {
         )
         #expect(MailAccountStatusPresentation.countsLine(status) == "1 message, 0 indexed for search")
         #expect(MailAccountStatusPresentation.lastSyncDate(status) != nil)
-    }
-
-    @Test
-    func enableStateOffOnMixed() {
-        #expect(ProviderEnableState.compute(checked: 0, checkedDefaultOn: 0, totalDefaultOn: 5) == .off)
-        #expect(ProviderEnableState.compute(checked: 5, checkedDefaultOn: 5, totalDefaultOn: 5) == .on)
-        #expect(ProviderEnableState.compute(checked: 2, checkedDefaultOn: 2, totalDefaultOn: 5) == .mixed)
-    }
-
-    @Test
-    func enableStateIgnoresUncheckedOptInCapabilities() {
-        // Read and Search checked, Send (opt-in) not: the switch still reads on.
-        #expect(ProviderEnableState.compute(checked: 2, checkedDefaultOn: 2, totalDefaultOn: 2) == .on)
-        // Only the opt-in capability checked: some tools are on, but not what the switch turns on.
-        #expect(ProviderEnableState.compute(checked: 1, checkedDefaultOn: 0, totalDefaultOn: 2) == .mixed)
-        #expect(ProviderEnableState.compute(checked: 0, checkedDefaultOn: 0, totalDefaultOn: 0) == .off)
     }
 }
 

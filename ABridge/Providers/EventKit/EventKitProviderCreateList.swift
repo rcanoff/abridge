@@ -13,6 +13,9 @@ extension EventKitProvider {
         guard isAuthorized else {
             return errorResponse(code: "permission_denied", message: "Reminders access not granted")
         }
+        guard !isRestricted(.reminderLists) else {
+            return errorResponse(code: "permission_denied", message: "Creating a list requires access to all lists")
+        }
 
         do {
             let arguments = try parseCreateListArguments(payloadJson)

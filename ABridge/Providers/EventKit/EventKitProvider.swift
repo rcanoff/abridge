@@ -64,9 +64,29 @@ extension EventKitStoreing {
 @MainActor
 final class EventKitProvider {
     let store: any EventKitStoreing
+    private let scope: [CalendarSharingKind: Set<String>]
 
     init(store: any EventKitStoreing = LiveEventKitStore()) {
         self.store = store
+        scope = [:]
+    }
+
+    private init(base: any EventKitStoreing, scope: [CalendarSharingKind: Set<String>]) {
+        store = SharedCalendarsEventKitStore(base: base, sharing: scope)
+        self.scope = scope
+    }
+
+    /// Never change the shared provider: EventKit can reenter the main run loop during a fetch.
+    func scoped(for request: ProviderRequest) -> EventKitProvider {
+        guard request.reminderListIds != nil || request.calendarIds != nil else { return self }
+        var selection: [CalendarSharingKind: Set<String>] = [:]
+        selection[.reminderLists] = request.reminderListIds.map(Set.init)
+        selection[.eventCalendars] = request.calendarIds.map(Set.init)
+        return EventKitProvider(base: store, scope: selection)
+    }
+
+    func isRestricted(_ kind: CalendarSharingKind) -> Bool {
+        scope[kind] != nil
     }
 
     func handle(operation: String, payloadJson: String) -> ProviderResponse {

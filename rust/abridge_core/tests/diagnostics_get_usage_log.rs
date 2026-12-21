@@ -9,10 +9,12 @@ const TEST_TOKEN: &str = "integration-test-token";
 const TOOL_NAME: &str = "diagnostics_get_usage_log";
 
 fn diagnostics_config(port: u16) -> ServerConfig {
+  let mut bots = support::bots(TEST_TOKEN);
+  bots[0].tool_names = vec![TOOL_NAME.into()];
   ServerConfig {
     host: "127.0.0.1".into(),
     port,
-    bearer_token: TEST_TOKEN.into(),
+    bots,
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {
       name: "diagnostics".into(),
@@ -149,8 +151,8 @@ fn get_usage_log_when_logging_disabled_returns_prior_entries() {
 
   let handle = create_server(diagnostics_config(port), Box::new(mock.clone_for_server())).expect("create_server");
   start_server(handle.clone()).expect("start");
-  let count_after_start = handle.usage_audit_entries().len();
-  assert!(count_after_start > 0);
+  let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+  assert_eq!(http_post_json("/mcp", "127.0.0.1", port, init, TEST_TOKEN).0, 200);
 
   handle.set_usage_logging_enabled(false);
   assert!(!handle.usage_logging_enabled());
@@ -165,7 +167,8 @@ fn get_usage_log_when_logging_disabled_returns_prior_entries() {
   assert_eq!(payload.get("logging_enabled").and_then(Value::as_bool), Some(false));
 
   let entries = payload.get("entries").and_then(Value::as_array).expect("entries array");
-  assert_eq!(entries.len(), count_after_start);
+  assert_eq!(entries.len(), 1);
+  assert_eq!(entries[0]["event_type"], "mcp_initialize");
   assert_eq!(*mock.call_count.lock().expect("lock"), 0);
 }
 

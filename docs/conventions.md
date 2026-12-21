@@ -393,7 +393,7 @@ Mail leaves the encrypted cache as a file in these cases only. Parsing, HTML con
 - SMTP greets with `EHLO [127.0.0.1]`, so a submission does not put the Mac's host name in `Received` headers.
 - Timeouts: 20 seconds to connect (DNS, TCP, TLS, greeting), 60 seconds per command, 300 seconds for a command that transfers message data. `IDLE` is re-issued every 9 minutes, and a server without `IDLE` is polled every 2 minutes. A step that times out closes the connection.
 - The iCloud preset is `imap.mail.me.com:993` and `smtp.mail.me.com:587` with STARTTLS, the address as user name, and an app-specific password. The Gmail preset is `imap.gmail.com:993` and `smtp.gmail.com:587` with STARTTLS, the address as user name, and a Google app password, which needs 2-Step Verification and which a Google Workspace admin can turn off. A custom account sets its own hosts, ports, SMTP security, and user name.
-- `verify_mail_account` logs in to IMAP, authenticates to SMTP, and sends nothing. The Mail tab saves an account, or a new password, only after it succeeds.
+- Verification logs in to IMAP, authenticates to SMTP, and sends nothing. Mail Accounts saves changes only after verification. A change to either server, port, SMTP security or username requires a fresh password, discards the old cache and clears the old mailbox’s bot permissions.
 
 ### Untrusted content
 
@@ -409,7 +409,7 @@ Mail leaves the encrypted cache as a file in these cases only. Parsing, HTML con
 ### Reads, writes, and sending
 
 - Reading never marks mail read: every fetch uses `BODY.PEEK`. Only `mail_update_messages` changes `read`.
-- Each account has two switches, both off for a new account. Rust checks them at call time, on top of the capabilities. "Allow drafts and changes" (`allow_write`) gates `mail_create_draft`, `mail_delete_draft`, `mail_update_messages`, `mail_move_messages`, and `mail_delete_messages`; without it they return `account_write_disabled`. "Allow sending" (`allow_send`) gates `mail_send_draft` and `mail_send_message`; without it they return `account_send_disabled`. `mail_list_accounts` reports the switches as `can_write` and `can_send`. `mail_export_messages` changes no mail, so it needs only `mail.read`.
+- An account starts private. Each bot has its own list of allowed tools for each account. Listing, searching across providers, exporting, sending and forwarding attachments must respect those same account boundaries. Permission to create drafts, change flags, move or delete mail does not imply permission to send. A read-only preset excludes exports. Existing accounts keep at most their previously enabled actions when upgrading.
 - A write goes to the server first, and the cache then takes the server's answer.
 - `mail_delete_messages` moves messages to the account's Trash mailbox and answers `deletion` `trash`. It expunges nothing. An account with no Trash mailbox returns `no_trash_mailbox` and nothing changes. A move removes only the moved copies from their source mailbox.
 - Bulk selection by `search` must narrow by more than `mailbox` or `account` and cannot consist of ineffective terms. Each call takes at most 1,000 messages. `dry_run` previews exact targets without writes. Undo applies only to confirmed changes.

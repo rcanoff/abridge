@@ -1,6 +1,6 @@
 import Foundation
 
-/// Server settings offered by the Add Account sheet, in the order the picker lists them.
+/// Server settings offered by the account editor, in picker order.
 enum MailAccountPreset: String, CaseIterable, Identifiable {
     case iCloud
     case gmail
@@ -46,19 +46,18 @@ enum MailAccountPreset: String, CaseIterable, Identifiable {
     var passwordHelpLink: (title: String, url: URL)? {
         switch self {
         case .iCloud:
-            URL(string: "https://account.apple.com").map { ("Open account.apple.com", $0) }
+            URL(string: "https://account.apple.com").map { ("Apple Account", $0) }
         case .gmail:
-            URL(string: "https://myaccount.google.com/apppasswords").map { ("Make a Google app password", $0) }
+            URL(string: "https://myaccount.google.com/apppasswords").map { ("Google app password", $0) }
         case .custom:
             nil
         }
     }
 
-    /// The preset whose servers the account uses, for help text on an existing account. Accounts
-    /// store no preset, so an account entered as Custom with Gmail's servers reads as Gmail here.
+    /// Only select a fixed preset when it can reproduce the entire saved connection.
     static func matching(_ account: MailAccount) -> MailAccountPreset {
         allCases.first { preset in
-            preset.servers.map { $0.imapHost == account.imapHost && $0.smtpHost == account.smtpHost } ?? false
+            preset.servers?.matches(account, username: account.address) == true
         } ?? .custom
     }
 }
@@ -68,9 +67,25 @@ struct MailPresetServers: Equatable {
     let imapPort: UInt16
     let smtpHost: String
     let smtpPort: UInt16
+    var smtpSecurity: MailSMTPSecurity = .startTLS
+
+    func matches(_ account: MailAccount, username: String) -> Bool {
+        // The server receives UTF-8 bytes, not Swift's canonically equivalent strings.
+        imapHost.utf8.elementsEqual(account.imapHost.utf8) && imapPort == account.imapPort
+            && smtpHost.utf8.elementsEqual(account.smtpHost.utf8) && smtpPort == account.smtpPort
+            && smtpSecurity == account.smtpSecurity && username.utf8.elementsEqual(account.username.utf8)
+    }
 }
 
-/// What the Add Account sheet collects, without the password.
+extension MailAccount {
+    func hasSameConnection(as other: MailAccount) -> Bool {
+        MailPresetServers(
+            imapHost: imapHost, imapPort: imapPort, smtpHost: smtpHost, smtpPort: smtpPort, smtpSecurity: smtpSecurity
+        ).matches(other, username: username)
+    }
+}
+
+/// What the account editor collects, without the password.
 struct MailAccountDraft: Equatable {
     var preset: MailAccountPreset = .iCloud
     var address = ""
@@ -89,8 +104,29 @@ struct MailAccountDraft: Equatable {
     static let iCloudSMTPHost = MailAccountPreset.iCloud.servers?.smtpHost ?? ""
     static let iCloudSMTPPort = MailAccountPreset.iCloud.servers?.smtpPort ?? 587
 
+    init() {}
+
+    init(account: MailAccount) {
+        preset = .matching(account)
+        address = account.address
+        displayName = account.displayName
+        senderName = account.senderName
+        aliases = account.aliases
+        imapHost = account.imapHost
+        imapPort = String(account.imapPort)
+        smtpHost = account.smtpHost
+        smtpPort = String(account.smtpPort)
+        smtpSecurity = account.smtpSecurity
+        username = account.username.utf8.elementsEqual(account.address.utf8) ? "" : account.username
+    }
+
     var trimmedAddress: String {
         address.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func changesConnection(from account: MailAccount) -> Bool {
+        guard let connection = try? connection() else { return true }
+        return !connection.servers.matches(account, username: connection.username)
     }
 
     /// Builds the account settings, or says which field to fix. Writes and sending start off.
@@ -99,50 +135,41 @@ struct MailAccountDraft: Equatable {
         if let issue = MailAccountValidation().issue(address: address, aliases: aliases) {
             return .failure(issue)
         }
-        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let senderName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let aliases = aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-        if let servers = preset.servers {
-            // The full address is the user name for iCloud, gmail.com, and Google Workspace alike.
+        do {
+            let (servers, username) = try connection()
             return .success(MailAccount(
                 identifier: identifier,
                 address: address,
-                displayName: name,
-                senderName: senderName,
-                aliases: aliases,
+                displayName: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+                senderName: senderName.trimmingCharacters(in: .whitespacesAndNewlines),
+                aliases: aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) },
                 imapHost: servers.imapHost,
                 imapPort: servers.imapPort,
                 smtpHost: servers.smtpHost,
                 smtpPort: servers.smtpPort,
-                smtpSecurity: .startTLS,
-                username: address,
+                smtpSecurity: servers.smtpSecurity,
+                username: username,
                 allowWrite: false,
                 allowSend: false
             ))
+        } catch {
+            return .failure(error)
         }
+    }
+
+    private func connection() throws(MailAccountInputError) -> (servers: MailPresetServers, username: String) {
+        if let servers = preset.servers { return (servers, trimmedAddress) }
         let imapHost = imapHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let smtpHost = smtpHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard MailAccountValidation.validHost(imapHost) else { return .failure(.missingIMAPHost) }
-        guard let imapPort = Self.port(imapPort) else { return .failure(.invalidIMAPPort) }
-        guard MailAccountValidation.validHost(smtpHost) else { return .failure(.missingSMTPHost) }
-        guard let smtpPort = Self.port(smtpPort) else { return .failure(.invalidSMTPPort) }
+        guard MailAccountValidation.validHost(imapHost) else { throw .missingIMAPHost }
+        guard let imapPort = Self.port(imapPort) else { throw .invalidIMAPPort }
+        guard MailAccountValidation.validHost(smtpHost) else { throw .missingSMTPHost }
+        guard let smtpPort = Self.port(smtpPort) else { throw .invalidSMTPPort }
         let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
-        return .success(MailAccount(
-            identifier: identifier,
-            address: address,
-            displayName: name,
-            senderName: senderName,
-            aliases: aliases,
-            imapHost: imapHost,
-            imapPort: imapPort,
-            smtpHost: smtpHost,
-            smtpPort: smtpPort,
-            smtpSecurity: smtpSecurity,
-            username: username.isEmpty ? address : username,
-            allowWrite: false,
-            allowSend: false
-        ))
+        let servers = MailPresetServers(
+            imapHost: imapHost, imapPort: imapPort, smtpHost: smtpHost, smtpPort: smtpPort, smtpSecurity: smtpSecurity
+        )
+        return (servers, username.isEmpty ? trimmedAddress : username)
     }
 
     private static func port(_ text: String) -> UInt16? {

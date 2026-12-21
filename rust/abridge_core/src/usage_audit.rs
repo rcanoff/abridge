@@ -26,15 +26,21 @@ pub struct UsageAuditEntry {
   pub tool_name: Option<String>,
   pub success: bool,
   pub duration_ms: Option<u64>,
+  /// Local UI only. Diagnostics is filtered by identity before serialization.
+  #[serde(skip)]
+  #[uniffi(default = None)]
+  pub bot_id: Option<String>,
 }
 
-/// Last authenticated initialize for one known agent brand or the shared `unknown` bucket.
+/// Last authenticated initialize per bot and recognized client brand (or `unknown`).
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ClientHandshake {
   pub client_id: String,
   pub timestamp_utc: String,
   /// Sequence across all brands on this handle, independent of the wall clock and logging.
   pub count: u64,
+  #[uniffi(default = None)]
+  pub bot_id: Option<String>,
 }
 
 // Only these constants may leave the request. Client metadata can be arbitrary secret text.
@@ -100,6 +106,7 @@ impl UsageAuditStore {
     tool_name: Option<&'static str>,
     success: bool,
     duration_ms: Option<u64>,
+    bot_id: Option<&str>,
   ) {
     let Ok(mut state) = self.inner.lock() else {
       tracing::warn!("usage audit store lock poisoned; skipping record");
@@ -115,10 +122,11 @@ impl UsageAuditStore {
       tool_name: tool_name.map(str::to_owned),
       success,
       duration_ms,
+      bot_id: bot_id.map(str::to_owned),
     });
   }
 
-  pub fn record_initialize(&self, name: &str) {
+  pub fn record_initialize(&self, bot_id: &str, name: &str) {
     let id = client_id(name);
     let Ok(mut state) = self.inner.lock() else {
       tracing::warn!("usage audit store lock poisoned; skipping record");
@@ -133,16 +141,18 @@ impl UsageAuditStore {
         tool_name: None,
         success: true,
         duration_ms: None,
+        bot_id: Some(bot_id.into()),
       });
     }
-    // At most one entry per allowlisted ID, plus one for every unrecognized client combined.
+    // Unknown clients share one bucket per bot; a client cannot evict another bot's handshake.
     let clients = &mut state.handshakes;
     let count = clients.last().map_or(1, |last| last.count.saturating_add(1));
-    clients.retain(|client| client.client_id != id);
+    clients.retain(|client| client.bot_id.as_deref() != Some(bot_id) || client.client_id != id);
     clients.push(ClientHandshake {
       client_id: id.into(),
       timestamp_utc,
       count,
+      bot_id: Some(bot_id.into()),
     });
   }
 
@@ -160,20 +170,29 @@ impl UsageAuditStore {
   }
 
   pub fn entries(&self) -> Vec<UsageAuditEntry> {
-    self.usage_log_response(None).entries
+    self.usage_log_response(None, None).entries
   }
 
-  pub fn usage_log_response(&self, limit: Option<usize>) -> UsageLogResponse {
+  pub fn usage_log_response(&self, bot_id: Option<&str>, limit: Option<usize>) -> UsageLogResponse {
     let Ok(state) = self.inner.lock() else {
       return UsageLogResponse {
         logging_enabled: false,
         entries: Vec::new(),
       };
     };
-    let start = state.entries.len().saturating_sub(limit.unwrap_or(MAX_ENTRIES));
+    // Apply the limit after filtering, keeping the newest matching rows in chronological order.
+    let mut entries: Vec<_> = state
+      .entries
+      .iter()
+      .rev()
+      .filter(|entry| bot_id.is_none() || entry.bot_id.as_deref() == bot_id)
+      .take(limit.unwrap_or(MAX_ENTRIES))
+      .cloned()
+      .collect();
+    entries.reverse();
     UsageLogResponse {
       logging_enabled: state.logging_enabled,
-      entries: state.entries.range(start..).cloned().collect(),
+      entries,
     }
   }
 
@@ -243,9 +262,9 @@ mod tests {
   fn ring_buffer_drops_oldest_at_capacity() {
     let store = UsageAuditStore::new();
     for index in 0..MAX_ENTRIES {
-      store.record(EVENT_TOOL_CALL, Some("my_tool"), true, Some(index as u64));
+      store.record(EVENT_TOOL_CALL, Some("my_tool"), true, Some(index as u64), None);
     }
-    store.record("overflow", None, true, None);
+    store.record("overflow", None, true, None, None);
 
     let entries = store.entries();
     assert_eq!(entries.len(), MAX_ENTRIES);
@@ -257,7 +276,13 @@ mod tests {
   fn disabled_logging_skips_record() {
     let store = UsageAuditStore::new();
     store.set_logging_enabled(false);
-    store.record(EVENT_TOOL_CALL, Some("eventkit_reminders_list_lists"), true, Some(12));
+    store.record(
+      EVENT_TOOL_CALL,
+      Some("eventkit_reminders_list_lists"),
+      true,
+      Some(12),
+      None,
+    );
 
     assert!(store.entries().is_empty());
     assert!(!store.logging_enabled());
@@ -266,7 +291,13 @@ mod tests {
   #[test]
   fn serialized_json_has_no_sensitive_keys() {
     let store = UsageAuditStore::new();
-    store.record(EVENT_TOOL_CALL, Some("eventkit_reminders_list_lists"), true, Some(42));
+    store.record(
+      EVENT_TOOL_CALL,
+      Some("eventkit_reminders_list_lists"),
+      true,
+      Some(42),
+      None,
+    );
 
     let entry = store.entries().into_iter().next().expect("entry");
     let json = serde_json::to_string(&entry).expect("serialize");
@@ -292,7 +323,7 @@ mod tests {
   #[test]
   fn record_tool_call_stores_fields() {
     let store = UsageAuditStore::new();
-    store.record(EVENT_TOOL_CALL, Some("my_tool"), false, Some(99));
+    store.record(EVENT_TOOL_CALL, Some("my_tool"), false, Some(99), None);
 
     let entry = store.entries().into_iter().next().expect("entry");
     assert_eq!(entry.event_type, EVENT_TOOL_CALL);
@@ -306,24 +337,27 @@ mod tests {
   fn usage_log_returns_most_recent_entries() {
     let store = UsageAuditStore::new();
     for index in 0..5 {
-      store.record(EVENT_TOOL_CALL, Some("my_tool"), true, Some(index));
+      store.record(EVENT_TOOL_CALL, Some("my_tool"), true, Some(index), None);
     }
 
-    let limited = store.usage_log_response(Some(2)).entries;
+    let limited = store.usage_log_response(None, Some(2)).entries;
     assert_eq!(limited.len(), 2);
     assert_eq!(limited[0].duration_ms, Some(3));
     assert_eq!(limited[1].duration_ms, Some(4));
-    assert!(store.usage_log_response(Some(0)).entries.is_empty());
-    assert_eq!(store.usage_log_response(Some(usize::MAX)).entries, store.entries());
+    assert!(store.usage_log_response(None, Some(0)).entries.is_empty());
+    assert_eq!(
+      store.usage_log_response(None, Some(usize::MAX)).entries,
+      store.entries()
+    );
   }
 
   #[test]
   fn usage_log_response_reflects_logging_enabled_flag() {
     let store = UsageAuditStore::new();
-    store.record(EVENT_SERVER_START, None, true, None);
+    store.record(EVENT_SERVER_START, None, true, None, None);
     store.set_logging_enabled(false);
 
-    let response = store.usage_log_response(None);
+    let response = store.usage_log_response(None, None);
     assert!(!response.logging_enabled);
     assert_eq!(response.entries.len(), 1);
     assert_eq!(response.entries[0].event_type, EVENT_SERVER_START);

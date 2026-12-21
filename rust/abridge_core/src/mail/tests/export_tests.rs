@@ -314,7 +314,13 @@ fn export_run_stops_at_the_size_cap_and_keeps_what_it_wrote() {
     })
     .collect();
   let options = Options::read(&serde_json::json!({ "title": "Capped" })).unwrap();
-  let destination = export_dest::create(None, &format!("Capped {}", std::process::id())).unwrap();
+  let destination = export_dest::create(
+    None,
+    &format!("Capped {}", std::process::id()),
+    std::iter::once(h.account.identifier()),
+    options.include_attachments,
+  )
+  .unwrap();
   let mut run = Run::new(&destination, &options, &NoBridge, items.len());
   run.total = MAX_EXPORT_TOTAL - 1;
   let mut skipped = Vec::new();

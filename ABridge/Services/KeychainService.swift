@@ -5,15 +5,35 @@ struct KeychainError: Error, Equatable {
     let message: String
 }
 
-protocol BearerTokenStoring: Sendable {
-    func loadOrCreateBearerToken() throws -> String
-    func rotateBearerToken() throws -> String
-}
-
-protocol BearerTokenPersisting: BearerTokenStoring {
+protocol BearerTokenPersisting: Sendable {
     func loadBearerToken() throws -> String?
     func saveBearerToken(_ token: String) throws
     func deleteBearerToken() throws
+}
+
+extension BearerTokenPersisting {
+    /// Single-key operations must never expose or replace the multi-bot record.
+    func loadOrCreateBearerToken() throws -> String {
+        if let key = try loadSingleKey() { return key }
+        return try issueSingleKey()
+    }
+
+    func rotateBearerToken() throws -> String {
+        _ = try loadSingleKey()
+        return try issueSingleKey()
+    }
+
+    private func loadSingleKey() throws -> String? {
+        guard let value = try loadBearerToken() else { return nil }
+        guard value.wholeMatch(of: #/[a-zA-Z0-9_-]+/#) != nil else { throw BotStoreError.unavailable }
+        return value
+    }
+
+    private func issueSingleKey() throws -> String {
+        let token = try APIKeyFormatting.generateAPIKey()
+        try saveBearerToken(token)
+        return token
+    }
 }
 
 enum BearerTokenServiceName {
@@ -39,21 +59,6 @@ struct KeychainService: BearerTokenPersisting {
     ) {
         self.service = service
         self.account = account
-    }
-
-    func loadOrCreateBearerToken() throws -> String {
-        if let existing = try loadBearerToken() {
-            return existing
-        }
-
-        let token = try Self.generateToken()
-        try saveBearerToken(token)
-        return token
-    }
-
-    func rotateBearerToken() throws -> String {
-        try deleteBearerToken()
-        return try loadOrCreateBearerToken()
     }
 
     func loadBearerToken() throws -> String? {
@@ -118,9 +123,5 @@ struct KeychainService: BearerTokenPersisting {
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
         ]
-    }
-
-    private static func generateToken() throws -> String {
-        try APIKeyFormatting.generateAPIKey()
     }
 }

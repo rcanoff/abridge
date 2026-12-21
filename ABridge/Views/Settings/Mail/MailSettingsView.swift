@@ -1,154 +1,144 @@
 import SwiftUI
 
 struct MailSettingsView: View {
-    let mailAccountsStore: MailAccountsStore
-    @Bindable var settingsStore: SettingsStore
-    @Bindable var permissionsStore: PermissionsStore
-    @Bindable var serverStore: ServerStore
+    let context: BotContext
+    let store: MailAccountsStore
+    @Environment(\.colorScheme) private var scheme
 
-    @State private var isAddingAccount = false
-    @State private var editedAccount: MailAccount?
-    @State private var passwordChangeAccount: MailAccount?
-    @State private var removalCandidate: MailAccount?
-    @State private var isConfirmingRemoval = false
+    private var style: BotStyle {
+        BotStyle(scheme: scheme)
+    }
 
     var body: some View {
-        let issues = MailAccountValidation(mailAccountsStore.accounts).issues
-        let enabled = permissionsStore.appSettings.enabledMailCapabilityIDs
-        SettingsForm {
-            Section {
-                permissionsLine
-            } footer: {
-                Text("Mail is encrypted on this Mac. Passwords stay in your Keychain.")
-            }
-
-            if mailAccountsStore.accounts.isEmpty {
-                Section {
-                    ContentUnavailableView(
-                        "No accounts yet", systemImage: "envelope",
-                        description: Text("Add an iCloud, Gmail or IMAP account. New accounts start read-only.")
-                    )
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 14) {
+                ProviderLogo(kind: .mail, size: 46)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(SettingsTab.mail.title).font(.system(size: 23, weight: .bold)).tracking(-0.75)
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Add an account once, then choose its permissions separately for each bot.")
+                        .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                 }
             }
+            .frame(minHeight: 49)
+            .padding(.top, 25).padding(.bottom, 19).padding(.horizontal, 28)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 10) {
+                        Image(systemName: "lock").font(.system(size: 13)).frame(width: 17).accessibilityHidden(true)
+                        Text("New accounts are private. Adding an address doesn’t give any bot access.")
+                            .font(.system(size: 12.7))
+                    }
+                    .padding(.horizontal, 14).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
+                    .background(style.blueNote, in: .rect(cornerRadius: 12))
+                    accounts
+                    if let error = store.lastError {
+                        Text(error).font(.callout).foregroundStyle(style.red).textSelection(.enabled).padding(9)
+                    }
+                    accessByBot
+                }
+                .padding(.horizontal, 28).padding(.bottom, 25)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+        .task { await store.monitorStatuses() }
+    }
 
-            ForEach(mailAccountsStore.accounts.enumerated(), id: \.offset) { _, account in
-                let issue = issues[account.id]
-                let access = MailAccountAccess(account: account, enabled: enabled)
-                Section {
-                    accountRow(for: account, issue: issue, access: access)
-                } header: {
-                    HStack {
-                        Text(account.displayName.isEmpty ? account.address : account.displayName)
-                        Spacer()
-                        Text(issue != nil || mailAccountsStore.unavailableAccountIDs.contains(account.id)
-                            ? "Needs attention" : access.title)
-                            .foregroundStyle(.secondary)
+    private var accounts: some View {
+        let issues = MailAccountValidation(store.accounts).issues
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 4) {
+                Text("Accounts").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                Text("· \(store.accounts.count)").font(.system(size: 12.6)).foregroundStyle(style.secondary)
+                Spacer()
+                Button { context.workspace.dialog = .mailAccount(nil) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus").font(.system(size: 12)).frame(width: 15)
+                        Text("Add account…")
                     }
                 }
+                .buttonStyle(BotButtonStyle(primary: true, compact: true))
             }
-        }
-        .navigationTitle("Mail")
-        .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Button("Add account", systemImage: "plus") {
-                    isAddingAccount = true
+            .padding(.horizontal, 9).padding(.top, 18).padding(.bottom, 8)
+            VStack(spacing: 0) {
+                if store.accounts.isEmpty {
+                    empty("No accounts yet. Add an email address to get started.")
                 }
-                .buttonStyle(.borderedProminent)
-            }
-        }
-        .task {
-            await mailAccountsStore.monitorStatuses()
-        }
-        .sheet(isPresented: $isAddingAccount) {
-            MailAddAccountSheet(mailAccountsStore: mailAccountsStore)
-        }
-        .sheet(item: $passwordChangeAccount) { account in
-            MailChangePasswordSheet(account: account, mailAccountsStore: mailAccountsStore)
-        }
-        .sheet(item: $editedAccount) { account in
-            MailEditAccountSheet(account: account, mailAccountsStore: mailAccountsStore)
-        }
-        .confirmationDialog(
-            "Remove \(removalCandidate?.address ?? "this account")?",
-            isPresented: $isConfirmingRemoval,
-            titleVisibility: .visible,
-            presenting: removalCandidate
-        ) { account in
-            Button("Remove Account", role: .destructive) {
-                Task { await mailAccountsStore.removeAccount(account) }
-            }
-            Button("Cancel", role: .cancel) {}
-        } message: { account in
-            if mailAccountsStore.accounts.count(where: { $0.id == account.id }) > 1 {
-                Text("These accounts share a local cache and password. ABridge removes both. "
-                    + "Verify the remaining accounts again before use. They will start read-only.")
-            } else {
-                Text("ABridge erases this account's local cache and saved password. Mail on the server is untouched.")
-            }
-        }
-        .safeAreaInset(edge: .bottom) {
-            if let lastError = mailAccountsStore.lastError {
-                Text(lastError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-        }
-    }
-
-    private var permissionsLine: some View {
-        HStack {
-            Label {
-                VStack(alignment: .leading) {
-                    Text("Mail permissions")
-                    Text(mailToolsSummary)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                // An invalid settings file can contain duplicate account IDs. Keep both rows repairable.
+                ForEach(store.accounts.enumerated(), id: \.offset) { index, account in
+                    MailAccountRow(context: context, store: store, account: account, issue: issues[account.id])
+                        .overlay(alignment: .top) { if index > 0 { separator } }
                 }
-            } icon: {
-                Image(systemName: "checkmark.shield")
             }
-            Spacer()
-            Button("Open Permissions") {
-                settingsStore.selectedTab = .permissions
+            .background(style.card, in: .rect(cornerRadius: 14))
+            hint("Mail is encrypted on this Mac. Passwords stay in your Keychain.")
+        }
+    }
+
+    private var accessByBot: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Access by bot").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                .frame(minHeight: 26).padding(.horizontal, 9).padding(.top, 18).padding(.bottom, 8)
+            VStack(spacing: 0) {
+                if let error = context.settings.bots.loadError {
+                    empty(error)
+                } else if context.profiles.isEmpty {
+                    empty("Add a bot to choose which accounts it can use.")
+                }
+                ForEach(context.profiles) { bot in
+                    MailBotRow(context: context, bot: bot)
+                        .overlay(alignment: .top) { if bot.id != context.profiles.first?.id { separator } }
+                }
+            }
+            .background(style.card).clipShape(.rect(cornerRadius: 14))
+            if !context.profiles.isEmpty {
+                hint("Select a bot to open Permissions → Mail. Only that bot’s access will change.")
             }
         }
     }
 
-    private var mailToolsSummary: String {
-        if permissionsStore.enableState(for: .mail) == .off {
-            "Off · Mail tools are unavailable"
-        } else {
-            "Account limits also apply"
-        }
+    private var separator: some View {
+        Rectangle().fill(style.separator).frame(height: 1).padding(.horizontal, 14)
     }
 
-    private func accountRow(
-        for account: MailAccount, issue: MailAccountInputError?, access: MailAccountAccess
-    ) -> MailAccountRow {
-        MailAccountRow(
-            account: account,
-            issue: issue,
-            access: access,
-            status: mailAccountsStore.status(for: account),
-            serverRunning: serverStore.runState == .running,
-            isBusy: mailAccountsStore.busyAccountIDs.contains(account.identifier),
-            needsPassword: mailAccountsStore.needsPassword(account),
-            onAllowWriteChange: { allowed in
-                Task { await mailAccountsStore.setAllowWrite(allowed, for: account) }
-            },
-            onAllowSendChange: { allowed in
-                Task { await mailAccountsStore.setAllowSend(allowed, for: account) }
-            },
-            onEdit: { editedAccount = account },
-            onChangePassword: { passwordChangeAccount = account },
-            onRemove: {
-                removalCandidate = account
-                isConfirmingRemoval = true
+    private func hint(_ text: String) -> some View {
+        Text(text).font(.system(size: 12.3)).foregroundStyle(style.secondary)
+            .frame(minHeight: 18).padding(.horizontal, 9).padding(.top, 9)
+    }
+
+    private func empty(_ text: String) -> some View {
+        Text(text).foregroundStyle(style.secondary).padding(20).frame(maxWidth: .infinity)
+    }
+}
+
+private struct MailBotRow: View {
+    let context: BotContext
+    let bot: BotProfile
+    @Environment(\.colorScheme) private var scheme
+    @State private var hovered = false
+
+    var body: some View {
+        let style = BotStyle(scheme: scheme)
+        let summary = BotMailSummary.access(for: bot, accounts: context.accounts)
+        Button {
+            context.choose(bot)
+            context.workspace.dialog = .editor(.mail)
+        } label: {
+            HStack(spacing: 12) {
+                BotAvatar(bot: bot, size: 30)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(bot.name).fontWeight(.semibold)
+                    Text(summary).font(.system(size: 12)).foregroundStyle(style.secondary)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(style.chevron).frame(width: 14)
             }
-        )
+            .padding(.horizontal, 14).padding(.vertical, 10).frame(minHeight: 60)
+            .background(hovered ? style.hover : .clear).contentShape(.rect)
+        }
+        .buttonStyle(.plain).onHover { hovered = $0 }
+        .accessibilityLabel("Review Mail for \(bot.name)").accessibilityValue(summary)
     }
 }

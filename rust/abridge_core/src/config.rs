@@ -8,14 +8,37 @@ pub struct ProviderConfig {
   pub enabled: bool,
 }
 
+/// An exact grant for one credential. Absent EventKit scopes mean all; mail always requires an explicit grant.
 #[derive(Clone, uniffi::Record)]
+pub struct BotAccess {
+  pub bot_id: String,
+  pub bearer_token: String,
+  pub tool_names: Vec<String>,
+  pub reminder_list_ids: Option<Vec<String>>,
+  pub calendar_ids: Option<Vec<String>>,
+  /// Account identifier to exact MCP names. Each tool must also appear in `tool_names`.
+  pub mail_account_tools: std::collections::HashMap<String, Vec<String>>,
+}
+
+impl std::fmt::Debug for BotAccess {
+  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    f.debug_struct("BotAccess")
+      .field("bot_id", &self.bot_id)
+      .field("bearer_token", &"<redacted>")
+      .field("tool_names", &self.tool_names)
+      .finish_non_exhaustive()
+  }
+}
+
+#[derive(Debug, Clone, uniffi::Record)]
 pub struct ServerConfig {
   pub host: String,
   pub port: u16,
-  pub bearer_token: String,
+  pub bots: Vec<BotAccess>,
   /// Host app marketing version (`CFBundleShortVersionString`), reported as MCP `serverInfo.version`.
   pub app_version: String,
   pub enabled_providers: Vec<ProviderConfig>,
+  /// Coarse OS-filtered union. This is never sufficient to authorize a tool.
   pub enabled_capabilities: Vec<String>,
   /// Mail accounts; secrets arrive in zeroizing `MailSecret`s and never print through `Debug`.
   pub mail_accounts: Vec<MailAccountConfig>,
@@ -23,27 +46,15 @@ pub struct ServerConfig {
   pub mail_data_dir: String,
 }
 
-/// Prints every field except the bearer token, which shows as `<redacted>`; mail secrets redact themselves.
-impl std::fmt::Debug for ServerConfig {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.debug_struct("ServerConfig")
-      .field("host", &self.host)
-      .field("port", &self.port)
-      .field("bearer_token", &"<redacted>")
-      .field("app_version", &self.app_version)
-      .field("enabled_providers", &self.enabled_providers)
-      .field("enabled_capabilities", &self.enabled_capabilities)
-      .field("mail_accounts", &self.mail_accounts)
-      .field("mail_data_dir", &self.mail_data_dir)
-      .finish()
-  }
-}
-
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct ProviderRequest {
   pub provider: String,
   pub operation: String,
   pub payload_json: String,
+  #[uniffi(default = None)]
+  pub reminder_list_ids: Option<Vec<String>>,
+  #[uniffi(default = None)]
+  pub calendar_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]
@@ -73,10 +84,24 @@ pub fn validate_config(config: &ServerConfig) -> Result<(), CoreError> {
     });
   }
 
-  if config.bearer_token.trim().is_empty() {
-    return Err(CoreError::InvalidConfig {
-      message: "bearer token must not be empty".into(),
-    });
+  let mut ids = HashSet::new();
+  let mut tokens = HashSet::new();
+  for bot in &config.bots {
+    if bot.bot_id.trim().is_empty() || !ids.insert(&bot.bot_id) {
+      return Err(CoreError::InvalidConfig {
+        message: "bot identifiers must be nonempty and unique".into(),
+      });
+    }
+    if bot.bearer_token.trim().is_empty() {
+      return Err(CoreError::InvalidConfig {
+        message: "bearer token must not be empty".into(),
+      });
+    }
+    if bot.bearer_token.chars().any(char::is_whitespace) || !tokens.insert(&bot.bearer_token) {
+      return Err(CoreError::InvalidConfig {
+        message: "bot bearer tokens must be unique and contain no whitespace".into(),
+      });
+    }
   }
 
   if config.app_version.trim().is_empty() {

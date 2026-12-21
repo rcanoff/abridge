@@ -64,7 +64,7 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
   let mut to = addresses(arguments, "to")?;
   let mut cc = addresses(arguments, "cc")?;
   let bcc = addresses(arguments, "bcc")?;
-  let mut attachments = files::read_attachments(&args::strings(arguments, "attachment_paths"))?;
+  let mut attachments = files::read_attachments(runtime, &args::strings(arguments, "attachment_paths"))?;
   attachments.extend(attached::messages(
     runtime,
     &args::strings(arguments, "attach_message_identifiers"),
@@ -166,7 +166,7 @@ fn account_and_mode(runtime: &MailRuntime, arguments: &Value) -> MailResult<(Arc
       )));
     }
     let (account, row) = match (reply, reply_thread) {
-      (Some(text), _) => ident::resolve(runtime, IdKind::Message, text)?,
+      (Some(text), _) => ident::resolve_source(runtime, IdKind::Message, text)?,
       (None, Some(text)) => thread_reply_target(runtime, text)?,
       (None, None) => return Err(invalid(format!("pass the message to reply to. {NOTHING}"))),
     };
@@ -181,8 +181,11 @@ fn account_and_mode(runtime: &MailRuntime, arguments: &Value) -> MailResult<(Arc
         "a forward keeps the original subject with Fwd:; leave out subject. {NOTHING}"
       )));
     }
-    let (account, row) = ident::resolve(runtime, IdKind::Message, text)?;
+    let (account, row) = ident::resolve_source(runtime, IdKind::Message, text)?;
     let attachments = args::boolean(arguments, "include_attachments").unwrap_or(true);
+    if attachments && !runtime.allows(account.identifier(), crate::tools::TOOL_MAIL_GET_ATTACHMENT) {
+      return Err(MailError::access_denied());
+    }
     (Some(account), Mode::Forward { row, attachments })
   } else {
     if !has_list("to") && !has_list("cc") && !has_list("bcc") {
@@ -248,7 +251,7 @@ fn from_not_allowed(accounts: &[Arc<MailAccount>]) -> MailError {
 
 /// The message a reply to a thread answers: its newest message not written by the account owner (drafts skipped).
 fn thread_reply_target(runtime: &MailRuntime, text: &str) -> MailResult<(Arc<MailAccount>, i64)> {
-  let (account, thread) = ident::resolve(runtime, IdKind::Thread, text)?;
+  let (account, thread) = ident::resolve_source(runtime, IdKind::Thread, text)?;
   let detail = account.read(|store| store.thread(thread))?.ok_or_else(|| {
     MailError::new(
       "thread_not_found",

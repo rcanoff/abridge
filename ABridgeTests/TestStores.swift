@@ -2,16 +2,14 @@
 import AppKit
 import Foundation
 
-/// Builds `AppStore` and `SettingsStore` for tests. Full Disk Access and Automation default to
-/// mocks, so no test probes TCC or sends Apple events to Notes or Messages: the real Automation
-/// check can block for good while Messages runs. Other arguments keep the app's defaults.
+/// No test should need a real OS grant, login item or credential just to start its server.
 @MainActor
 enum TestStores {
     static func appStore(
-        permissionService: any RemindersPermissionChecking = RemindersPermissionService(),
-        eventsPermissionService: any EventsPermissionChecking = EventsPermissionService(),
-        contactsPermissionService: any ContactsPermissionChecking = ContactsPermissionService(),
-        locationPermissionService: any LocationPermissionChecking = LocationPermissionService(),
+        permissionService: any RemindersPermissionChecking = MockRemindersPermissionService(),
+        eventsPermissionService: any EventsPermissionChecking = MockEventsPermissionService(),
+        contactsPermissionService: any ContactsPermissionChecking = MockContactsPermissionService(),
+        locationPermissionService: any LocationPermissionChecking = MockLocationPermissionService(),
         fullDiskAccessService: any FullDiskAccessChecking = MockFullDiskAccessService(),
         notesAutomationService: any AutomationChecking = MockAutomationService(),
         messagesAutomationService: any AutomationChecking = MockAutomationService(),
@@ -31,24 +29,27 @@ enum TestStores {
         )
     }
 
+    static func bot(_ kind: ProviderPermissionKind, _ tools: Set<String>) -> BotProfile {
+        BotProfile(name: "Test", client: "custom", token: "11111111111111111111111111111111", permissions: [
+            kind.rawValue: BotGrant(enabled: true, tools: tools),
+        ])
+    }
+
     static func settingsStore(
         appSettings: AppSettings,
         serverStore: ServerStore,
-        permissionService: any RemindersPermissionChecking = RemindersPermissionService(),
-        eventsPermissionService: any EventsPermissionChecking = EventsPermissionService(),
-        contactsPermissionService: any ContactsPermissionChecking = ContactsPermissionService(),
-        locationPermissionService: any LocationPermissionChecking = LocationPermissionService(),
+        bots: BotStore = BotStore(profiles: []),
+        permissionService: any RemindersPermissionChecking = MockRemindersPermissionService(),
+        eventsPermissionService: any EventsPermissionChecking = MockEventsPermissionService(),
+        contactsPermissionService: any ContactsPermissionChecking = MockContactsPermissionService(),
+        locationPermissionService: any LocationPermissionChecking = MockLocationPermissionService(),
         fullDiskAccessService: any FullDiskAccessChecking = MockFullDiskAccessService(),
         notesAutomationService: any AutomationChecking = MockAutomationService(),
         messagesAutomationService: any AutomationChecking = MockAutomationService(),
-        launchAtLoginService: any LaunchAtLoginManaging = SMAppLaunchAtLoginService(),
-        migrateTokenStorage: @escaping @Sendable (Bool, Bool) throws -> Void = { useKeychain, fromKeychainEnabled in
-            try BearerTokenMigrator.migrate(useKeychain: useKeychain, fromKeychainEnabled: fromKeychainEnabled)
-        }
+        launchAtLoginService: any LaunchAtLoginManaging = MockLaunchAtLoginService(),
+        makeStorage: @escaping (Bool) -> any BearerTokenPersisting = { _ in MockBearerTokenStore() }
     ) -> SettingsStore {
-        SettingsStore(
-            appSettings: appSettings,
-            serverStore: serverStore,
+        let app = appStore(
             permissionService: permissionService,
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
@@ -56,8 +57,15 @@ enum TestStores {
             fullDiskAccessService: fullDiskAccessService,
             notesAutomationService: notesAutomationService,
             messagesAutomationService: messagesAutomationService,
+            experimentalFeaturesEnabled: { appSettings.experimentalFeaturesEnabled }
+        )
+        return SettingsStore(
+            appSettings: appSettings,
+            serverStore: serverStore,
+            bots: bots,
+            appStore: app,
             launchAtLoginService: launchAtLoginService,
-            migrateTokenStorage: migrateTokenStorage
+            makeStorage: makeStorage
         )
     }
 }

@@ -103,7 +103,7 @@ fn lists_chats_newest_first_with_summaries() {
   assert!(
     response["names_note"]
       .as_str()
-      .is_some_and(|note| note.contains("Contacts read is off"))
+      .is_some_and(|note| note.contains("cannot list contacts"))
   );
   let chats = &response["chats"];
   let ids: Vec<&str> = chats
@@ -550,28 +550,32 @@ fn never_writes_to_the_store() {
 }
 
 #[test]
-fn contact_names_need_contacts_read_and_the_provider() {
+fn contact_names_need_the_list_contacts_tool() {
   use super::contact_names_allowed;
-  let read = vec!["messages.read".to_owned(), "contacts.read".to_owned()];
-  let no_read = vec!["messages.read".to_owned(), "contacts.search".to_owned()];
-  assert!(contact_names_allowed(&read, true));
-  assert!(!contact_names_allowed(&read, false));
-  assert!(!contact_names_allowed(&no_read, true));
+  let read = ["messages_list_chats", "contacts_list_contacts"];
+  let no_read = [
+    "messages_list_chats",
+    "contacts_get_contact",
+    "contacts_search_contacts",
+  ];
 
   let store = sample_store();
   let bridge = Contacts::new();
   let gated = Context {
     provider: Some(&bridge),
-    contacts: contact_names_allowed(&no_read, true),
+    contacts: contact_names_allowed(&no_read),
     vision: false,
   };
   let plain = call_with_store(&store.path, "list_chats", &json!({}), &gated)
     .map(|output| output.payload)
     .unwrap_or_default();
   assert_eq!(plain["chats"][2]["participants"], json!([{ "handle": JORDAN }]));
-  assert!(bridge.calls().is_empty(), "no list_contacts without contacts.read");
+  assert!(
+    bridge.calls().is_empty(),
+    "a sibling grant must not permit list_contacts"
+  );
   let allowed = Context {
-    contacts: contact_names_allowed(&read, true),
+    contacts: contact_names_allowed(&read),
     ..gated
   };
   let named = call_with_store(&store.path, "list_chats", &json!({}), &allowed)
@@ -595,7 +599,7 @@ fn every_list_response_says_when_names_are_unavailable() {
     let off = run(&store, operation, arguments.clone());
     let note = off["names_note"].as_str().unwrap_or_default();
     assert!(
-      note.contains("Contacts read is off") && note.contains("handles only"),
+      note.contains("cannot list contacts") && note.contains("handles only"),
       "{operation}: {note}"
     );
     let bridge = Contacts::new();

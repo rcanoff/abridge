@@ -1,28 +1,20 @@
 import SwiftUI
 
 struct SetupGuide: View {
-    let settings: SettingsStore
-    let permissions: PermissionsStore
-    let app: AppStore
-    let calendars: CalendarSharingStore
+    let context: BotContext
     let step: SetupProgress
     let move: (SetupProgress?) -> Void
 
-    private var hasSelection: Bool {
-        ProviderPermissionKind.allCases.contains { kind in
-            kind != .mail && permissions.checkedShippedCount(for: kind) > 0
-        }
+    private var settings: SettingsStore {
+        context.settings
     }
 
-    private var hasUsableSelection: Bool {
-        ProviderPermissionKind.allCases.contains { kind in
-            guard kind != .mail else { return false }
-            let summary = permissions.summary(for: kind, appStore: app, calendarSharingStore: calendars)
-            guard summary.availableCount > 0 else { return false }
-            guard let collection = kind.calendarSharingKind, let selected = calendars.sharedIdentifiers(for: collection)
-            else { return true }
-            return calendars.availableCalendars(for: collection).contains { selected.contains($0.calendarIdentifier) }
-        }
+    private var canConnect: Bool {
+        guard let bot = context.selected, settings.canConfigureAgent else { return false }
+        let access = BotPolicy.access(for: bot, grants: context.grants,
+                                      experimental: settings.appSettings.experimentalFeaturesEnabled,
+                                      accounts: BotAccessHint.accounts(in: context))
+        return access?.toolNames.isEmpty == false
     }
 
     var body: some View {
@@ -41,40 +33,51 @@ struct SetupGuide: View {
             case .start:
                 welcome
             case .apps:
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Which apps can your agent use?").font(.title2.bold())
-                    Text("Open an app to review its tools. You can change these choices later in Settings.")
-                        .foregroundStyle(.secondary)
-                    PermissionsSettingsView(
-                        permissionsStore: permissions, settingsStore: settings, appStore: app,
-                        calendarSharingStore: calendars, page: .setup
-                    )
+                if let bot = context.selected {
+                    ScrollView {
+                        BotPermissions(context: context, bot: bot).padding(.horizontal, 12)
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                } else {
+                    ContentUnavailableView {
+                        Label("Add your first bot", systemImage: "person.badge.key")
+                    } description: {
+                        Text(settings.bots.loadError ?? "Choose a name, then select the apps this bot can use.")
+                    } actions: {
+                        Button("Add bot") { context.workspace.dialog = .add }
+                            .buttonStyle(BotButtonStyle(primary: true)).disabled(settings.bots.loadError != nil)
+                    }
                 }
                 HStack {
                     Button("Back") { move(.start) }
-                    if hasSelection, !hasUsableSelection {
-                        Text("Grant access to at least one app or skip setup.").foregroundStyle(.secondary)
+                    if context.selected != nil, !canConnect {
+                        Text("Grant access to at least one tool or skip setup.").foregroundStyle(.secondary)
                     }
                     Spacer()
                     Button("Continue") { move(.connect) }
                         .keyboardShortcut(.defaultAction)
-                        .disabled(!hasUsableSelection || !settings.canConfigureAgent)
+                        .disabled(!canConnect)
                 }
                 if let error = settings.serverStore.lastError {
                     Text(error).foregroundStyle(.red)
                     ServerActionButton(settings: settings)
                 }
             case .connect, .verify:
-                AgentConnectionView(
-                    settings: settings,
-                    verifying: Binding(get: { step == .verify }, set: { move($0 ? .verify : .connect) }),
-                    onboarding: true, back: { move(.apps) }, finish: { move(nil) }
-                )
-                .frame(maxWidth: 540)
-                .padding(.vertical, 16)
+                if let bot = context.selected, bot.token != nil {
+                    AgentConnectionView(
+                        settings: settings, bot: bot,
+                        verifying: Binding(get: { step == .verify }, set: { move($0 ? .verify : .connect) }),
+                        onboarding: true, back: { move(.apps) }, finish: { move(nil) }
+                    )
+                    .frame(maxWidth: 540)
+                    .padding(.vertical, 16)
+                } else {
+                    Button("Choose apps") { move(.apps) }
+                }
             }
         }
         .padding(28)
+        .padding(.top, 20)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(.background)
         .onChange(of: step, initial: true) { _, step in step.save() }
@@ -101,8 +104,10 @@ struct SetupGuide: View {
                     systemImage: "server.rack"
                 )
                 Divider()
-                Label(hasSelection ? "You can review your app choices next." : "Nothing is shared until you choose it.",
-                      systemImage: "lock.shield")
+                Label(
+                    context.selected == nil ? "No apps are shared yet." : "Review your bot’s access next.",
+                    systemImage: "lock.shield"
+                )
             }
             .padding(18)
             .background(.quaternary, in: .rect(cornerRadius: 12))

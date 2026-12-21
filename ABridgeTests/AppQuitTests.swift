@@ -11,7 +11,7 @@ struct AppQuitTests {
         let mock = MockServerService()
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
+        await serverStore.startServer(port: 3020, bots: [])
         let (replies, continuation) = AsyncStream.makeStream(of: (Bool, ServerRunState).self)
 
         let decision = AppQuitCoordinator.handleTerminationRequest(serverStore: serverStore) { shouldTerminate in
@@ -33,7 +33,7 @@ struct AppQuitTests {
         let mock = MockServerService()
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
+        await serverStore.startServer(port: 3020, bots: [])
         await mock.setStopError(ServerOperationError(message: "stop failed"))
         let (replies, continuation) = AsyncStream.makeStream(of: Bool.self)
 

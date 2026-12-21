@@ -5,22 +5,25 @@ struct DeveloperSettingsView: View {
 
     var body: some View {
         Section {
-            Toggle("Use Keychain for API key", isOn: keychainBinding)
+            Toggle("Use Keychain for bot tokens", isOn: keychainBinding)
                 .disabled(settingsStore.serverStore.isStarting)
         } header: {
-            Text("API Key Storage")
+            Text("Bot Storage")
         } footer: {
             if settingsStore.appSettings.useKeychainForAPIKey {
-                Text("Recommended. The bearer token is stored in the macOS Keychain.")
+                Text("Recommended. Bots and their tokens are stored in the macOS Keychain.")
             } else {
                 Text(fileStorageDisclaimer)
                     .foregroundStyle(.orange)
+            }
+            if let error = settingsStore.tokenStorageError {
+                Text(error).foregroundStyle(.red)
             }
         }
     }
 
     private var fileStorageDisclaimer: String {
-        "The API key is stored in a local file on this Mac. "
+        "Bots and their tokens are stored in a local file on this Mac. "
             + "This is less secure and intended for development and automation only — not for everyday use."
     }
 

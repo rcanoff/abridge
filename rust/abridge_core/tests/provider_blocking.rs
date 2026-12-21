@@ -47,7 +47,7 @@ fn config_on_port(port: u16) -> ServerConfig {
   ServerConfig {
     host: "127.0.0.1".into(),
     port,
-    bearer_token: TEST_TOKEN.into(),
+    bots: support::bots(TEST_TOKEN),
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {
       name: "eventkit".into(),

@@ -26,7 +26,7 @@ mod tools;
 mod typed_args;
 mod usage_audit;
 
-pub use config::{ProviderConfig, ProviderRequest, ProviderResponse, ServerConfig, validate_config};
+pub use config::{BotAccess, ProviderConfig, ProviderRequest, ProviderResponse, ServerConfig, validate_config};
 pub use diagnostics::{ProviderStatus, ServerStatus};
 pub use error::CoreError;
 pub use mail::{
@@ -35,6 +35,7 @@ pub use mail::{
 };
 pub use providers::ProviderBridge;
 pub use server::ServerHandle;
+pub use tools::{BotToolDefinition, list_bot_tools};
 pub use usage_audit::{ClientHandshake, UsageAuditEntry};
 
 #[uniffi::export]

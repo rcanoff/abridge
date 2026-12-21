@@ -1,0 +1,157 @@
+import EventKit
+import Foundation
+
+enum BotPolicy {
+    @MainActor
+    static func migratedGrants(settings: AppSettings, calendars: CalendarSharingStore?) -> [String: BotGrant] {
+        var result: [String: BotGrant] = [:]
+        for kind in ProviderPermissionKind.botOrder {
+            let shipped = kind.shippedCapabilities
+            let saved = shipped.filter { settings.savedCapabilityIDs.contains($0.id) }
+            let paused = settings.pausedCapabilityIDs[kind.rawValue]
+            var resources = kind.calendarSharingKind.flatMap { calendars?.sharedIdentifiers(for: $0) }
+            guard !saved.isEmpty || paused != nil || resources != nil else { continue }
+
+            if kind.calendarSharingKind != nil, calendars == nil {
+                // Only an actual store can distinguish “all” from an unavailable legacy selection.
+                resources = []
+            }
+            let selected = saved.isEmpty ? shipped.filter { paused?.contains($0.id) == true } : saved
+            let capabilities = Set(selected.map(\.capabilityID))
+            let tools = kind.botTools.filter {
+                capabilities.contains($0.capabilityID) && (resources == nil || !$0.requiresAllResources)
+            }
+            let grant = BotGrant(
+                enabled: !saved.isEmpty && !tools.isEmpty, tools: Set(tools.map(\.id)), resources: resources
+            )
+            result[kind.rawValue] = kind == .mail ? migratedMailGrant(grant, accounts: settings.mailAccounts) : grant
+        }
+        return result
+    }
+
+    @MainActor
+    static func resources(
+        for kind: ProviderPermissionKind, calendars: CalendarSharingStore, accounts: [MailAccount]
+    ) -> [BotResource] {
+        if let scope = kind.calendarSharingKind {
+            return calendars.availableCalendars(for: scope).map {
+                BotResource(id: $0.calendarIdentifier, title: $0.title)
+            }
+        }
+        guard kind == .mail else { return [] }
+        return usableAccounts(accounts).map {
+            BotResource(id: $0.id, title: $0.displayName.isEmpty ? $0.address : $0.displayName)
+        }
+    }
+
+    @MainActor
+    static func access(
+        for bot: BotProfile, grants: OSAccessGrantSnapshot, experimental: Bool, accounts: [MailAccount]
+    ) -> BotAccess? {
+        guard let token = bot.token, !token.isEmpty else { return nil }
+        var names: [String] = []
+        var lists: [String]? = []
+        var calendars: [String]? = []
+        var mail: [String: [String]] = [:]
+        for kind in ProviderPermissionKind.botOrder {
+            let grant = bot.grant(for: kind)
+            guard grant.enabled, !grant.tools.isEmpty, grant.resources?.isEmpty != true,
+                  experimental || !kind.isExperimental,
+                  grant.resources == nil || kind.calendarSharingKind != nil || kind == .mail else { continue }
+            if kind == .mail {
+                mail = effectiveMail(grant, accounts: accounts)
+            }
+            let selected = kind == .mail ? Set(mail.values.joined()) : grant.tools
+            let previousCount = names.count
+            for tool in kind.botTools where selected.contains(tool.id) {
+                guard !tool.requiresAllResources || grant.resources == nil,
+                      allows(tool, in: kind, grants: grants) else { continue }
+                names.append(tool.id)
+            }
+            guard names.count > previousCount else { continue }
+            switch kind {
+            case .reminders: lists = grant.resources?.sorted()
+            case .calendarsAndEvents: calendars = grant.resources?.sorted()
+            default: break
+            }
+        }
+        // A live credential with no grants can still connect, but cannot use any provider.
+        return BotAccess(
+            botId: bot.id, bearerToken: token, toolNames: names,
+            reminderListIds: lists, calendarIds: calendars, mailAccountTools: mail
+        )
+    }
+
+    static func capabilities(for access: [BotAccess]) -> [String] {
+        let names = Set(access.lazy.flatMap(\.toolNames))
+        var selected = Set<String>()
+        for kind in ProviderPermissionKind.botOrder {
+            for tool in kind.botTools where names.contains(tool.id) {
+                selected.insert(tool.capabilityID)
+            }
+        }
+        return ProviderPermissionKind.botOrder.flatMap(\.shippedCapabilities).compactMap {
+            selected.remove($0.capabilityID)
+        }
+    }
+
+    private static func effectiveMail(_ grant: BotGrant, accounts: [MailAccount]) -> [String: [String]] {
+        guard let ids = grant.resources, let choices = grant.mailAccountTools else { return [:] }
+        let names = ProviderPermissionKind.mail.botTools.map(\.id).filter(grant.tools.contains)
+        var result: [String: [String]] = [:]
+        for account in usableAccounts(accounts, within: ids) {
+            guard let tools = choices[account.id] else { continue }
+            let selected = names.filter(tools.contains)
+            if !selected.isEmpty { result[account.id] = selected }
+        }
+        return result
+    }
+
+    static let mailWriteTools = mailTools(for: ["mail.draft", "mail.edit", "mail.delete"])
+    static let mailSendTools = mailTools(for: ["mail.send"])
+    private static let mailReadTools = mailTools(for: ["mail.read", "mail.search"])
+
+    private static func mailTools(for capabilities: Set<String>) -> Set<String> {
+        Set(ProviderPermissionKind.mail.botTools.lazy.filter { capabilities.contains($0.capabilityID) }.map(\.id))
+    }
+
+    /// Only legacy records used nil for “all”. Freeze that scope now, even for paused or revoked bots.
+    static func migratedMailGrant(_ grant: BotGrant, accounts: [MailAccount]) -> BotGrant {
+        var choices: [String: Set<String>] = [:]
+        for account in usableAccounts(accounts, within: grant.resources) {
+            var allowed = mailReadTools
+            if account.allowWrite { allowed.formUnion(mailWriteTools) }
+            if account.allowSend { allowed.formUnion(mailSendTools) }
+            choices[account.id] = grant.tools.intersection(allowed)
+        }
+        return .mail(choices, enabled: grant.enabled)
+    }
+
+    private static func usableAccounts(_ accounts: [MailAccount], within ids: Set<String>? = nil) -> [MailAccount] {
+        // Validate before narrowing: a duplicate identity outside this scope still makes it unsafe.
+        let usable = MailAccountValidation.usableAccounts(accounts, unavailableIDs: [])
+        guard let ids else { return usable }
+        return usable.filter { ids.contains($0.id) }
+    }
+
+    @MainActor
+    private static func allows(
+        _ tool: BotTool, in kind: ProviderPermissionKind, grants: OSAccessGrantSnapshot
+    ) -> Bool {
+        switch kind {
+        case .reminders: return grants.reminders
+        case .calendarsAndEvents: return grants.events
+        case .contacts: return tool.isReadOnly ? grants.contacts : grants.contactsWrite
+        case .corelocation: return grants.location
+        case .mapkit, .vision: return true
+        case .notes, .messages:
+            let gate: ScriptedAppCapabilityGate = kind == .notes ? .notes : .messages
+            let access = kind == .notes ? grants.notesGrant : grants.messagesGrant
+            return gate.shouldSend(
+                capabilityID: tool.capabilityID, fullDiskAccessGranted: access.fullDiskAccessGranted,
+                automationDenied: !access.automationAllowsWrite
+            )
+        case .mail: return true
+        }
+    }
+}

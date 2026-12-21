@@ -1,9 +1,16 @@
 import Foundation
 
-/// A failed add, password change, or removal, worded for the Mail settings tab.
+/// An account error safe to display in settings.
 struct MailAccountFailure: Error, Equatable {
     let title: String
     let detail: String?
+
+    static let keychainSave = MailAccountFailure(
+        title: "Couldn't save to the Keychain.", detail: "Check that your login Keychain is unlocked."
+    )
+    static let botAccess = MailAccountFailure(
+        title: "Couldn't clear bot access. The account is unchanged and the MCP server is off."
+    )
 
     init(title: String, detail: String? = nil) {
         self.title = title

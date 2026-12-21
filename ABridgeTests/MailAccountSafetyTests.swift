@@ -25,7 +25,7 @@ extension MailAccountsStoreTests {
         let account = MailTestSupport.account()
         harness.settings.mailAccounts.append(account)
         await #expect(throws: MailAccountFailure(expected)) {
-            try await harness.store.verifyIdentity(label: "New", senderName: "", aliases: [alias], for: account)
+            try await harness.store.verifyEdit(draft, for: account, password: "")
         }
         #expect(harness.core.verifiedAccounts.isEmpty)
         #expect(harness.credentials.recordedEvents.isEmpty)
@@ -62,9 +62,9 @@ extension MailAccountsStoreTests {
         #expect(harness.credentials.recordedEvents.isEmpty)
         #expect(harness.log.all.isEmpty)
         try harness.credentials.savePassword(MailTestSupport.password, for: broken.identifier)
-        let repair = try await harness.store.verifyIdentity(
-            label: "Work", senderName: "", aliases: ["team@example.com"], for: broken
-        )
+        var repaired = MailAccountDraft(account: broken)
+        repaired.aliases = ["team@example.com"]
+        let repair = try await harness.store.verifyEdit(repaired, for: broken, password: "")
         #expect(await harness.store.save(repair) == nil)
         #expect(harness.settings.mailAccounts.first?.aliases == ["team@example.com"])
     }
@@ -81,7 +81,9 @@ extension MailAccountsStoreTests {
         harness.core.beforeVerificationReturns = { withUnsafeCurrentTask { $0?.cancel() } }
         let attempt = Task {
             if changingPassword {
-                return try await harness.store.verifyPassword("replacement", for: account)
+                return try await harness.store.verifyEdit(
+                    .init(account: account), for: account, password: "replacement"
+                )
             }
             return try await harness.store.verifyAddition(MailTestSupport.iCloudDraft(), password: "new")
         }
@@ -93,20 +95,16 @@ extension MailAccountsStoreTests {
     }
 
     @Test
-    func invalidSavedAliasIsNotAPasswordErrorAndDoesNotPreventRevocation() async {
+    func invalidSavedAliasIsNotAPasswordErrorAndDoesNotPreventRemoval() async {
         let harness = makeHarness("MailAccountsStoreTests.revocation", unavailable: ["jpark001"])
         var account = MailTestSupport.account()
         account.aliases = ["not-an-address"]
-        account.allowSend = true
         harness.settings.mailAccounts = [account]
         await harness.store.refreshStatuses()
         #expect(harness.store.needsPassword(account) == false)
-        await harness.store.setAllowWrite(true, for: account)
-        #expect(harness.settings.mailAccounts.first?.allowWrite == false)
-        #expect(harness.log.all.isEmpty)
-        await harness.store.setAllowSend(false, for: account)
-        #expect(harness.settings.mailAccounts.first?.allowSend == false)
-        #expect(harness.log.all == ["restart:[jpark001]"])
+        await harness.store.removeAccount(account)
+        #expect(harness.settings.mailAccounts.isEmpty)
+        #expect(harness.log.all.first == "revoke:jpark001")
     }
 
     @Test
@@ -125,13 +123,15 @@ extension MailAccountsStoreTests {
         let harness = makeHarness("MailAccountsStoreTests.removedPassword")
         let account = MailTestSupport.account()
         harness.settings.mailAccounts = [account]
-        let review = try await harness.store.verifyPassword("new", for: account)
+        let review = try await harness.store.verifyEdit(.init(account: account), for: account, password: "new")
         await harness.store.removeAccount(account)
 
         #expect(await harness.store.save(review) != nil)
         #expect(harness.credentials.storedPassword(for: account.id) == nil)
         #expect(harness.settings.mailAccounts.isEmpty)
-        #expect(harness.log.all == ["restart:[]", "delete-credentials:jpark001", "delete-data:jpark001"])
+        #expect(harness.log.all == [
+            "revoke:jpark001", "restart:[]", "delete-credentials:jpark001", "delete-data:jpark001",
+        ])
     }
 
     @Test
@@ -154,16 +154,18 @@ extension MailAccountsStoreTests {
         #expect(remaining.id != original.id)
         #expect(remaining.imapHost == "imap.example.com")
         #expect(remaining.allowSend == false)
-        #expect(harness.log.all == ["restart:[\(remaining.id)]", "delete-credentials:jpark001", "delete-data:jpark001"])
+        #expect(harness.log.all == [
+            "revoke:jpark001", "restart:[\(remaining.id)]", "delete-credentials:jpark001", "delete-data:jpark001",
+        ])
         #expect(harness.store.usableAccounts.isEmpty)
         let launch = ServerLaunchConfig.mailLaunchAccounts(for: reloaded, credentials: harness.credentials)
         #expect(launch.configs.isEmpty)
         #expect(launch.unavailableIdentifiers == [remaining.id])
         await #expect(throws: MailAccountFailure(.missingPassword)) {
-            try await harness.store.verifyIdentity(label: "Desk", senderName: "", aliases: [], for: remaining)
+            try await harness.store.verifyEdit(.init(account: remaining), for: remaining, password: "")
         }
         #expect(harness.core.verifiedAccounts.isEmpty)
-        let review = try await harness.store.verifyPassword("fresh", for: remaining)
+        let review = try await harness.store.verifyEdit(.init(account: remaining), for: remaining, password: "fresh")
         #expect(harness.store.usableAccounts.isEmpty)
         #expect(await harness.store.save(review) == nil)
         #expect(harness.store.usableAccounts.map(\.address) == ["desk@example.com"])
@@ -184,15 +186,14 @@ extension MailAccountsStoreTests {
         #expect(harness.store.usableAccounts.isEmpty)
         try harness.credentials.savePassword("pass", for: first.id)
 
+        var draft = MailAccountDraft(account: first)
+        draft.aliases = ["BILLING@example.com"]
         await #expect(throws: MailAccountFailure(.duplicateAlias)) {
-            try await harness.store.verifyIdentity(
-                label: "Work", senderName: "", aliases: ["BILLING@example.com"], for: first
-            )
+            try await harness.store.verifyEdit(draft, for: first, password: "")
         }
         #expect(harness.core.verifiedAccounts.isEmpty)
-        let review = try await harness.store.verifyIdentity(
-            label: "Work", senderName: "", aliases: ["work@example.com"], for: first
-        )
+        draft.aliases = ["work@example.com"]
+        let review = try await harness.store.verifyEdit(draft, for: first, password: "")
         #expect(await harness.store.save(review) == nil)
         let saved = AppSettings(defaults: harness.defaults).mailAccounts
         #expect(saved.first?.aliases == ["work@example.com"])

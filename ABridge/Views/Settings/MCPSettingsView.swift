@@ -4,8 +4,6 @@ struct MCPSettingsView: View {
     let settingsStore: SettingsStore
     let serverStore: ServerStore
     @State private var portText = ""
-    @State private var showResetConfirmation = false
-    @State private var isAddingToAgent = false
 
     private var port: UInt16? {
         guard let port = UInt16(portText), port > 0 else { return nil }
@@ -60,51 +58,15 @@ struct MCPSettingsView: View {
                 Text("Only available on this Mac. Pausing lasts until you resume or next launch ABridge.")
             }
             Section {
-                HStack {
-                    Text("Access key")
-                    Spacer()
-                    if let token = serverStore.bearerToken {
-                        Text(APIKeyFormatting.maskAPIKey(token))
-                            .monospaced()
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .foregroundStyle(.secondary)
-                            .accessibilityLabel("Access key hidden")
-                    }
-                    CopyButton(title: "Copy", value: settingsStore.copyBearerToken)
-                        .disabled(!setupAvailable)
-                        .accessibilityLabel("Copy access key")
-                    Button("Reset…", role: .destructive) { showResetConfirmation = true }
-                        .disabled(serverStore.isStarting)
-                }
-                if let notice = settingsStore.tokenResetNotice {
-                    Text(notice).foregroundStyle(.orange)
-                }
-            } header: {
-                Text("Authentication")
-            } footer: {
-                Text("Never share the access key or a copied setup command outside this Mac.")
-            }
-            Section {
-                LabeledContent("Agent setup") {
-                    Button("Add agent…") { isAddingToAgent = true }.disabled(!setupAvailable)
-                }
                 LabeledContent("Restart the server") {
                     Button("Restart") { Task { await settingsStore.restartServer() } }
                         .disabled(!setupAvailable)
                 }
             } footer: {
-                Text("Restarting keeps your app choices and recent activity. Agents may need to reconnect.")
+                Text("Set up agents from each bot’s Access token tab. Restarting keeps bot access and activity.")
             }
         }
         .onChange(of: settingsStore.appSettings.mcpPort, initial: true) { _, value in portText = String(value) }
-        .sheet(isPresented: $isAddingToAgent) { AgentSetupSheet(settings: settingsStore) }
-        .confirmationDialog("Reset access key?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
-            Button("Reset access key", role: .destructive) { Task { await settingsStore.resetBearerToken() } }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("The old key will stop working. Update every agent with the new key.")
-        }
     }
 
     private func applyPort() {

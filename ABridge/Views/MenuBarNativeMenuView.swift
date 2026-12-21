@@ -4,9 +4,6 @@ import SwiftUI
 struct MenuBarNativeMenuView: View {
     @Bindable var serverStore: ServerStore
     @Bindable var settingsStore: SettingsStore
-    let permissionsStore: PermissionsStore
-    let appStore: AppStore
-    let calendarSharingStore: CalendarSharingStore
     let inSetup: Bool
     let presentationStore: AppPresentationStore
     let updaterService: SparkleUpdaterService
@@ -32,14 +29,13 @@ struct MenuBarNativeMenuView: View {
 
         Divider()
         Group {
-            Button("Manage Permissions…") { open(.permissions) }
-            if let kind = firstIssue {
-                Button("Review \(kind.title) Access…") {
-                    settingsStore.reviewPermissions(for: kind)
-                    presentationStore.requestSettingsWindow()
-                }
-            }
+            Button("Manage Bots…") { open(.overview) }
+            Button("macOS Access…") { open(.permissions) }
             Button("Recent Activity…") { open(.activity) }
+            Button("Mail Accounts…") { open(.mail) }
+            Button("MCP Server…") { open(.mcp) }
+            Button("General Settings…") { open(.general) }
+                .keyboardShortcut(",")
         }
         .disabled(inSetup)
 
@@ -54,13 +50,6 @@ struct MenuBarNativeMenuView: View {
             appQuitter.terminate()
         }
         .disabled(AppQuitCoordinator.isQuitDisabled(serverStore: serverStore))
-    }
-
-    private var firstIssue: ProviderPermissionKind? {
-        ProviderPermissionKind.allCases.first {
-            permissionsStore.summary(for: $0, appStore: appStore, calendarSharingStore: calendarSharingStore)
-                .issue != nil
-        }
     }
 
     private func open(_ tab: SettingsTab) {

@@ -6,14 +6,14 @@ struct AgentLogo: View {
     var size: CGFloat = 36
 
     var body: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: size * 0.25, style: .circular)
         ZStack {
             Color(red: 0.11, green: 0.114, blue: 0.13)
             if let agent {
                 Image("Agent" + agent.label.replacingOccurrences(of: " ", with: ""))
                     .resizable()
                     .scaledToFit()
-                    .padding([.omp, .codex, .pi].contains(agent) ? 0 : size * 0.13)
+                    .padding([.omp, .codex, .pi].contains(agent) ? 0 : size * 0.12)
             } else {
                 Image(systemName: "terminal")
                     .foregroundStyle(.white)
@@ -22,7 +22,6 @@ struct AgentLogo: View {
         }
         .frame(width: size, height: size)
         .clipShape(shape)
-        .overlay(shape.strokeBorder(.white.opacity(0.14)))
         .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
         .accessibilityHidden(true)
     }
@@ -46,8 +45,7 @@ struct ProviderLogo: View {
 
     private static let icons: [ProviderPermissionKind: NSImage] = {
         let identifiers: [ProviderPermissionKind: String] = [
-            .reminders: "com.apple.reminders", .calendarsAndEvents: "com.apple.iCal",
-            .messages: "com.apple.MobileSMS", .mail: "com.apple.mail", .mapkit: "com.apple.Maps",
+            .reminders: "com.apple.reminders", .messages: "com.apple.MobileSMS", .mapkit: "com.apple.Maps",
             .notes: "com.apple.Notes", .contacts: "com.apple.AddressBook",
         ]
         return identifiers.compactMapValues { bundleID in
@@ -58,17 +56,37 @@ struct ProviderLogo: View {
 
     var body: some View {
         Group {
-            if let icon = Self.icons[kind] {
-                Image(nsImage: icon).resizable().scaledToFit()
+            if kind == .calendarsAndEvents {
+                let date = Date.now
+                VStack(spacing: 0) {
+                    Text(date, format: .dateTime.weekday(.abbreviated))
+                        .textCase(.uppercase).font(.system(size: size * 0.21, weight: .bold)).foregroundStyle(.red)
+                    Text(date, format: .dateTime.day())
+                        .font(.system(size: size * 0.56, weight: .light)).foregroundStyle(.black)
+                }
+                .frame(width: size, height: size)
+                .background(.white)
+            } else if kind == .mail {
+                Image(systemName: "envelope.fill")
+                    .font(.system(size: size * 0.61, weight: .light)).foregroundStyle(.white)
+                    .frame(width: size, height: size)
+                    .background(LinearGradient(
+                        colors: [Color(red: 0.02, green: 0.42, blue: 1), Color(red: 0.35, green: 0.86, blue: 1)],
+                        startPoint: .top, endPoint: .bottom
+                    ))
+            } else if let icon = Self.icons[kind] {
+                Image(nsImage: icon).resizable().scaledToFit().scaleEffect(1.24)
             } else {
                 Image(systemName: kind.systemImage)
-                    .font(.system(size: size * 0.48, weight: .medium))
+                    .font(.system(size: size * 0.55, weight: .medium))
                     .foregroundStyle(.white)
-                    .frame(width: size * 0.84, height: size * 0.84)
-                    .background(.blue.gradient, in: .rect(cornerRadius: size * 0.2))
+                    .frame(width: size, height: size)
+                    .background(.blue.gradient, in: .rect(cornerRadius: size * 0.25))
             }
         }
         .frame(width: size, height: size)
+        .clipShape(.rect(cornerRadius: size * 0.25, style: .circular))
+        .shadow(color: .black.opacity(0.13), radius: 1.5, y: 1)
         .accessibilityHidden(true)
     }
 }

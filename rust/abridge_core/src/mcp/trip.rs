@@ -158,6 +158,8 @@ fn call(provider: &dyn ProviderBridge, operation: &str, payload: &Value, label: 
     provider: "mapkit".into(),
     operation: operation.into(),
     payload_json: payload.to_string(),
+    reminder_list_ids: None,
+    calendar_ids: None,
   });
   if !response.ok {
     let error = response

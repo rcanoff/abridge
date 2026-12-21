@@ -3,218 +3,80 @@ import Foundation
 import Testing
 
 @Suite("SettingsStoreGatedCapabilities")
+@MainActor
 struct SettingsStoreGatedCapabilitiesTests {
-    @Test
-    @MainActor
-    func applySavedCapabilitiesOmitsShippedCapabilitiesWithoutRemindersAccess() async throws {
-        let suiteName = "SettingsStoreTests.gatedApply"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
+    private let mock = MockServerService()
+    private let reminders = MockRemindersPermissionService()
+    private let contacts = MockContactsPermissionService()
+    private let location = MockLocationPermissionService()
+
+    private func makeSettings(_ bot: BotProfile) throws -> SettingsStore {
+        let defaults = try #require(UserDefaults(suiteName: UUID().uuidString))
         let appSettings = AppSettings(defaults: defaults)
         appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["read"])
-
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
-
-        await settingsStore.applySavedCapabilities(
-            remindersAuthorized: false,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: false
+        return TestStores.settingsStore(
+            appSettings: appSettings, serverStore: ServerStore(serverService: mock), bots: BotStore(profiles: [bot]),
+            permissionService: reminders, contactsPermissionService: contacts, locationPermissionService: location
         )
+    }
 
+    @Test
+    func losingRemindersAccessRemovesTheToolUntilReauthorized() async throws {
+        let bot = TestStores.bot(.reminders, ["eventkit_reminders_list_lists"])
+        let settings = try makeSettings(bot)
+        reminders.status = .authorized
+        await settings.performLaunchRestoreIfNeeded()
+        #expect(await mock.lastEnabledCapabilities == ["eventkit.reminders.read"])
+        reminders.status = .denied
+        await settings.refreshBotAccess()
         #expect(await mock.startCallCount == 2)
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read"])
+        #expect(await mock.lastEnabledCapabilities == [])
+        #expect(await mock.activeBots.flatMap(\.toolNames).isEmpty)
+        reminders.status = .authorized
+        await settings.refreshBotAccess()
+        #expect(await mock.activeBots.first?.toolNames == ["eventkit_reminders_list_lists"])
     }
 
     @Test
-    @MainActor
-    func applySavedCapabilitiesOmitsContactsCapabilitiesWithoutAuthorization() async throws {
-        let suiteName = "SettingsStoreTests.contactsGatedApply"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["contacts-read"])
-
-        let contactsMock = MockContactsPermissionService()
-        contactsMock.status = .denied
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = TestStores.settingsStore(
-            appSettings: appSettings,
-            serverStore: serverStore,
-            contactsPermissionService: contactsMock
-        )
-
-        await settingsStore.applySavedCapabilities(
-            remindersAuthorized: false,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: false
-        )
-
+    func losingContactsAccessRemovesContacts() async throws {
+        let settings = try makeSettings(TestStores.bot(.contacts, ["contacts_list_contacts"]))
+        contacts.status = .authorized
+        await settings.performLaunchRestoreIfNeeded()
+        #expect(await mock.lastEnabledCapabilities == ["contacts.read"])
+        contacts.status = .denied
+        await settings.refreshBotAccess()
         #expect(await mock.startCallCount == 2)
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read"])
+        #expect(await mock.lastEnabledCapabilities == [])
     }
 
     @Test
-    @MainActor
-    func resetBearerTokenOmitsShippedCapabilitiesWithoutRemindersAccess() async throws {
-        let suiteName = "SettingsStoreTests.gatedReset"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["read"])
-
-        let permissionMock = MockRemindersPermissionService()
-        permissionMock.status = .notDetermined
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = TestStores.settingsStore(
-            appSettings: appSettings,
-            serverStore: serverStore,
-            permissionService: permissionMock
-        )
-
-        await settingsStore.resetBearerToken()
-
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read"])
-    }
-
-    @Test
-    @MainActor
-    func performLaunchRestoreOmitsShippedCapabilitiesWithoutRemindersAccess() async throws {
-        let suiteName = "SettingsStoreTests.gatedLaunchRestore"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["read"])
-
-        let permissionMock = MockRemindersPermissionService()
-        permissionMock.status = .denied
-        let mock = MockServerService()
-        let serverStore = ServerStore(serverService: mock)
-        let settingsStore = TestStores.settingsStore(
-            appSettings: appSettings,
-            serverStore: serverStore,
-            permissionService: permissionMock
-        )
-
-        await settingsStore.performLaunchRestoreIfNeeded()
-
+    func rotationAndRestoreNeverGrantRemindersWithoutAuthorization() async throws {
+        let bot = TestStores.bot(.reminders, ["eventkit_reminders_list_lists"])
+        let settings = try makeSettings(bot)
+        reminders.status = .denied
+        await settings.performLaunchRestoreIfNeeded()
         #expect(await mock.startCallCount == 1)
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read"])
+        #expect(await mock.lastEnabledCapabilities == [])
+        reminders.status = .notDetermined
+        try await settings.saveBots([BotStore.renew(bot)])
+        #expect(await mock.lastEnabledCapabilities == [])
+        #expect(await mock.activeBots.flatMap(\.toolNames).isEmpty)
     }
 
     @Test
-    @MainActor
-    func applySavedCapabilitiesAppliesShippedCapabilitiesWhenRemindersAuthorized() async throws {
-        let suiteName = "SettingsStoreTests.authorizedApply"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["read"])
-
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
-
-        await settingsStore.applySavedCapabilities(
-            remindersAuthorized: true,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: false
-        )
-
-        #expect(await mock.startCallCount == 2)
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read", "eventkit.reminders.read"])
+    func locationGatesCoreLocationWithoutBlockingMaps() async throws {
+        var bot = TestStores.bot(.mapkit, ["mapkit_search_places"])
+        bot.permissions["corelocation"] = BotGrant(enabled: true, tools: ["corelocation_get_current_location"])
+        let settings = try makeSettings(bot)
+        location.status = .denied
+        await settings.refreshBotAccess()
+        #expect(await mock.lastEnabledCapabilities == ["mapkit.search"])
+        location.status = .authorized
+        await settings.refreshBotAccess()
+        #expect(await mock.lastEnabledCapabilities?.sorted() == ["corelocation.read", "mapkit.search"])
     }
 
     @Test
-    @MainActor
-    func applySavedCapabilitiesIncludesMapKitWithoutLocationAccess() async throws {
-        let suiteName = "SettingsStoreTests.mapkitWithoutLocation"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["mapkit-search"])
-
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
-
-        await settingsStore.applySavedCapabilities(
-            remindersAuthorized: false,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: false
-        )
-
-        #expect(await mock.startCallCount == 2)
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read", "mapkit.search"])
-    }
-
-    @Test
-    @MainActor
-    func applySavedCapabilitiesGatesCoreLocationOnLocationAccess() async throws {
-        let suiteName = "SettingsStoreTests.corelocationLocationAuthorized"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["corelocation-read"])
-
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let locationService = MockLocationPermissionService()
-        locationService.status = .authorized
-
-        let settingsStore = TestStores.settingsStore(
-            appSettings: appSettings,
-            serverStore: serverStore,
-            locationPermissionService: locationService
-        )
-
-        await settingsStore.applySavedCapabilities(
-            remindersAuthorized: false,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: false
-        )
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read"])
-
-        await settingsStore.applySavedCapabilities(
-            remindersAuthorized: false,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: true
-        )
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read", "corelocation.read"])
-    }
-
-    @Test
-    @MainActor
     func launchAndPermissionRepairRespectExperimentalConsentOnUpgrade() async throws {
         let suite = "SettingsStoreTests.\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
@@ -226,25 +88,17 @@ struct SettingsStoreGatedCapabilitiesTests {
         disk.status = .granted
         let automation = MockAutomationService()
         automation.status = .granted
-        let mock = MockServerService()
+        let credentials = MockBearerTokenStore(storedToken: "0123456789abcdef0123456789abcdef")
         let settings = TestStores.settingsStore(
             appSettings: appSettings, serverStore: ServerStore(serverService: mock),
+            bots: BotStore(settings: appSettings, calendars: nil, storage: credentials),
             fullDiskAccessService: disk, notesAutomationService: automation, messagesAutomationService: automation
         )
         await settings.performLaunchRestoreIfNeeded()
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read", "mapkit.search"])
-        settings.reviewPermissions(for: .messages)
-        #expect(settings.selectedTab == .experimental)
-        #expect(settings.focusedProvider == nil)
+        #expect(await mock.lastEnabledCapabilities == ["mapkit.search"])
         appSettings.experimentalFeaturesEnabled = true
         await settings.restartServer()
         let tools = try #require(await mock.lastEnabledCapabilities)
-        #expect(Set(tools) == ["diagnostics.read", "mapkit.search", "notes.read", "messages.send"])
-        settings.reviewPermissions(for: .notes)
-        #expect(settings.selectedTab == .experimental)
-        #expect(settings.focusedProvider == .notes)
-        settings.reviewPermissions(for: .contacts)
-        #expect(settings.selectedTab == .permissions)
-        #expect(settings.focusedProvider == .contacts)
+        #expect(Set(tools) == ["mapkit.search", "notes.read", "messages.send"])
     }
 }

@@ -743,7 +743,140 @@ public func FfiConverterTypeServerHandle_lower(_ value: ServerHandle) -> UInt64 
 
 
 /**
- * Last authenticated initialize for one known agent brand or the shared `unknown` bucket.
+ * An exact grant for one credential. Absent EventKit scopes mean all; mail always requires an explicit grant.
+ */
+public struct BotAccess: Equatable, Hashable {
+    public var botId: String
+    public var bearerToken: String
+    public var toolNames: [String]
+    public var reminderListIds: [String]?
+    public var calendarIds: [String]?
+    /**
+     * Account identifier to exact MCP names. Each tool must also appear in `tool_names`.
+     */
+    public var mailAccountTools: [String: [String]]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(botId: String, bearerToken: String, toolNames: [String], reminderListIds: [String]?, calendarIds: [String]?, 
+        /**
+         * Account identifier to exact MCP names. Each tool must also appear in `tool_names`.
+         */mailAccountTools: [String: [String]]) {
+        self.botId = botId
+        self.bearerToken = bearerToken
+        self.toolNames = toolNames
+        self.reminderListIds = reminderListIds
+        self.calendarIds = calendarIds
+        self.mailAccountTools = mailAccountTools
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BotAccess: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBotAccess: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BotAccess {
+        return
+            try BotAccess(
+                botId: FfiConverterString.read(from: &buf), 
+                bearerToken: FfiConverterString.read(from: &buf), 
+                toolNames: FfiConverterSequenceString.read(from: &buf), 
+                reminderListIds: FfiConverterOptionSequenceString.read(from: &buf), 
+                calendarIds: FfiConverterOptionSequenceString.read(from: &buf), 
+                mailAccountTools: FfiConverterDictionaryStringSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BotAccess, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.botId, into: &buf)
+        FfiConverterString.write(value.bearerToken, into: &buf)
+        FfiConverterSequenceString.write(value.toolNames, into: &buf)
+        FfiConverterOptionSequenceString.write(value.reminderListIds, into: &buf)
+        FfiConverterOptionSequenceString.write(value.calendarIds, into: &buf)
+        FfiConverterDictionaryStringSequenceString.write(value.mailAccountTools, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotAccess_lift(_ buf: RustBuffer) throws -> BotAccess {
+    return try FfiConverterTypeBotAccess.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotAccess_lower(_ value: BotAccess) -> RustBuffer {
+    return FfiConverterTypeBotAccess.lower(value)
+}
+
+
+public struct BotToolDefinition: Equatable, Hashable {
+    public var name: String
+    public var capabilityId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(name: String, capabilityId: String) {
+        self.name = name
+        self.capabilityId = capabilityId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BotToolDefinition: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBotToolDefinition: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BotToolDefinition {
+        return
+            try BotToolDefinition(
+                name: FfiConverterString.read(from: &buf), 
+                capabilityId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BotToolDefinition, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.capabilityId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotToolDefinition_lift(_ buf: RustBuffer) throws -> BotToolDefinition {
+    return try FfiConverterTypeBotToolDefinition.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotToolDefinition_lower(_ value: BotToolDefinition) -> RustBuffer {
+    return FfiConverterTypeBotToolDefinition.lower(value)
+}
+
+
+/**
+ * Last authenticated initialize per bot and recognized client brand (or `unknown`).
  */
 public struct ClientHandshake: Equatable, Hashable {
     public var clientId: String
@@ -752,16 +885,18 @@ public struct ClientHandshake: Equatable, Hashable {
      * Sequence across all brands on this handle, independent of the wall clock and logging.
      */
     public var count: UInt64
+    public var botId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(clientId: String, timestampUtc: String, 
         /**
          * Sequence across all brands on this handle, independent of the wall clock and logging.
-         */count: UInt64) {
+         */count: UInt64, botId: String? = nil) {
         self.clientId = clientId
         self.timestampUtc = timestampUtc
         self.count = count
+        self.botId = botId
     }
 
     
@@ -782,7 +917,8 @@ public struct FfiConverterTypeClientHandshake: FfiConverterRustBuffer {
             try ClientHandshake(
                 clientId: FfiConverterString.read(from: &buf), 
                 timestampUtc: FfiConverterString.read(from: &buf), 
-                count: FfiConverterUInt64.read(from: &buf)
+                count: FfiConverterUInt64.read(from: &buf), 
+                botId: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -790,6 +926,7 @@ public struct FfiConverterTypeClientHandshake: FfiConverterRustBuffer {
         FfiConverterString.write(value.clientId, into: &buf)
         FfiConverterString.write(value.timestampUtc, into: &buf)
         FfiConverterUInt64.write(value.count, into: &buf)
+        FfiConverterOptionString.write(value.botId, into: &buf)
     }
 }
 
@@ -1214,13 +1351,17 @@ public struct ProviderRequest: Equatable, Hashable {
     public var provider: String
     public var operation: String
     public var payloadJson: String
+    public var reminderListIds: [String]?
+    public var calendarIds: [String]?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(provider: String, operation: String, payloadJson: String) {
+    public init(provider: String, operation: String, payloadJson: String, reminderListIds: [String]? = nil, calendarIds: [String]? = nil) {
         self.provider = provider
         self.operation = operation
         self.payloadJson = payloadJson
+        self.reminderListIds = reminderListIds
+        self.calendarIds = calendarIds
     }
 
     
@@ -1241,7 +1382,9 @@ public struct FfiConverterTypeProviderRequest: FfiConverterRustBuffer {
             try ProviderRequest(
                 provider: FfiConverterString.read(from: &buf), 
                 operation: FfiConverterString.read(from: &buf), 
-                payloadJson: FfiConverterString.read(from: &buf)
+                payloadJson: FfiConverterString.read(from: &buf), 
+                reminderListIds: FfiConverterOptionSequenceString.read(from: &buf), 
+                calendarIds: FfiConverterOptionSequenceString.read(from: &buf)
         )
     }
 
@@ -1249,6 +1392,8 @@ public struct FfiConverterTypeProviderRequest: FfiConverterRustBuffer {
         FfiConverterString.write(value.provider, into: &buf)
         FfiConverterString.write(value.operation, into: &buf)
         FfiConverterString.write(value.payloadJson, into: &buf)
+        FfiConverterOptionSequenceString.write(value.reminderListIds, into: &buf)
+        FfiConverterOptionSequenceString.write(value.calendarIds, into: &buf)
     }
 }
 
@@ -1387,12 +1532,15 @@ public func FfiConverterTypeProviderStatus_lower(_ value: ProviderStatus) -> Rus
 public struct ServerConfig: Equatable, Hashable {
     public var host: String
     public var port: UInt16
-    public var bearerToken: String
+    public var bots: [BotAccess]
     /**
      * Host app marketing version (`CFBundleShortVersionString`), reported as MCP `serverInfo.version`.
      */
     public var appVersion: String
     public var enabledProviders: [ProviderConfig]
+    /**
+     * Coarse OS-filtered union. This is never sufficient to authorize a tool.
+     */
     public var enabledCapabilities: [String]
     /**
      * Mail accounts; secrets arrive in zeroizing `MailSecret`s and never print through `Debug`.
@@ -1405,10 +1553,13 @@ public struct ServerConfig: Equatable, Hashable {
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(host: String, port: UInt16, bearerToken: String, 
+    public init(host: String, port: UInt16, bots: [BotAccess], 
         /**
          * Host app marketing version (`CFBundleShortVersionString`), reported as MCP `serverInfo.version`.
-         */appVersion: String, enabledProviders: [ProviderConfig], enabledCapabilities: [String], 
+         */appVersion: String, enabledProviders: [ProviderConfig], 
+        /**
+         * Coarse OS-filtered union. This is never sufficient to authorize a tool.
+         */enabledCapabilities: [String], 
         /**
          * Mail accounts; secrets arrive in zeroizing `MailSecret`s and never print through `Debug`.
          */mailAccounts: [MailAccountConfig], 
@@ -1417,7 +1568,7 @@ public struct ServerConfig: Equatable, Hashable {
          */mailDataDir: String) {
         self.host = host
         self.port = port
-        self.bearerToken = bearerToken
+        self.bots = bots
         self.appVersion = appVersion
         self.enabledProviders = enabledProviders
         self.enabledCapabilities = enabledCapabilities
@@ -1443,7 +1594,7 @@ public struct FfiConverterTypeServerConfig: FfiConverterRustBuffer {
             try ServerConfig(
                 host: FfiConverterString.read(from: &buf), 
                 port: FfiConverterUInt16.read(from: &buf), 
-                bearerToken: FfiConverterString.read(from: &buf), 
+                bots: FfiConverterSequenceTypeBotAccess.read(from: &buf), 
                 appVersion: FfiConverterString.read(from: &buf), 
                 enabledProviders: FfiConverterSequenceTypeProviderConfig.read(from: &buf), 
                 enabledCapabilities: FfiConverterSequenceString.read(from: &buf), 
@@ -1455,7 +1606,7 @@ public struct FfiConverterTypeServerConfig: FfiConverterRustBuffer {
     public static func write(_ value: ServerConfig, into buf: inout [UInt8]) {
         FfiConverterString.write(value.host, into: &buf)
         FfiConverterUInt16.write(value.port, into: &buf)
-        FfiConverterString.write(value.bearerToken, into: &buf)
+        FfiConverterSequenceTypeBotAccess.write(value.bots, into: &buf)
         FfiConverterString.write(value.appVersion, into: &buf)
         FfiConverterSequenceTypeProviderConfig.write(value.enabledProviders, into: &buf)
         FfiConverterSequenceString.write(value.enabledCapabilities, into: &buf)
@@ -1621,15 +1772,23 @@ public struct UsageAuditEntry: Equatable, Hashable {
     public var toolName: String?
     public var success: Bool
     public var durationMs: UInt64?
+    /**
+     * Local UI only. Diagnostics is filtered by identity before serialization.
+     */
+    public var botId: String?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(timestampUtc: String, eventType: String, toolName: String?, success: Bool, durationMs: UInt64?) {
+    public init(timestampUtc: String, eventType: String, toolName: String?, success: Bool, durationMs: UInt64?, 
+        /**
+         * Local UI only. Diagnostics is filtered by identity before serialization.
+         */botId: String? = nil) {
         self.timestampUtc = timestampUtc
         self.eventType = eventType
         self.toolName = toolName
         self.success = success
         self.durationMs = durationMs
+        self.botId = botId
     }
 
     
@@ -1652,7 +1811,8 @@ public struct FfiConverterTypeUsageAuditEntry: FfiConverterRustBuffer {
                 eventType: FfiConverterString.read(from: &buf), 
                 toolName: FfiConverterOptionString.read(from: &buf), 
                 success: FfiConverterBool.read(from: &buf), 
-                durationMs: FfiConverterOptionUInt64.read(from: &buf)
+                durationMs: FfiConverterOptionUInt64.read(from: &buf), 
+                botId: FfiConverterOptionString.read(from: &buf)
         )
     }
 
@@ -1662,6 +1822,7 @@ public struct FfiConverterTypeUsageAuditEntry: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.toolName, into: &buf)
         FfiConverterBool.write(value.success, into: &buf)
         FfiConverterOptionUInt64.write(value.durationMs, into: &buf)
+        FfiConverterOptionString.write(value.botId, into: &buf)
     }
 }
 
@@ -2180,6 +2341,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceString: FfiConverterRustBuffer {
+    typealias SwiftType = [String]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceString.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
     typealias SwiftType = [String]
 
@@ -2197,6 +2382,56 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterString.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBotAccess: FfiConverterRustBuffer {
+    typealias SwiftType = [BotAccess]
+
+    public static func write(_ value: [BotAccess], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBotAccess.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BotAccess] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BotAccess]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBotAccess.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeBotToolDefinition: FfiConverterRustBuffer {
+    typealias SwiftType = [BotToolDefinition]
+
+    public static func write(_ value: [BotToolDefinition], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeBotToolDefinition.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [BotToolDefinition] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [BotToolDefinition]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeBotToolDefinition.read(from: &buf))
         }
         return seq
     }
@@ -2377,6 +2612,32 @@ fileprivate struct FfiConverterSequenceTypeUsageAuditEntry: FfiConverterRustBuff
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterDictionaryStringSequenceString: FfiConverterRustBuffer {
+    public static func write(_ value: [String: [String]], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for (key, value) in value {
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterSequenceString.write(value, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String: [String]] {
+        let len: Int32 = try readInt(&buf)
+        var dict = [String: [String]]()
+        dict.reserveCapacity(Int(len))
+        for _ in 0..<len {
+            let key = try FfiConverterString.read(from: &buf)
+            let value = try FfiConverterSequenceString.read(from: &buf)
+            dict[key] = value
+        }
+        return dict
+    }
+}
+
 
 /**
  * Typealias from the type name used in the UDL file to the builtin type.  This
@@ -2493,6 +2754,15 @@ public func mailAddressKey(address: String) -> String?  {
     )
 })
 }
+/**
+ * Stable grant IDs for Settings. Cross-provider tools are derived, diagnostics is private.
+ */
+public func listBotTools() -> [BotToolDefinition]  {
+    return try!  FfiConverterSequenceTypeBotToolDefinition.lift(try! rustCall() {
+    uniffi_abridge_core_fn_func_list_bot_tools($0
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -2534,6 +2804,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_func_mail_address_key() != 13280) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_func_list_bot_tools() != 49981) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_clear_usage_audit_entries() != 57789) {

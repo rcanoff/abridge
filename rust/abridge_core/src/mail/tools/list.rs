@@ -13,7 +13,7 @@ use crate::mail::runtime::MailRuntime;
 pub(super) fn list_accounts(runtime: &MailRuntime) -> Value {
   // Counts come from the cache; ask for a background probe so the next read sees fresh ones.
   runtime.accounts().iter().for_each(|account| account.request_probe());
-  json!({ "accounts": runtime.accounts().iter().map(|account| shape::account(account)).collect::<Vec<_>>() })
+  json!({ "accounts": runtime.accounts().iter().map(|account| shape::account(runtime, account)).collect::<Vec<_>>() })
 }
 
 pub(super) fn list_mailboxes(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {

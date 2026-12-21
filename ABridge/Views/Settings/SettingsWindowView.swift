@@ -3,7 +3,7 @@ import SwiftUI
 
 struct SettingsWindowView: View {
     @Bindable var settingsStore: SettingsStore
-    @Bindable var permissionsStore: PermissionsStore
+    @Bindable var workspace: BotWorkspace
     @Bindable var serverStore: ServerStore
     @Bindable var appStore: AppStore
     let calendarSharingStore: CalendarSharingStore
@@ -12,40 +12,90 @@ struct SettingsWindowView: View {
     let updaterService: SparkleUpdaterService
     @Binding var setup: SetupProgress?
 
+    @Environment(\.colorScheme) private var scheme
+
+    private var style: BotStyle {
+        BotStyle(scheme: scheme)
+    }
+
+    private var context: BotContext {
+        BotContext(settings: settingsStore, app: appStore, calendars: calendarSharingStore, workspace: workspace)
+    }
+
     var body: some View {
-        Group {
-            if let setup {
-                SetupGuide(settings: settingsStore, permissions: permissionsStore, app: appStore,
-                           calendars: calendarSharingStore, step: setup, move: moveSetup)
-            } else {
-                NavigationSplitView {
-                    List(selection: $settingsStore.selectedTab) {
-                        HStack(spacing: 8) {
-                            BridgeLogo(size: 40)
-                            VStack(alignment: .leading) {
-                                Text("ABridge").font(.headline)
-                                Text("Settings").font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                        .padding(.bottom, 10)
-                        .selectionDisabled()
-                        ForEach(SettingsTab.allCases) { tab in
-                            if tab == .mcp { Divider().padding(.vertical, 4) }
-                            Label(tab.title, systemImage: SettingsDesign.symbol(for: tab))
-                                .badge(issues(for: tab))
-                                .tag(tab)
-                        }
-                    }
-                    .navigationSplitViewColumnWidth(min: 168, ideal: 190, max: 250)
-                } detail: {
-                    NavigationStack {
-                        detail.navigationTitle(settingsStore.selectedTab.title)
+        ZStack {
+            Group {
+                if let setup {
+                    SetupGuide(context: context, step: setup, move: moveSetup)
+                } else {
+                    HStack(spacing: 0) {
+                        BotSidebar(context: context)
+                        detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                     }
                 }
             }
+            .background(style.panel)
+            .disabled(workspace.dialog != nil)
+            .accessibilityHidden(workspace.dialog != nil)
+            .blur(radius: workspace.dialog == nil ? 0 : 2.5)
+            if let dialog = workspace.dialog {
+                GeometryReader { window in
+                    Color(red: 0.08, green: 0.125, blue: 0.19).opacity(0.24)
+                        .overlay {
+                            let shape = RoundedRectangle(cornerRadius: 21, style: .circular)
+                            modal(dialog)
+                                .background(style.panel)
+                                .clipShape(shape)
+                                .overlay { shape.strokeBorder(.white.opacity(0.2)).allowsHitTesting(false) }
+                                .shadow(color: .black.opacity(0.267), radius: 50, y: 25)
+                                .padding(.vertical, 11)
+                                .alignmentGuide(VerticalAlignment.center) { size in
+                                    // Center below the title bar, reclaiming that space for tall editors.
+                                    let slack = max(0, window.size.height - size.height)
+                                    return (size.height - min(50, slack)) / 2
+                                }
+                                .accessibilityAddTraits(.isModal)
+                        }
+                }
+            }
         }
+        .foregroundStyle(style.text)
+        .font(.system(size: 13.5)).tint(style.accent)
+        .ignoresSafeArea(.container, edges: .top)
         .frame(minWidth: 760, minHeight: 560)
         .background(SettingsWindowKeyFocus())
+        .sheet(isPresented: $workspace.connecting) {
+            if let bot = context.selected { AgentSetupSheet(settings: settingsStore, bot: bot) }
+        }
+        .sheet(isPresented: $workspace.showingDiagnostics) {
+            NavigationStack {
+                DiagnosticsSettingsView(context: context)
+                    .navigationTitle("Diagnostics")
+                    .toolbar {
+                        ToolbarItem(placement: .cancellationAction) {
+                            Button("Done") { workspace.showingDiagnostics = false }
+                        }
+                    }
+            }
+            .frame(width: 680, height: 530)
+        }
+        .alert("Couldn’t update the bot", isPresented: Binding(
+            get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } }
+        )) { Button("OK") {} } message: { Text(workspace.error ?? "") }
+        .onChange(of: settingsStore.usageAuditEntries, initial: true) { _, entries in
+            workspace.activity.update(entries)
+        }
+        .task(id: serverStore.runState) {
+            repeat {
+                await settingsStore.refreshUsageAuditEntries()
+                guard serverStore.runState == .running else { return }
+                await serverStore.refreshClients()
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            } while !Task.isCancelled
+        }
+        .onChange(of: settingsStore.selectedTab) { _, tab in
+            if setup != nil, tab == .mail { moveSetup(nil) }
+        }
         .onAppear {
             presentationStore.settingsWindowDidOpen()
             refreshAccess()
@@ -53,22 +103,42 @@ struct SettingsWindowView: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshAccess()
         }
-        .onDisappear { presentationStore.settingsWindowDidClose() }
+        .onDisappear {
+            context.dismiss()
+            workspace.tab = .permissions
+            presentationStore.settingsWindowDidClose()
+        }
     }
 
-    private func issues(for tab: SettingsTab) -> Int {
-        guard tab == .permissions || tab == .experimental else { return 0 }
-        let apps = tab == .experimental ? ProviderPermissionKind.experimentalApps : ProviderPermissionKind.standardApps
-        return apps.count {
-            permissionsStore.summary(for: $0, appStore: appStore, calendarSharingStore: calendarSharingStore)
-                .issue != nil
+    @ViewBuilder private func modal(_ dialog: BotDialog) -> some View {
+        if case .add = dialog {
+            BotIdentityForm(context: context)
+        } else if case let .mailAccount(account) = dialog {
+            MailAccountEditor(context: context, store: mailAccountsStore, account: account)
+        } else if case let .removeMailAccount(account) = dialog {
+            MailRemovalConfirmation(context: context, store: mailAccountsStore, account: account)
+        } else if let bot = context.selected {
+            botModal(dialog, for: bot)
+        }
+    }
+
+    @ViewBuilder private func botModal(_ dialog: BotDialog, for bot: BotProfile) -> some View {
+        switch dialog {
+        case .add, .mailAccount, .removeMailAccount: EmptyView()
+        case .rename: BotIdentityForm(context: context, source: bot, rename: true)
+        case .duplicate: BotIdentityForm(context: context, source: bot)
+        case let .confirm(action): BotConfirmation(context: context, bot: bot, action: action)
+        case .editor(.mail): BotMailEditor(context: context, bot: bot)
+        case let .editor(kind): BotEditor(context: context, bot: bot, kind: kind)
+        case let .preset(readOnly): BotPreset(context: context, bot: bot, readOnly: readOnly)
+        case .test: BotAccessTest(context: context, bot: bot)
         }
     }
 
     private func refreshAccess() {
         appStore.refreshStatus()
         guard serverStore.runState == .running || serverStore.isStarting else { return }
-        Task { await permissionsStore.applyLatest(to: settingsStore, appStore: appStore) }
+        Task { await settingsStore.refreshBotAccess() }
     }
 
     private func moveSetup(_ next: SetupProgress?) {
@@ -80,27 +150,56 @@ struct SettingsWindowView: View {
     @ViewBuilder private var detail: some View {
         switch settingsStore.selectedTab {
         case .overview:
-            OverviewSettingsView(settings: settingsStore, permissions: permissionsStore,
-                                 app: appStore, calendars: calendarSharingStore)
-        case .mcp:
-            MCPSettingsView(settingsStore: settingsStore, serverStore: serverStore)
-        case .permissions, .experimental:
-            PermissionsSettingsView(
-                permissionsStore: permissionsStore, settingsStore: settingsStore,
-                appStore: appStore, calendarSharingStore: calendarSharingStore,
-                page: settingsStore.selectedTab == .experimental ? .experimental : .permissions,
-                focusedProvider: settingsStore.focusedProvider, openMail: { settingsStore.selectedTab = .mail }
-            )
-            .id(settingsStore.selectedTab)
-        case .mail:
-            MailSettingsView(mailAccountsStore: mailAccountsStore, settingsStore: settingsStore,
-                             permissionsStore: permissionsStore, serverStore: serverStore)
+            if let message = settingsStore.bots.loadError {
+                ContentUnavailableView("Couldn’t open bots", systemImage: "lock.trianglebadge.exclamationmark",
+                                       description: Text(message))
+            } else if let bot = context.selected {
+                BotDetail(context: context, bot: bot).id(bot.id)
+            } else {
+                ContentUnavailableView {
+                    Label("Add your first bot", systemImage: "person.badge.key")
+                } description: {
+                    Text("Each bot gets its own token. Nothing is shared until you choose its tools.")
+                } actions: {
+                    Button("Add bot") { workspace.dialog = .add }.buttonStyle(BotButtonStyle(primary: true))
+                }
+            }
+        case .permissions:
+            ScrollView {
+                BotMacAccess(context: context)
+                    .padding(.horizontal, 28).padding(.vertical, 25)
+            }
+            .scrollBounceBehavior(.basedOnSize)
         case .activity:
-            DiagnosticsSettingsView(settingsStore: settingsStore, permissions: permissionsStore,
-                                    app: appStore, calendars: calendarSharingStore)
-        case .general:
-            GeneralSettingsView(settingsStore: settingsStore, presentationStore: presentationStore,
-                                updater: updaterService)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 14) {
+                        BotSymbol(name: "waveform.path.ecg", size: 46)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("All Activity").font(.system(size: 23, weight: .bold))
+                            Text("Requests and access changes across all bots.")
+                                .font(.system(size: 12.5)).foregroundStyle(style.secondary)
+                        }
+                    }
+                    .padding(.bottom, 19)
+                    BotActivityView(context: context, bot: nil)
+                }
+                .padding(.horizontal, 28).padding(.vertical, 25)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        case .mail:
+            MailSettingsView(context: context, store: mailAccountsStore)
+        case .mcp, .general:
+            VStack(alignment: .leading, spacing: 0) {
+                Text(settingsStore.selectedTab.title).font(.system(size: 23, weight: .bold))
+                    .padding(.horizontal, 28).padding(.top, 25)
+                if settingsStore.selectedTab == .mcp {
+                    MCPSettingsView(settingsStore: settingsStore, serverStore: serverStore)
+                } else {
+                    GeneralSettingsView(settingsStore: settingsStore, presentationStore: presentationStore,
+                                        updater: updaterService)
+                }
+            }
         }
     }
 }
@@ -119,6 +218,7 @@ private final class SettingsWindowKeyFocusView: NSView {
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         guard let window else { return }
+        window.isMovableByWindowBackground = true
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
     }

@@ -85,6 +85,20 @@ pub(crate) fn resolve(runtime: &MailRuntime, kind: IdKind, text: &str) -> MailRe
   Ok((account, row))
 }
 
+/// Compose can reference several originals. Check the read on each source, not on the sending address.
+pub(super) fn resolve_source(runtime: &MailRuntime, kind: IdKind, text: &str) -> MailResult<(Arc<MailAccount>, i64)> {
+  let (account, row) = resolve(runtime, kind, text)?;
+  let tool = match kind {
+    IdKind::Message => crate::tools::TOOL_MAIL_GET_MESSAGE,
+    IdKind::Thread => crate::tools::TOOL_MAIL_GET_THREAD,
+    IdKind::Attachment => crate::tools::TOOL_MAIL_GET_ATTACHMENT,
+  };
+  if !runtime.allows(account.identifier(), tool) {
+    return Err(MailError::access_denied());
+  }
+  Ok((account, row))
+}
+
 /// Reads `message_identifiers` and/or `thread_identifiers` (a thread stands for all its messages), grouped by
 /// account in configuration order, without duplicates.
 pub(crate) fn resolve_messages(
