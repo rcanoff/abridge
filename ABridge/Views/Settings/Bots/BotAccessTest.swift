@@ -12,7 +12,7 @@ struct BotAccessTest: View {
     init(context: BotContext, bot: BotProfile) {
         self.context = context
         _botID = State(initialValue: bot.id)
-        let initial = ProviderPermissionKind.botOrder.first { bot.grant(for: $0).enabled }
+        let initial = context.visibleApps.first { bot.grant(for: $0).enabled }
         _kind = State(initialValue: initial ?? .reminders)
     }
 
@@ -71,7 +71,10 @@ struct BotAccessTest: View {
         .onChange(of: bot) { result = nil }
         .onChange(of: context.grants) { result = nil }
         .onChange(of: context.settings.canConfigureAgent) { result = nil }
-        .onChange(of: context.settings.appSettings.experimentalFeaturesEnabled) { result = nil }
+        .onChange(of: context.visibleApps) {
+            if !context.visibleApps.contains(kind) { kind = .reminders }
+            reset()
+        }
         .onChange(of: context.accounts) { result = nil }
         .onChange(of: context.settings.serverStore.unavailableMailIDs) { result = nil }
     }
@@ -87,7 +90,7 @@ struct BotAccessTest: View {
             ForEach(context.settings.bots.profiles) { profile in Text(profile.name).tag(profile.id) }
         }
         BotPicker(title: "App", value: kind.title, selection: $kind) {
-            ForEach(ProviderPermissionKind.botOrder) { app in Text(app.title).tag(app) }
+            ForEach(context.visibleApps) { app in Text(app.title).tag(app) }
         }
         if let tool {
             BotPicker(title: "Tool", value: tool.title, selection: Binding(get: { tool.id }, set: { toolID = $0 })) {

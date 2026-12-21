@@ -114,7 +114,7 @@ struct BotSidebar: View {
                 Spacer(minLength: 0)
                 if bot.token == nil {
                     Image(systemName: "nosign").accessibilityLabel("Revoked")
-                } else if ProviderPermissionKind.botOrder.contains(where: { kind in
+                } else if context.visibleApps.contains(where: { kind in
                     let grant = bot.grant(for: kind)
                     return grant.enabled && BotAccessHint.text(for: kind, grant: grant, context: context) != nil
                 }) {

@@ -92,7 +92,7 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 - **Local server.** ABridge listens only on `127.0.0.1` and requires a bearer token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
 - **macOS Access** authorizes ABridge on this Mac, not individual bots. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
 - **Your choice of tools.** A bot’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every bot.
-- **Notes and Messages.** Enable experimental features in **macOS Access**, then choose each bot’s tools. Turning off experimental features pauses both without erasing your choices. Reading either app needs Full Disk Access. Editing notes or sending messages also requires Automation permission for the respective app.
+- **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in bot permissions, presets, and Test access. Reading either app needs Full Disk Access. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
 - **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Adding an account gives no bot access.
 
 ## MCP tools

@@ -59,7 +59,7 @@ enum BotAccessGate: Hashable {
     case calendars, reminders, contacts, location, disk, messages, notes
     case experimental
 
-    static let privacy: [Self] = [.calendars, .reminders, .contacts, .location, .disk, .messages, .notes]
+    static let standardPrivacy: [Self] = [.calendars, .reminders, .contacts, .location]
 
     var provider: ProviderPermissionKind? {
         switch self {
@@ -109,8 +109,7 @@ enum BotAccessGate: Hashable {
             "To create, edit or delete notes, ABridge also needs permission to control Notes. "
                 + "Reading notes doesn’t need Automation."
         case .experimental:
-            "Messages and Notes are experimental. Reading needs Full Disk Access. "
-                + "Sending and making changes also need Automation."
+            "Notes and Messages need Full Disk Access. Sending messages or editing notes also needs Automation."
         }
     }
 

@@ -38,6 +38,25 @@ struct BotContext {
     let calendars: CalendarSharingStore
     let workspace: BotWorkspace
 
+    private static let standardApps = ProviderPermissionKind.botOrder.filter { !$0.isExperimental }
+
+    var visibleApps: [ProviderPermissionKind] {
+        settings.appSettings.experimentalFeaturesEnabled ? ProviderPermissionKind.botOrder : Self.standardApps
+    }
+
+    var experimentalGates: [BotAccessGate] {
+        settings.appSettings.experimentalFeaturesEnabled ? [.disk, .messages, .notes] : []
+    }
+
+    func applyingPreset(_ permissions: [String: BotGrant], to bot: BotProfile) -> BotProfile {
+        var updated = bot
+        // An unchecked app is cleared; an app hidden by experimental consent is untouched.
+        for app in visibleApps {
+            updated.permissions[app.rawValue] = permissions[app.rawValue]
+        }
+        return updated
+    }
+
     var profiles: [BotProfile] {
         settings.bots.profiles
     }

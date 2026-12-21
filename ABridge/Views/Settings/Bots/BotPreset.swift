@@ -14,7 +14,7 @@ struct BotPreset: View {
         self.context = context
         self.bot = bot
         self.readOnly = readOnly
-        _selected = State(initialValue: Set(ProviderPermissionKind.botOrder.filter { bot.grant(for: $0).enabled }))
+        _selected = State(initialValue: Set(context.visibleApps.filter { bot.grant(for: $0).enabled }))
         _selectedAccounts = State(initialValue: Set(bot.mailTools.keys))
         let messages = bot.grant(for: .messages)
         _allowSending = State(initialValue: messages.enabled && ProviderPermissionKind.messages.botTools.contains {
@@ -31,16 +31,18 @@ struct BotPreset: View {
     }
 
     private var explanation: String {
-        let intro = readOnly ? "Allow only read and search tools in the apps you select."
-            : "Allow all tools in the apps you select, including deleting and sending mail where available. "
-            + "Sending in Messages is a separate choice."
-        return intro + " This replaces this bot’s permissions. Unchecked apps are cleared."
+        var intro = readOnly ? "Allow only read and search tools in the apps you select."
+            : "Allow all tools in the apps you select, including deleting and sending mail where available."
+        if !readOnly, context.visibleApps.contains(.messages) {
+            intro += " Sending in Messages is a separate choice."
+        }
+        return intro + " Unchecked apps are cleared."
     }
 
     private func selection(accounts: [MailAccount]) -> (permissions: [String: BotGrant], missing: [BotAccessGate]) {
         var permissions: [String: BotGrant] = [:]
         var missing: [BotAccessGate] = []
-        for kind in ProviderPermissionKind.botOrder where selected.contains(kind) {
+        for kind in context.visibleApps where selected.contains(kind) {
             if kind == .mail {
                 permissions[kind.rawValue] = BotMailChoice.preset(
                     readOnly: readOnly, selected: selectedAccounts, accounts: accounts
@@ -67,8 +69,7 @@ struct BotPreset: View {
             footnote: noMail ? "Choose a mail account." : footnote(draft.missing),
             action: "Apply", enabled: !selected.isEmpty && !noMail && draft.missing.isEmpty
         ) {
-            var updated = bot
-            updated.permissions = draft.permissions
+            let updated = context.applyingPreset(draft.permissions, to: bot)
             try await context.save(updated, event: "\(name) preset applied")
             context.dismiss()
         } badge: {
@@ -105,7 +106,7 @@ struct BotPreset: View {
         HStack(spacing: 12) {
             Text("Apps").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("Select all") { selected = Set(ProviderPermissionKind.botOrder) }
+            Button("Select all") { selected = Set(context.visibleApps) }
             Button("Clear") { selected.removeAll() }
         }
         .buttonStyle(.link)
@@ -114,7 +115,7 @@ struct BotPreset: View {
         .padding(.top, 15)
         .padding(.bottom, 7)
         BotAccessChoices {
-            ForEach(ProviderPermissionKind.botOrder) { kind in
+            ForEach(context.visibleApps) { kind in
                 Toggle(isOn: $selected.membership(kind)) {
                     HStack(spacing: 8) {
                         ProviderLogo(kind: kind, size: 21).accessibilityHidden(true)
