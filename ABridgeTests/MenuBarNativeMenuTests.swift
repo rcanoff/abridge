@@ -59,7 +59,7 @@ struct MenuBarNativeMenuTests {
         let startEntered = await mock.enableStartHold()
         await mock.setRefreshResult(.running)
         let serverStore = ServerStore(serverService: mock)
-        let startTask = Task { await serverStore.startServer(port: 3020, enabledCapabilities: []) }
+        let startTask = Task { await serverStore.startServer(port: 3020, bots: []) }
 
         for await _ in startEntered {
             #expect(AppQuitCoordinator.isQuitDisabled(serverStore: serverStore))

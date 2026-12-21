@@ -36,7 +36,7 @@ macro_rules! message_shape {
 
 macro_rules! names_rule {
   () => {
-    "Contact names (name on people and direct chats) appear only when Contacts read is enabled; otherwise the \
+    "Contact names (name on people and direct chats) appear only when this bot can list contacts; otherwise the \
      response has names_note, and query, from, and chat_name match handles and group names only."
   };
 }

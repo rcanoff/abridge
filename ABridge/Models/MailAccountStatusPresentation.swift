@@ -43,23 +43,3 @@ enum MailAccountStatusPresentation {
         }
     }
 }
-
-struct MailAccountAccess {
-    let canChange: Bool
-    let canSend: Bool
-    let title: String
-
-    init(account: MailAccount, enabled: [String]) {
-        canChange = account.allowWrite && enabled.contains { ["mail.draft", "mail.edit", "mail.delete"].contains($0) }
-        canSend = account.allowSend && enabled.contains("mail.send")
-        if canSend {
-            title = "Sending enabled"
-        } else if canChange {
-            title = "Changes enabled"
-        } else if enabled.contains("mail.read") || enabled.contains("mail.search") {
-            title = "Read-only"
-        } else {
-            title = "Paused"
-        }
-    }
-}

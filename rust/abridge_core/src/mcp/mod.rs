@@ -1,5 +1,6 @@
 //! MCP JSON-RPC dispatch over authenticated HTTP POST /mcp.
 
+mod access;
 mod cross_search;
 mod instructions;
 mod protocol;
@@ -10,37 +11,62 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::{
-  Json,
-  extract::State,
+  Extension, Json,
   http::StatusCode,
   response::{IntoResponse, Response},
 };
 use serde_json::Value;
 
 use crate::{
-  config::{ProviderConfig, ProviderRequest},
-  providers::ProviderBridge,
+  config::{BotAccess, ProviderRequest, ServerConfig},
+  providers::{ProviderBridge, ScopedProvider},
   tools::{self, ToolDefinition},
   usage_audit::{EVENT_TOOL_CALL, UsageAuditStore},
 };
 
-#[derive(Clone)]
+/// One immutable state per credential. The shared union and the key are not available during dispatch.
 pub struct McpState {
-  pub bearer_token: String,
-  pub app_version: String,
-  pub enabled_capabilities: Vec<String>,
-  pub enabled_providers: Vec<ProviderConfig>,
-  pub provider: Arc<dyn ProviderBridge>,
-  pub audit_store: Arc<UsageAuditStore>,
-  /// Mail accounts while any are configured.
-  pub mail: Option<Arc<crate::mail::MailRuntime>>,
+  bot_id: String,
+  app_version: String,
+  access: access::Access,
+  provider: ScopedProvider,
+  audit_store: Arc<UsageAuditStore>,
+  vision_text: bool,
+}
+
+impl McpState {
+  pub fn new(
+    bot: &BotAccess,
+    config: &ServerConfig,
+    bridge: Arc<dyn ProviderBridge>,
+    audit_store: Arc<UsageAuditStore>,
+    mail: Option<&Arc<crate::mail::MailRuntime>>,
+  ) -> Self {
+    let access = access::Access::new(bot, config, mail.map(Arc::as_ref));
+    let vision_text = attachment_vision_allowed(
+      &config.enabled_capabilities,
+      access.listed.contains(&tools::TOOL_RECOGNIZE_TEXT),
+    );
+    Self {
+      bot_id: bot.bot_id.clone(),
+      app_version: config.app_version.clone(),
+      access,
+      provider: ScopedProvider {
+        bridge,
+        reminder_list_ids: bot.reminder_list_ids.clone(),
+        calendar_ids: bot.calendar_ids.clone(),
+      },
+      audit_store,
+      vision_text,
+    }
+  }
 }
 
 use protocol::{
   INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PROTOCOL_VERSION, SERVER_NAME, json_rpc_error, json_rpc_result,
 };
 
-pub async fn handle_mcp(State(state): State<McpState>, body: axum::body::Bytes) -> Response {
+pub async fn handle_mcp(Extension(state): Extension<Arc<McpState>>, body: axum::body::Bytes) -> Response {
   let parsed: Value = match serde_json::from_slice(&body) {
     Ok(value) => value,
     Err(_) => {
@@ -72,7 +98,6 @@ pub async fn handle_mcp(State(state): State<McpState>, body: axum::body::Bytes) 
     // they never hold a runtime worker that other requests (`/health`, `initialize`) need.
     "tools/call" => {
       let params = parsed.get("params").cloned().unwrap_or(Value::Null);
-      let state = state.clone();
       let call_id = id.clone();
       tokio::task::spawn_blocking(move || handle_tools_call(call_id, params, &state))
         .await
@@ -103,39 +128,23 @@ fn handle_initialize(id: Option<Value>, params: &Value, state: &McpState) -> Res
     );
   }
 
-  let listed = listed_tool_names(state);
   let result = serde_json::json!({
     "protocolVersion": PROTOCOL_VERSION,
     "capabilities": { "tools": {} },
     "serverInfo": {
       "name": SERVER_NAME,
       "title": "ABridge",
-      "description": instructions::server_description(&listed),
+      "description": instructions::server_description(&state.access.listed),
       "version": state.app_version
     },
-    "instructions": instructions::server_instructions(&listed)
+    "instructions": instructions::server_instructions(&state.access.listed)
   });
 
   state
     .audit_store
-    .record_initialize(params["clientInfo"]["name"].as_str().unwrap_or_default());
+    .record_initialize(&state.bot_id, params["clientInfo"]["name"].as_str().unwrap_or_default());
 
   json_response(StatusCode::OK, json_rpc_result(id, result))
-}
-
-/// The tools `tools/list` advertises for this server's capabilities, providers, and mail accounts.
-fn listed_tools(state: &McpState) -> Vec<&'static ToolDefinition> {
-  let mut tools = tools::tools_for_capabilities(&state.enabled_capabilities);
-  tools.retain(|tool| {
-    (tool.name == tools::TOOL_SEARCH_ITEMS || provider_enabled(state, tool.provider))
-      && (tool.provider != "mail" || state.mail.is_some())
-  });
-  tools.push(&tools::SKILL_GUIDE);
-  tools
-}
-
-fn listed_tool_names(state: &McpState) -> Vec<&'static str> {
-  listed_tools(state).into_iter().map(|tool| tool.name).collect()
 }
 
 fn handle_tools_list(id: Option<Value>, state: &McpState) -> Response {
@@ -143,7 +152,13 @@ fn handle_tools_list(id: Option<Value>, state: &McpState) -> Response {
     return StatusCode::NO_CONTENT.into_response();
   };
 
-  let tools: Vec<Value> = listed_tools(state).into_iter().map(tool_descriptor).collect();
+  let tools: Vec<Value> = state
+    .access
+    .listed
+    .iter()
+    .filter_map(|name| tools::resolve_tool(name))
+    .map(|tool| tool_descriptor(tool, &state.access))
+    .collect();
 
   json_response(
     StatusCode::OK,
@@ -164,6 +179,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       Some(tool_name),
       success,
       Some(started.elapsed().as_millis() as u64),
+      Some(&state.bot_id),
     );
   };
 
@@ -177,33 +193,23 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     return tool_error_response(id, "unknown_tool", &format!("unknown tool: {name}"));
   };
 
-  if tool.name == tools::TOOL_SEARCH_ITEMS {
-    if !tools::search_items_enabled(&state.enabled_capabilities) {
-      record_tool_call(tool.name, false);
+  if !state.access.listed.contains(&tool.name) {
+    record_tool_call(tool.name, false);
+    if state.access.disabled_provider.contains(&tool.name) {
       return tool_error_response(
         id,
-        "capability_disabled",
-        "capability not enabled: notes.search, eventkit.reminders.search, eventkit.events.search, mail.search, or \
-         messages.search",
+        "provider_disabled",
+        &format!("provider not enabled: {}", tool.provider),
       );
     }
-  } else if tool.name != tools::TOOL_GET_SKILL_GUIDE
-    && !capability_enabled(&state.enabled_capabilities, tool.capability)
-  {
-    record_tool_call(tool.name, false);
+    if state.access.mail_unavailable.contains(&tool.name) {
+      let error = crate::mail::MailError::no_accounts();
+      return tool_error_response(id, error.code, &error.message);
+    }
     return tool_error_response(
       id,
       "capability_disabled",
-      &format!("capability not enabled: {}", tool.capability),
-    );
-  }
-
-  if tool.provider != "abridge" && !provider_enabled(state, tool.provider) {
-    record_tool_call(tool.name, false);
-    return tool_error_response(
-      id,
-      "provider_disabled",
-      &format!("provider not enabled: {}", tool.provider),
+      "tool not enabled for this bot; nothing was changed or sent",
     );
   }
 
@@ -220,21 +226,28 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       return tool_error_response(id, "invalid_arguments", &message);
     }
   };
+  if !state.access.allows_arguments(tool, &arguments) {
+    record_tool_call(tool.name, false);
+    return tool_error_response(
+      id,
+      "capability_disabled",
+      "these arguments require additional bot access; nothing was changed or sent",
+    );
+  }
 
   let abridge_outcome = match tool.name {
     tools::TOOL_GET_SKILL_GUIDE => {
       let topic = arguments.get("topic").and_then(Value::as_str);
-      let guide = instructions::skill_guide(&listed_tool_names(state), topic);
+      let guide = instructions::skill_guide(&state.access.listed, topic);
       Some(guide.map(|guide| serde_json::json!({ "guide": guide })))
     }
     tools::TOOL_SEARCH_ITEMS => Some(cross_search::search(
       &arguments,
-      &state.enabled_capabilities,
-      |name| provider_enabled(state, name),
-      state.provider.as_ref(),
+      &state.access.listed,
+      &state.provider,
       None,
       None,
-      state.mail.as_deref(),
+      state.access.mail.get(tools::TOOL_MAIL_SEARCH_MESSAGES),
     )),
     _ => None,
   };
@@ -265,15 +278,11 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     .and_then(Value::as_array)
     .is_some_and(|waypoints| !waypoints.is_empty());
   let trip_outcome = match tool.name {
-    tools::TOOL_CALCULATE_ROUTE if has_waypoints => {
-      Some(trip::legs(trip::LegKind::Route, &arguments, state.provider.as_ref()))
+    tools::TOOL_CALCULATE_ROUTE if has_waypoints => Some(trip::legs(trip::LegKind::Route, &arguments, &state.provider)),
+    tools::TOOL_ESTIMATE_TRAVEL_TIME if has_waypoints => {
+      Some(trip::legs(trip::LegKind::TravelTime, &arguments, &state.provider))
     }
-    tools::TOOL_ESTIMATE_TRAVEL_TIME if has_waypoints => Some(trip::legs(
-      trip::LegKind::TravelTime,
-      &arguments,
-      state.provider.as_ref(),
-    )),
-    tools::TOOL_OPEN_NAVIGATION => Some(trip::open_navigation(&arguments, state.provider.as_ref())),
+    tools::TOOL_OPEN_NAVIGATION => Some(trip::open_navigation(&arguments, &state.provider)),
     _ => None,
   };
   if let Some(outcome) = trip_outcome {
@@ -294,12 +303,11 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     );
   }
 
-  let attachment_vision = tool.operation == "get_attachment"
-    && attachment_vision_allowed(&state.enabled_capabilities, provider_enabled(state, "vision"));
+  let attachment_vision = tool.operation == "get_attachment" && state.vision_text;
 
   if tool.provider == "notes" {
     let outcome = if tool.operation == "get_attachment" {
-      crate::notes::get_attachment(&arguments, state.provider.as_ref(), attachment_vision)
+      crate::notes::get_attachment(&arguments, &state.provider, attachment_vision)
     } else {
       crate::notes::call(tool.operation, &arguments)
     };
@@ -319,12 +327,8 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
 
   if tool.provider == "messages" {
     let ctx = crate::messages::Context {
-      provider: Some(state.provider.as_ref()),
-      // Names only when the caller may read contacts; the provider flag alone is always on from Swift.
-      contacts: crate::messages::contact_names_allowed(
-        &state.enabled_capabilities,
-        provider_enabled(state, "contacts"),
-      ),
+      provider: Some(&state.provider),
+      contacts: crate::messages::contact_names_allowed(&state.access.listed),
       vision: attachment_vision,
     };
     let outcome = crate::messages::call(tool.operation, &arguments, &ctx);
@@ -343,15 +347,9 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
   }
 
   if tool.provider == "mail" {
-    let outcome = match &state.mail {
-      Some(mail) => crate::mail::tools::call(
-        mail,
-        tool.operation,
-        &arguments,
-        state.provider.as_ref(),
-        attachment_vision,
-      )
-      .map_err(|error| error.json_text()),
+    let outcome = match state.access.mail.get(tool.name) {
+      Some(mail) => crate::mail::tools::call(mail, tool.operation, &arguments, &state.provider, attachment_vision)
+        .map_err(|error| error.json_text()),
       None => Err(crate::mail::MailError::no_accounts().json_text()),
     };
     record_tool_call(tool.name, outcome.is_ok());
@@ -371,7 +369,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
   if tool.name == tools::TOOL_GET_USAGE_LOG {
     let limit = parse_usage_log_limit(&arguments);
     record_tool_call(tool.name, true);
-    let payload = state.audit_store.usage_log_response(limit);
+    let payload = state.audit_store.usage_log_response(Some(&state.bot_id), limit);
     let payload_json = match serde_json::to_value(&payload) {
       Ok(value) => match serde_json::to_string(&crate::agent_shape::shape_usage_log(&value)) {
         Ok(json) => json,
@@ -400,6 +398,8 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     provider: tool.provider.into(),
     operation: prepared.operation.clone(),
     payload_json: prepared.payload_json.clone(),
+    reminder_list_ids: None,
+    calendar_ids: None,
   });
 
   record_tool_call(tool.name, response.ok);
@@ -446,11 +446,11 @@ fn handle_notification_initialized(id: Option<Value>) -> Response {
   )
 }
 
-fn tool_descriptor(tool: &ToolDefinition) -> Value {
+fn tool_descriptor(tool: &ToolDefinition, access: &access::Access) -> Value {
   serde_json::json!({
     "name": tool.name,
     "description": tool.description,
-    "inputSchema": tools::input_schema(tool)
+    "inputSchema": access.schema(tool)
   })
 }
 
@@ -461,20 +461,12 @@ fn parse_usage_log_limit(arguments: &Value) -> Option<usize> {
   })
 }
 
-fn capability_enabled(capabilities: &[String], capability: &str) -> bool {
-  capabilities.iter().any(|enabled| enabled == capability)
-}
-
 /// Every attachment path, including automatic fallback and page reads, uses `recognize_text`.
-pub(crate) fn attachment_vision_allowed(capabilities: &[String], vision_provider_enabled: bool) -> bool {
-  vision_provider_enabled && capability_enabled(capabilities, crate::capabilities::VISION_TEXT)
-}
-
-fn provider_enabled(state: &McpState, provider: &str) -> bool {
-  state
-    .enabled_providers
-    .iter()
-    .any(|entry| entry.name == provider && entry.enabled)
+pub(crate) fn attachment_vision_allowed(capabilities: &[String], recognize_text_listed: bool) -> bool {
+  recognize_text_listed
+    && capabilities
+      .iter()
+      .any(|enabled| enabled == crate::capabilities::VISION_TEXT)
 }
 
 fn tool_error_response(id: Value, code: &str, message: &str) -> Response {
@@ -502,7 +494,7 @@ mod tests {
   use serde_json::json;
 
   #[test]
-  fn messages_attachment_ocr_needs_both_provider_and_text() {
+  fn messages_attachment_ocr_needs_this_bots_text_tool_and_provider() {
     struct NoVision;
     impl ProviderBridge for NoVision {
       fn call_provider(&self, _: ProviderRequest) -> crate::ProviderResponse {
@@ -511,11 +503,49 @@ mod tests {
     }
 
     let store = test_sample_store();
-    for (capability, provider) in [("vision.text", false), ("vision.barcodes", true)] {
+    for (capability, provider, grant) in [
+      ("vision.text", false, tools::TOOL_RECOGNIZE_TEXT),
+      ("vision.barcodes", true, tools::TOOL_RECOGNIZE_TEXT),
+      ("vision.text", true, tools::TOOL_DETECT_BARCODES),
+    ] {
+      let bot = BotAccess {
+        bot_id: "reader".into(),
+        bearer_token: "test".into(),
+        tool_names: vec![tools::TOOL_MESSAGES_GET_ATTACHMENT.into(), grant.into()],
+        reminder_list_ids: None,
+        calendar_ids: None,
+        mail_account_tools: Default::default(),
+      };
+      let config = ServerConfig {
+        host: "127.0.0.1".into(),
+        port: 3020,
+        bots: vec![],
+        app_version: "test".into(),
+        enabled_providers: vec![
+          crate::ProviderConfig {
+            name: "vision".into(),
+            enabled: provider,
+          },
+          crate::ProviderConfig {
+            name: "messages".into(),
+            enabled: true,
+          },
+        ],
+        enabled_capabilities: vec!["messages.read".into(), capability.into()],
+        mail_accounts: vec![],
+        mail_data_dir: String::new(),
+      };
+      let state = McpState::new(
+        &bot,
+        &config,
+        Arc::new(NoVision),
+        Arc::new(UsageAuditStore::new()),
+        None,
+      );
       let ctx = Context {
-        provider: Some(&NoVision),
+        provider: Some(&state.provider),
         contacts: false,
-        vision: attachment_vision_allowed(&["messages.read".into(), capability.into()], provider),
+        vision: state.vision_text,
       };
       let read = |args: Value| call_with_store(&store.path, "get_attachment", &args, &ctx);
       for args in [

@@ -68,6 +68,21 @@ pub(crate) fn call(
   provider: &dyn ProviderBridge,
   vision_enabled: bool,
 ) -> MailResult<ToolOutput> {
+  // Narrow the whole bulk call before resolving identifiers, defaults, sender suggestions or sync notes.
+  let search = arguments.get("search").is_some();
+  let files = operation == "export_messages" && args::boolean(arguments, "include_attachments") == Some(true);
+  let narrowed;
+  let runtime = if search || files {
+    narrowed = runtime
+      .scoped(|id| {
+        (!search || runtime.allows(id, crate::tools::TOOL_MAIL_SEARCH_MESSAGES))
+          && (!files || runtime.allows(id, crate::tools::TOOL_MAIL_GET_ATTACHMENT))
+      })
+      .ok_or_else(MailError::access_denied)?;
+    &narrowed
+  } else {
+    runtime
+  };
   match operation {
     "list_accounts" => Ok(ToolOutput::json(list::list_accounts(runtime))),
     "list_mailboxes" => list::list_mailboxes(runtime, arguments).map(ToolOutput::json),

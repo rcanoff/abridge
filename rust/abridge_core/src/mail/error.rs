@@ -47,6 +47,13 @@ impl MailError {
     )
   }
 
+  pub(crate) fn access_denied() -> Self {
+    Self::new(
+      "capability_disabled",
+      "these operations require additional bot access on the same mail account; nothing was changed or sent",
+    )
+  }
+
   /// A network error from a read: nothing on the server changed.
   pub(crate) fn net(error: &MailNetError) -> Self {
     Self::new(error.code(), error.to_string())
@@ -72,7 +79,7 @@ impl MailError {
   pub(crate) fn account_not_found(reference: &str) -> Self {
     Self::new(
       "account_not_found",
-      format!("no mail account matches {reference:?}; pass an account identifier or address from mail_list_accounts"),
+      format!("no available mail account matches {reference:?}; check this bot's access. Nothing was changed or sent"),
     )
   }
 
@@ -80,7 +87,7 @@ impl MailError {
     Self::new(
       "account_write_disabled",
       format!(
-        "drafts and changes are turned off for {address}; the user can turn on \"Allow drafts and changes\" for this account in ABridge's Settings > Mail. Nothing was changed"
+        "drafts and changes are turned off for {address}; check this bot's Mail access in ABridge. Nothing was changed"
       ),
     )
   }
@@ -88,9 +95,7 @@ impl MailError {
   pub(crate) fn send_disabled(address: &str) -> Self {
     Self::new(
       "account_send_disabled",
-      format!(
-        "sending is turned off for {address}; the user can turn on \"Allow sending\" for this account in ABridge's Settings > Mail. Nothing was sent"
-      ),
+      format!("sending is turned off for {address}; check this bot's Mail access in ABridge. Nothing was sent"),
     )
   }
 

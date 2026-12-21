@@ -97,6 +97,8 @@ fn render_pdf(provider: &dyn ProviderBridge, html: &str, remote_images: bool) ->
     provider: "webkit".into(),
     operation: "render_pdf".into(),
     payload_json: json!({ "html": html, "allow_remote_images": remote_images }).to_string(),
+    reminder_list_ids: None,
+    calendar_ids: None,
   });
   let failed = |detail: &str| {
     MailError::new(

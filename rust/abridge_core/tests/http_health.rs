@@ -8,7 +8,7 @@ fn config_on_port(host: &str, port: u16) -> ServerConfig {
   ServerConfig {
     host: host.into(),
     port,
-    bearer_token: "test-token".into(),
+    bots: support::bots("test-token"),
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {
       name: "eventkit".into(),

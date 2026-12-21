@@ -82,7 +82,7 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
         switch request.provider {
         case "eventkit":
             return Self.performOnMainActor { [makeEventKitProvider] in
-                let provider = makeEventKitProvider()
+                let provider = makeEventKitProvider().scoped(for: request)
                 return provider.handle(operation: request.operation, payloadJson: request.payloadJson)
             }
         case "contacts":

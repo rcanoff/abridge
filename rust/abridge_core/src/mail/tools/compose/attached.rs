@@ -15,7 +15,7 @@ pub(super) fn messages(runtime: &MailRuntime, identifiers: &[String]) -> MailRes
   let limits = Limits::default();
   let mut files = Vec::with_capacity(identifiers.len());
   for text in identifiers {
-    let (account, row) = ident::resolve(runtime, IdKind::Message, text)?;
+    let (account, row) = ident::resolve_source(runtime, IdKind::Message, text)?;
     let detail = account.message_detail(row)?;
     let bytes = account.fetch_raw(row, limits.max_message_bytes)?;
     files.push(OutgoingAttachment {
@@ -31,7 +31,7 @@ pub(super) fn messages(runtime: &MailRuntime, identifiers: &[String]) -> MailRes
 pub(super) fn attachments(runtime: &MailRuntime, identifiers: &[String]) -> MailResult<Vec<OutgoingAttachment>> {
   let mut files = Vec::with_capacity(identifiers.len());
   for text in identifiers {
-    let (account, row) = ident::resolve(runtime, IdKind::Attachment, text)?;
+    let (account, row) = ident::resolve_source(runtime, IdKind::Attachment, text)?;
     let attachment = account.fetch_attachment(row)?;
     let bytes = attachment.bytes.ok_or_else(|| {
       MailError::new(

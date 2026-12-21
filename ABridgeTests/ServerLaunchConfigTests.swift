@@ -7,13 +7,16 @@ struct ServerLaunchConfigTests {
     private func signature(
         accounts: [MailAccount],
         configs: [MailAccountConfig],
-        fingerprinter: MailSecretsFingerprinter
+        fingerprinter: MailSecretsFingerprinter,
+        bots: [BotAccess] = [BotAccess(
+            botId: "test", bearerToken: "token", toolNames: ["mail_list_accounts"],
+            reminderListIds: nil, calendarIds: nil, mailAccountTools: ["jpark001": ["mail_list_accounts"]]
+        )]
     ) -> ServerLaunchSignature {
         ServerLaunchSignature(
             host: "127.0.0.1",
             port: 3020,
-            bearerToken: "token",
-            capabilities: ["diagnostics.read", "mail.read"],
+            bots: bots,
             mailAccounts: accounts,
             mailSecretsFingerprint: fingerprinter.fingerprint(configs)
         )
@@ -23,8 +26,7 @@ struct ServerLaunchConfigTests {
     func mailAccountConfigsReadSecretsFromTheCredentialStore() throws {
         let credentials = MockMailCredentialStore()
         try credentials.savePassword(MailTestSupport.password, for: "jpark001")
-        var account = MailTestSupport.account()
-        account.allowSend = true
+        let account = MailTestSupport.account()
 
         let launch = ServerLaunchConfig.mailLaunchAccounts(for: [account], credentials: credentials)
         let configs = launch.configs
@@ -37,8 +39,6 @@ struct ServerLaunchConfigTests {
         #expect(config.databaseKey == credentials.storedDatabaseKey(for: "jpark001"))
         #expect(config.databaseKey.count == 64)
         #expect(config.smtpSecurity == .startTls)
-        #expect(config.allowSend)
-        #expect(!config.allowWrite)
     }
 
     @Test
@@ -110,14 +110,31 @@ struct ServerLaunchConfigTests {
     }
 
     @Test
-    func mailCapabilitiesAreDroppedOnlyWhenNoAccountIsUsable() {
-        let requested = ["diagnostics.read", "eventkit.reminders.read", "mail.read", "mail.send"]
-
-        #expect(ServerLaunchConfig.capabilities(requested, usableMailAccounts: 1) == requested)
-        #expect(
-            ServerLaunchConfig.capabilities(requested, usableMailAccounts: 0)
-                == ["diagnostics.read", "eventkit.reminders.read"]
+    func unavailableMailNeverProvidesToolsToABotOrTheCapabilityUnion() throws {
+        let credentials = MockMailCredentialStore()
+        try credentials.savePassword(MailTestSupport.password, for: "jpark001")
+        let unavailable = MailTestSupport.account(identifier: "missing1", address: "missing@example.com")
+        let accounts = [MailTestSupport.account(), unavailable]
+        let launch = ServerLaunchConfig.mailLaunchAccounts(for: accounts, credentials: credentials)
+        let tools = ["mapkit_search_places", "mail_list_accounts", "mail_create_draft", "mail_send_message"]
+        let scoped = BotAccess(
+            botId: "first", bearerToken: "first", toolNames: tools, reminderListIds: nil, calendarIds: nil,
+            mailAccountTools: ["missing1": ["mail_list_accounts", "mail_create_draft", "mail_send_message"]]
         )
+        var all = scoped
+        all.botId = "second"
+        all.bearerToken = "second"
+        all.mailAccountTools["jpark001"] = ["mail_list_accounts"]
+
+        let bots = launch.restrictingMail(in: [scoped, all])
+        #expect(bots.first?.toolNames == ["mapkit_search_places"])
+        #expect(bots.first?.mailAccountTools == [:])
+        #expect(bots.last?.mailAccountTools == ["jpark001": ["mail_list_accounts"]])
+        #expect(bots.last?.toolNames == ["mapkit_search_places", "mail_list_accounts"])
+        #expect(BotPolicy.capabilities(for: bots).sorted() == ["mail.read", "mapkit.search"])
+
+        let empty = ServerLaunchConfig.mailLaunchAccounts(for: [unavailable], credentials: credentials)
+        #expect(empty.restrictingMail(in: [all]).first?.toolNames == ["mapkit_search_places"])
     }
 
     @Test
@@ -135,9 +152,52 @@ struct ServerLaunchConfigTests {
         )
 
         #expect(config.enabledProviders.contains(ProviderConfig(name: "mail", enabled: true)))
-        #expect(config.enabledCapabilities == ["diagnostics.read", "mail.read"])
+        #expect(config.enabledCapabilities == ["mail.read"])
+        let bot = try #require(config.bots.first)
+        #expect(bot.botId == "test")
+        #expect(bot.bearerToken == "token")
+        #expect(bot.toolNames == ["mail_list_accounts"])
+        #expect(bot.mailAccountTools == ["jpark001": ["mail_list_accounts"]])
         #expect(config.mailAccounts == configs)
         #expect(config.mailDataDir == "/tmp/ABridgeTests/Mail")
+    }
+
+    @Test
+    func scopedOperationsDetermineRuntimeGuardsAndRestartEvenWithIdenticalToolNames() throws {
+        let credentials = MockMailCredentialStore()
+        let writer = MailTestSupport.account()
+        let sender = MailTestSupport.account(identifier: "sender01", address: "sender@example.com")
+        var reader = MailTestSupport.account(identifier: "reader01", address: "reader@example.com")
+        reader.allowWrite = true
+        reader.allowSend = true
+        let accounts = [writer, sender, reader]
+        for account in accounts {
+            try credentials.savePassword(MailTestSupport.password, for: account.id)
+        }
+        let launch = ServerLaunchConfig.mailLaunchAccounts(for: accounts, credentials: credentials)
+        let fingerprint = MailSecretsFingerprinter()
+        var bot = BotAccess(
+            botId: "first", bearerToken: "first", toolNames: ["mail_create_draft", "mail_send_draft"],
+            reminderListIds: nil, calendarIds: nil,
+            mailAccountTools: [writer.id: ["mail_create_draft"], sender.id: ["mail_send_draft"]]
+        )
+        let other = BotAccess(
+            botId: "second", bearerToken: "second", toolNames: ["mail_get_message"],
+            reminderListIds: nil, calendarIds: nil, mailAccountTools: [reader.id: ["mail_get_message"]]
+        )
+        let first = signature(
+            accounts: accounts, configs: launch.configs, fingerprinter: fingerprint, bots: [bot, other]
+        )
+        let config = ServerLaunchConfig.makeServerConfig(
+            signature: first, appVersion: "1.0", mailAccounts: launch.configs, mailDataDir: "/tmp/ABridgeTests/Mail"
+        )
+        #expect(config.mailAccounts.map(\.allowWrite) == [true, false, false])
+        #expect(config.mailAccounts.map(\.allowSend) == [false, true, false])
+        bot.mailAccountTools = [sender.id: ["mail_create_draft"], writer.id: ["mail_send_draft"]]
+        let next = signature(
+            accounts: accounts, configs: launch.configs, fingerprinter: fingerprint, bots: [bot, other]
+        )
+        #expect(first != next)
     }
 
     @Test
@@ -163,7 +223,7 @@ struct ServerLaunchConfigTests {
     func accountSettingChangeChangesTheSignature() {
         let fingerprinter = MailSecretsFingerprinter()
         var toggled = MailTestSupport.account()
-        toggled.allowWrite = true
+        toggled.displayName = "Work"
 
         #expect(
             signature(accounts: [MailTestSupport.account()], configs: [], fingerprinter: fingerprinter)

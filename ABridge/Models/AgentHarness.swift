@@ -45,10 +45,6 @@ enum AgentHarness: String, CaseIterable, Identifiable {
             : "Adds ABridge to \(label) for all projects."
     }
 
-    func hasConnected(in clients: [ClientHandshake], after count: UInt64) -> Bool {
-        clients.contains { $0.clientId == rawValue && $0.count > count }
-    }
-
     /// The command that adds the server at `endpoint` (such as `http://127.0.0.1:3020/mcp`), taking `token`.
     func setup(endpoint: String, token: String) -> String {
         let name = Self.serverName

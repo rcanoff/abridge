@@ -1,17 +1,19 @@
 import Foundation
 
-struct ServerOperationError: Error, Equatable {
+struct ServerOperationError: LocalizedError, Equatable {
     let message: String
+
+    var errorDescription: String? {
+        message
+    }
 }
 
 actor ServerService: ServerServing {
     private var handle: ServerHandle?
     private var currentSignature: ServerLaunchSignature?
-    private var currentBearerToken: String?
     private var hasInitializedLogging = false
     private var activity = ActivityHistory()
 
-    private var tokenStore: any BearerTokenStoring
     private let mailCredentials: any MailCredentialStoring
     private let mailDataDir: String
     private let fingerprinter = MailSecretsFingerprinter()
@@ -19,18 +21,11 @@ actor ServerService: ServerServing {
     private var unavailableMailIdentifiers: Set<String> = []
 
     init(
-        tokenStore: any BearerTokenStoring = KeychainService(),
         mailCredentials: any MailCredentialStoring = MailKeychainCredentialStore(),
         mailDataDir: String = MailDataDirectory.path
     ) {
-        self.tokenStore = tokenStore
         self.mailCredentials = mailCredentials
         self.mailDataDir = mailDataDir
-    }
-
-    func replaceTokenStore(_ store: any BearerTokenStoring) async {
-        tokenStore = store
-        currentBearerToken = nil
     }
 
     func refreshStatus() async -> ServerRunState {
@@ -47,27 +42,12 @@ actor ServerService: ServerServing {
         return status.running ? .running : .stopped
     }
 
-    func loadBearerToken() async throws -> String {
-        do {
-            return try tokenStore.loadOrCreateBearerToken()
-        } catch let error as KeychainError {
-            throw ServerOperationError(message: "Failed to load bearer token: \(error.message)")
-        } catch let error as FileBearerTokenError {
-            throw ServerOperationError(message: "Failed to load bearer token: \(error.message)")
-        }
-    }
-
-    func activeBearerToken() async -> String? {
-        currentBearerToken
-    }
-
     func start(host: String, request: ServerLaunchRequest) async throws {
         if !hasInitializedLogging {
             initLogging()
             hasInitializedLogging = true
         }
 
-        let token = try await loadBearerToken()
         // Secrets stay in this local only until `createServer` has copied them into Rust.
         var launch = ServerLaunchConfig.mailLaunchAccounts(for: request.accounts, credentials: mailCredentials)
         defer { launch.configs.removeAll() }
@@ -75,11 +55,7 @@ actor ServerService: ServerServing {
         let signature = ServerLaunchSignature(
             host: host,
             port: request.port,
-            bearerToken: token,
-            capabilities: ServerLaunchConfig.capabilities(
-                request.capabilities,
-                usableMailAccounts: launch.configs.count
-            ),
+            bots: launch.restrictingMail(in: request.bots),
             mailAccounts: request.accounts,
             mailSecretsFingerprint: fingerprinter.fingerprint(launch.configs)
         )
@@ -89,9 +65,6 @@ actor ServerService: ServerServing {
         }
 
         if handle == nil {
-            let providerBridge = await MainActor.run {
-                AppleProviderBridge(eventKitProvider: LiveEventKitEnvironment.provider(sharing: request.calendarScope))
-            }
             let config = ServerLaunchConfig.makeServerConfig(
                 signature: signature,
                 // MCP clients see the app's marketing version as serverInfo.version.
@@ -100,7 +73,7 @@ actor ServerService: ServerServing {
                 mailDataDir: mailDataDir
             )
             do {
-                handle = try createServer(config: config, provider: providerBridge)
+                handle = try createServer(config: config, provider: AppleProviderBridge())
             } catch let error as CoreError {
                 throw ServerOperationError(message: ServerService.userMessage(for: error))
             }
@@ -111,61 +84,33 @@ actor ServerService: ServerServing {
             throw ServerOperationError(message: ServerService.userMessage(for: .StateUnavailable))
         }
 
-        try bind(handle, token: token, logging: request.logging)
+        try bind(handle, logging: request.logging)
     }
 
-    private func bind(_ handle: ServerHandle, token: String, logging: Bool) throws {
+    private func bind(_ handle: ServerHandle, logging: Bool) throws {
         handle.setUsageLoggingEnabled(enabled: logging)
         do {
             try startServer(handle: handle)
-            currentBearerToken = token
         } catch let error as CoreError {
             activity.archive(handle.usageAuditEntries())
             self.handle = nil
             currentSignature = nil
-            currentBearerToken = nil
             throw ServerOperationError(message: ServerService.userMessage(for: error))
         }
     }
 
     func stop() async throws {
         guard let handle else { return }
-        try retire(handle)
-        activity.archive(handle.usageAuditEntries())
-    }
-
-    private func retire(_ handle: ServerHandle) throws {
+        // Even a failed stop must release the old credential snapshot and its Rust handle.
+        defer {
+            activity.archive(handle.usageAuditEntries())
+            self.handle = nil
+            currentSignature = nil
+        }
         do {
             try stopServer(handle: handle)
         } catch let error as CoreError {
             throw ServerOperationError(message: ServerService.userMessage(for: error))
-        }
-
-        self.handle = nil
-        currentSignature = nil
-        currentBearerToken = nil
-    }
-
-    func resetBearerToken() async throws -> String {
-        let previous = handle
-        if let previous { try retire(previous) }
-        var succeeded = false
-        defer {
-            if let previous {
-                previous.recordApiKeyRotation(success: succeeded)
-                activity.archive(previous.usageAuditEntries())
-            }
-        }
-
-        do {
-            let token = try tokenStore.rotateBearerToken()
-            succeeded = true
-            currentBearerToken = token
-            return token
-        } catch let error as KeychainError {
-            throw ServerOperationError(message: "Failed to reset bearer token: \(error.message)")
-        } catch let error as FileBearerTokenError {
-            throw ServerOperationError(message: "Failed to reset bearer token: \(error.message)")
         }
     }
 

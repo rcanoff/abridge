@@ -52,13 +52,9 @@ impl Context<'_> {
   }
 }
 
-/// Contact names are looked up only when the caller may read contacts: the `contacts.read` capability is enabled
-/// and the contacts provider is enabled. Otherwise every person is a bare `handle`.
-pub fn contact_names_allowed(enabled_capabilities: &[String], contacts_provider_enabled: bool) -> bool {
-  contacts_provider_enabled
-    && enabled_capabilities
-      .iter()
-      .any(|capability| capability == crate::capabilities::CONTACTS_READ)
+/// Other Contacts reads (for example one card by ID) do not authorize a directory lookup.
+pub fn contact_names_allowed(listed: &[&str]) -> bool {
+  listed.contains(&crate::tools::TOOL_LIST_CONTACTS)
 }
 
 pub fn call(operation: &str, arguments: &Value, ctx: &Context<'_>) -> Result<ToolOutput, MessagesError> {

@@ -3,92 +3,103 @@ import Foundation
 import Testing
 
 @Suite("SettingsStoreKeychainStorage")
+@MainActor
 struct SettingsStoreKeychainStorageTests {
-    @MainActor
+    private let source = MockBearerTokenStore()
+    private let destination = MockBearerTokenStore()
+    private let mock = MockServerService()
+
     private func makeSettingsStore(
-        appSettings: AppSettings,
-        serverStore: ServerStore,
-        migrateTokenStorage: @escaping @Sendable (Bool, Bool) throws -> Void = { _, _ in }
-    ) -> SettingsStore {
-        TestStores.settingsStore(
+        destination: any BearerTokenPersisting
+    ) throws -> SettingsStore {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        let appSettings = AppSettings(defaults: defaults)
+        let bots = BotStore(settings: appSettings, calendars: nil, storage: source)
+        return TestStores.settingsStore(
             appSettings: appSettings,
-            serverStore: serverStore,
-            permissionService: MockRemindersPermissionService(),
-            eventsPermissionService: MockEventsPermissionService(),
-            migrateTokenStorage: migrateTokenStorage
+            serverStore: ServerStore(serverService: mock),
+            bots: bots,
+            makeStorage: { [source] useKeychain in useKeychain ? source : destination }
         )
     }
 
     @Test
-    @MainActor
-    func applyKeychainStorageChangeRestartsRunningServer() async throws {
-        let suiteName = "SettingsStoreKeychainStorageTests.restart"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.useKeychainForAPIKey = true
+    func migrationMovesTheWholeRecordAndRedirectsSubsequentSaves() async throws {
+        let settings = try makeSettingsStore(destination: destination)
+        let bot = TestStores.bot(.mapkit, ["mapkit_search_places"])
+        let revoked = BotProfile(name: "Revoked", client: "custom", token: nil)
+        try await settings.saveBots([bot, revoked])
+        await settings.applyMCPEnabledChange(true)
+        let record = try #require(try source.loadBearerToken())
 
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = makeSettingsStore(appSettings: appSettings, serverStore: serverStore)
+        await settings.applyKeychainStorageChange(false)
 
-        await settingsStore.applyKeychainStorageChange(false)
-
-        #expect(appSettings.useKeychainForAPIKey == false)
+        #expect(settings.appSettings.useKeychainForAPIKey == false)
+        #expect(try source.loadBearerToken() == nil)
+        #expect(try destination.loadBearerToken() == record)
+        #expect(await mock.activeBots.map(\.botId) == [bot.id])
         #expect(await mock.stopCallCount == 1)
         #expect(await mock.startCallCount == 2)
+        try await settings.saveBots([revoked])
+        #expect(try source.loadBearerToken() == nil)
+        let loaded = BotStore(settings: settings.appSettings, calendars: nil, storage: destination)
+        #expect(loaded.profiles.map(\.id) == [revoked.id])
+        #expect(loaded.profiles.first?.token == nil)
+        #expect(await mock.activeBots.isEmpty)
     }
 
     @Test
-    @MainActor
-    func applyKeychainStorageChangeLeavesServerRunningWhenMigrationFails() async throws {
-        let suiteName = "SettingsStoreKeychainStorageTests.migrationFailure"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = true
-        appSettings.useKeychainForAPIKey = true
+    func migrationFailurePreservesTheRunningServerAndOriginalStore() async throws {
+        let settings = try makeSettingsStore(destination: UnwritableBotStorage())
+        let bot = TestStores.bot(.mapkit, ["mapkit_search_places"])
+        try await settings.saveBots([bot])
+        await settings.applyMCPEnabledChange(true)
+        let record = try #require(try source.loadBearerToken())
 
-        let mock = MockServerService()
-        await mock.setRefreshResult(.running)
-        let serverStore = ServerStore(serverService: mock)
-        await serverStore.startServer(port: 3020, enabledCapabilities: [])
-        let settingsStore = makeSettingsStore(
-            appSettings: appSettings,
-            serverStore: serverStore,
-            migrateTokenStorage: { _, _ in
-                throw FileBearerTokenError(message: "migration failed")
-            }
-        )
+        await settings.applyKeychainStorageChange(false)
 
-        await settingsStore.applyKeychainStorageChange(false)
-
-        #expect(appSettings.useKeychainForAPIKey == true)
+        #expect(settings.appSettings.useKeychainForAPIKey)
+        #expect(settings.tokenStorageError != nil)
+        #expect(try source.loadBearerToken() == record)
         #expect(await mock.stopCallCount == 0)
-        #expect(serverStore.runState == .running)
+        #expect(settings.serverStore.runState == .running)
+        try await settings.saveBots([])
+        #expect(try source.loadBearerToken() != record)
     }
 
     @Test
-    @MainActor
-    func applyKeychainStorageChangePersistsWithoutRestartWhenServerStopped() async throws {
-        let suiteName = "SettingsStoreKeychainStorageTests.stopped"
-        let defaults = try #require(UserDefaults(suiteName: suiteName))
-        defaults.removePersistentDomain(forName: suiteName)
-        let appSettings = AppSettings(defaults: defaults)
-        appSettings.mcpEnabled = false
-        appSettings.useKeychainForAPIKey = true
-
-        let mock = MockServerService()
-        let serverStore = ServerStore(serverService: mock)
-        let settingsStore = makeSettingsStore(appSettings: appSettings, serverStore: serverStore)
-
-        await settingsStore.applyKeychainStorageChange(false)
-
-        #expect(appSettings.useKeychainForAPIKey == false)
+    func switchingWhileStoppedDoesNotStartTheServer() async throws {
+        let settings = try makeSettingsStore(destination: destination)
+        await settings.applyKeychainStorageChange(false)
+        #expect(settings.appSettings.useKeychainForAPIKey == false)
         #expect(await mock.stopCallCount == 0)
         #expect(await mock.startCallCount == 0)
+    }
+
+    @Test
+    func emptySourceCannotResurrectAnOldDestinationCredential() async throws {
+        let settings = try makeSettingsStore(destination: destination)
+        try destination.saveBearerToken("stale-secret")
+        await settings.applyKeychainStorageChange(false)
+        #expect(settings.appSettings.useKeychainForAPIKey)
+        #expect(settings.tokenStorageError != nil)
+        #expect(try destination.loadBearerToken() == "stale-secret")
+    }
+}
+
+struct UnwritableBotStorage: BearerTokenPersisting {
+    private let failure = KeychainError(message: "Storage unavailable")
+
+    func loadBearerToken() throws -> String? {
+        nil
+    }
+
+    func saveBearerToken(_: String) throws {
+        throw failure
+    }
+
+    func deleteBearerToken() throws {
+        throw failure
     }
 }

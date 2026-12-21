@@ -2,11 +2,10 @@ import Foundation
 import Observation
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case overview = "Overview"
-    case permissions = "Permissions"
-    case experimental = "Experimental"
-    case mail = "Mail"
-    case activity = "Activity"
+    case overview = "Bots"
+    case permissions = "macOS Access"
+    case mail = "Mail Accounts"
+    case activity = "All Activity"
     case mcp = "MCP Server"
     case general = "General"
 
@@ -22,59 +21,35 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 @Observable
 @MainActor
 final class SettingsStore {
-    var selectedTab: SettingsTab = .overview {
-        didSet { if selectedTab != oldValue { focusedProvider = nil } }
-    }
-
-    private(set) var focusedProvider: ProviderPermissionKind?
+    var selectedTab: SettingsTab = .overview
     private(set) var isPaused = false
-    private(set) var tokenResetNotice: String?
+    private(set) var tokenStorageError: String?
     private(set) var launchAtLoginError: String?
     private(set) var usageAuditEntries: [UsageAuditEntry] = []
 
     let appSettings: AppSettings
-
+    let bots: BotStore
     let serverStore: ServerStore
-    private let permissionService: any RemindersPermissionChecking
-    private let eventsPermissionService: any EventsPermissionChecking
-    private let contactsPermissionService: any ContactsPermissionChecking
-    private let locationPermissionService: any LocationPermissionChecking
-    private let fullDiskAccessService: any FullDiskAccessChecking
-    private let notesAutomationService: any AutomationChecking
-    private let messagesAutomationService: any AutomationChecking
+    private let appStore: AppStore
     private let launchAtLoginService: any LaunchAtLoginManaging
-    private let migrateTokenStorage: @Sendable (Bool, Bool) throws -> Void
+    private let makeStorage: (Bool) -> any BearerTokenPersisting
     private var didPerformLaunchRestore = false
     private var didPerformLaunchAtLoginReconcile = false
 
-    /// The Full Disk Access and Automation services have no defaults: their real checks touch TCC
-    /// and other apps, so every caller (tests included) picks them explicitly.
     init(
         appSettings: AppSettings,
         serverStore: ServerStore,
-        permissionService: any RemindersPermissionChecking = RemindersPermissionService(),
-        eventsPermissionService: any EventsPermissionChecking = EventsPermissionService(),
-        contactsPermissionService: any ContactsPermissionChecking = ContactsPermissionService(),
-        locationPermissionService: any LocationPermissionChecking = LocationPermissionService(),
-        fullDiskAccessService: any FullDiskAccessChecking,
-        notesAutomationService: any AutomationChecking,
-        messagesAutomationService: any AutomationChecking,
+        bots: BotStore,
+        appStore: AppStore,
         launchAtLoginService: any LaunchAtLoginManaging = SMAppLaunchAtLoginService(),
-        migrateTokenStorage: @escaping @Sendable (Bool, Bool) throws -> Void = { useKeychain, fromKeychainEnabled in
-            try BearerTokenMigrator.migrate(useKeychain: useKeychain, fromKeychainEnabled: fromKeychainEnabled)
-        }
+        makeStorage: @escaping (Bool) -> any BearerTokenPersisting = { BearerTokenStoreFactory.make(useKeychain: $0) }
     ) {
         self.appSettings = appSettings
         self.serverStore = serverStore
-        self.permissionService = permissionService
-        self.eventsPermissionService = eventsPermissionService
-        self.contactsPermissionService = contactsPermissionService
-        self.locationPermissionService = locationPermissionService
-        self.fullDiskAccessService = fullDiskAccessService
-        self.notesAutomationService = notesAutomationService
-        self.messagesAutomationService = messagesAutomationService
+        self.bots = bots
+        self.appStore = appStore
         self.launchAtLoginService = launchAtLoginService
-        self.migrateTokenStorage = migrateTokenStorage
+        self.makeStorage = makeStorage
     }
 
     var endpointURL: String {
@@ -83,7 +58,7 @@ final class SettingsStore {
 
     var canConfigureAgent: Bool {
         shouldRun && serverStore.runState == .running && serverStore.activePort == appSettings.mcpPort
-            && !serverStore.isStarting && serverStore.bearerToken != nil
+            && !serverStore.isStarting
     }
 
     private var shouldRun: Bool {
@@ -109,12 +84,6 @@ final class SettingsStore {
         }
     }
 
-    func reviewPermissions(for kind: ProviderPermissionKind? = nil) {
-        let experimental = kind?.isExperimental == true
-        selectedTab = experimental ? .experimental : .permissions
-        focusedProvider = experimental && !appSettings.experimentalFeaturesEnabled ? nil : kind
-    }
-
     func applyUsageLoggingChange(_ enabled: Bool) async {
         appSettings.usageLoggingEnabled = enabled
         await serverStore.setUsageLoggingEnabled(enabled)
@@ -122,17 +91,29 @@ final class SettingsStore {
 
     func applyKeychainStorageChange(_ useKeychain: Bool) async {
         guard useKeychain != appSettings.useKeychainForAPIKey, !serverStore.isStarting else { return }
-        let previousUseKeychain = appSettings.useKeychainForAPIKey
-
-        do {
-            try migrateTokenStorage(useKeychain, previousUseKeychain)
-        } catch {
+        tokenStorageError = nil
+        let source = makeStorage(appSettings.useKeychainForAPIKey)
+        let destination = makeStorage(useKeychain)
+        bots.useStorage(source)
+        guard bots.loadError == nil else {
+            tokenStorageError = bots.loadError
+            await disableStaleAccess()
             return
         }
-
+        do {
+            try BearerTokenMigrator.migrate(from: source, to: destination)
+        } catch {
+            tokenStorageError = "Couldn’t move the saved bots. Check credential storage and try again."
+            return
+        }
         appSettings.useKeychainForAPIKey = useKeychain
-        await serverStore.reconfigureTokenStore(useKeychain: useKeychain)
-        if serverStore.runState == .stopped { await serverStore.refreshBearerToken() }
+        bots.useStorage(destination)
+        if let error = bots.loadError {
+            tokenStorageError = error
+            await disableStaleAccess()
+        } else if serverStore.runState == .running {
+            await restartServer()
+        }
     }
 
     func refreshUsageAuditEntries() async {
@@ -152,9 +133,8 @@ final class SettingsStore {
     func applyMCPEnabledChange(_ enabled: Bool) async {
         appSettings.mcpEnabled = enabled
         isPaused = false
-        tokenResetNotice = nil
         if enabled {
-            await startWithCurrentAccess()
+            await refreshBotAccess()
         } else {
             await serverStore.stopServer()
         }
@@ -163,96 +143,65 @@ final class SettingsStore {
     func applyPortChange(_ port: UInt16) async {
         guard port > 0, port != appSettings.mcpPort else { return }
         appSettings.mcpPort = port
-        tokenResetNotice = nil
-        if shouldRun { await startWithCurrentAccess() }
+        await refreshBotAccess()
     }
 
-    func copyBearerToken() -> String? {
-        canConfigureAgent ? serverStore.bearerToken : nil
-    }
-
-    func resetBearerToken() async {
-        tokenResetNotice = nil
-        let wasRunning = serverStore.runState == .running
-        await serverStore.resetBearerToken(
-            port: appSettings.mcpPort,
-            enabledCapabilities: serverEnabledCapabilities,
-            mailAccounts: appSettings.mailAccounts,
-            restartIfRunning: shouldRun,
-            usageLoggingEnabled: appSettings.usageLoggingEnabled
-        )
-        guard serverStore.lastError == nil else { return }
-        tokenResetNotice = tokenResetNoticeMessage(
-            mcpEnabled: appSettings.mcpEnabled,
-            wasRunning: wasRunning
-        )
-    }
-
-    func applySavedCapabilities(
-        remindersAuthorized: Bool,
-        eventsAuthorized: Bool,
-        contactsAuthorized: Bool,
-        locationAuthorized: Bool,
-        fullDiskAccessGranted: Bool = false,
-        notesAutomationDenied: Bool = false,
-        messagesAutomationDenied: Bool = false
-    ) async {
-        tokenResetNotice = nil
+    func saveBots(_ profiles: [BotProfile]) async throws {
+        do {
+            try bots.replace(profiles)
+        } catch let error as BotStoreError where error == .saveFailed || error == .unavailable {
+            // A failed revocation must not leave the old key serving or restore it at next launch.
+            await disableStaleAccess()
+            throw error
+        }
         guard shouldRun else { return }
-
-        await serverStore.startServer(
-            port: appSettings.mcpPort,
-            enabledCapabilities: appSettings.serverEnabledMCPCapabilityIDs(
-                remindersAuthorized: remindersAuthorized,
-                eventsAuthorized: eventsAuthorized,
-                contactsAuthorized: contactsAuthorized,
-                locationAuthorized: locationAuthorized,
-                fullDiskAccessGranted: fullDiskAccessGranted,
-                notesAutomationDenied: notesAutomationDenied,
-                messagesAutomationDenied: messagesAutomationDenied
-            ),
-            mailAccounts: appSettings.mailAccounts,
-            usageLoggingEnabled: appSettings.usageLoggingEnabled
-        )
+        await refreshBotAccess()
+        if let message = serverStore.lastError {
+            throw ServerOperationError(message: message)
+        }
     }
 
-    /// Rebuilds the server after the mail account list, a switch, or a password changed.
+    private func disableStaleAccess() async {
+        appSettings.mcpEnabled = false
+        isPaused = false
+        await serverStore.stopServer()
+    }
+
+    func refreshBotAccess() async {
+        await startWithCurrentAccess(forceRestart: false)
+    }
+
+    /// Rebuilds the server after a mail account or its credentials change.
     /// Does nothing while MCP is off: the next start reads the current accounts.
     func applyMailAccountsChange() async {
-        tokenResetNotice = nil
         await restartServer()
     }
 
     func restartServer() async {
+        await startWithCurrentAccess(forceRestart: true)
+    }
+
+    private func startWithCurrentAccess(forceRestart: Bool) async {
         guard shouldRun else { return }
-
-        await serverStore.restartServer(
-            port: appSettings.mcpPort,
-            enabledCapabilities: serverEnabledCapabilities,
-            mailAccounts: appSettings.mailAccounts,
-            usageLoggingEnabled: appSettings.usageLoggingEnabled
-        )
-    }
-
-    private var serverEnabledCapabilities: [String] {
-        let experimental = appSettings.experimentalFeaturesEnabled
-        return appSettings.serverEnabledMCPCapabilityIDs(
-            remindersAuthorized: permissionService.currentStatus().grantsReadAccess,
-            eventsAuthorized: eventsPermissionService.currentStatus().grantsReadAccess,
-            contactsAuthorized: contactsPermissionService.currentStatus().grantsReadAccess,
-            locationAuthorized: locationPermissionService.currentStatus().grantsReadAccess,
-            fullDiskAccessGranted: experimental && fullDiskAccessService.currentStatus().grantsAccess,
-            notesAutomationDenied: !experimental || notesAutomationService.currentStatus() != .granted,
-            messagesAutomationDenied: !experimental || messagesAutomationService.currentStatus() != .granted
-        )
-    }
-
-    private func tokenResetNoticeMessage(mcpEnabled: Bool, wasRunning: Bool) -> String {
-        if mcpEnabled, wasRunning {
-            "Server restarted with a new token. Update your MCP client."
-        } else {
-            "Bearer token reset. Update your MCP client with the new token."
+        if bots.loadError != nil {
+            await disableStaleAccess()
+            return
         }
+        if !bots.profiles.isEmpty { appStore.refreshStatus() }
+        let grants = OSAccessGrantSnapshot(from: appStore)
+        let experimental = appSettings.experimentalFeaturesEnabled
+        let accounts = appSettings.mailAccounts
+        let access = bots.profiles.compactMap {
+            BotPolicy.access(for: $0, grants: grants, experimental: experimental, accounts: accounts)
+        }
+
+        await serverStore.startServer(
+            port: appSettings.mcpPort,
+            bots: access,
+            mailAccounts: accounts,
+            usageLoggingEnabled: appSettings.usageLoggingEnabled,
+            forceRestart: forceRestart
+        )
     }
 
     func applyLaunchAtLoginChange(_ enabled: Bool) async {
@@ -289,16 +238,6 @@ final class SettingsStore {
         guard !didPerformLaunchRestore else { return }
         didPerformLaunchRestore = true
 
-        guard shouldRun else { return }
-        await startWithCurrentAccess()
-    }
-
-    private func startWithCurrentAccess() async {
-        await serverStore.startServer(
-            port: appSettings.mcpPort,
-            enabledCapabilities: serverEnabledCapabilities,
-            mailAccounts: appSettings.mailAccounts,
-            usageLoggingEnabled: appSettings.usageLoggingEnabled
-        )
+        await refreshBotAccess()
     }
 }

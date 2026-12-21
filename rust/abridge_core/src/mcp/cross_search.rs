@@ -11,7 +11,6 @@ use std::thread;
 use serde_json::{Map, Value, json};
 
 use crate::agent_shape;
-use crate::capabilities;
 use crate::config::ProviderRequest;
 use crate::mail::MailRuntime;
 use crate::providers::ProviderBridge;
@@ -27,13 +26,21 @@ const EVENTKIT_CANDIDATE_PAGE: usize = 200;
 const MAIL_CANDIDATE_PAGE: usize = 100;
 /// Messages search rejects a limit above this.
 const MESSAGES_CANDIDATE_PAGE: usize = 100;
-const STORES: [&str; 5] = ["notes", "reminders", "events", "mail", "messages"];
+type SearchStore = (&'static str, &'static str);
+
+/// One mapping for discovery, the guide, and dispatch, in merge order.
+pub(super) const STORES: [SearchStore; 5] = [
+  (tools::TOOL_NOTES_SEARCH_NOTES, "notes"),
+  (TOOL_SEARCH_REMINDERS, "reminders"),
+  (TOOL_SEARCH_EVENTS, "events"),
+  (tools::TOOL_MAIL_SEARCH_MESSAGES, "mail"),
+  (tools::TOOL_MESSAGES_SEARCH_MESSAGES, "messages"),
+];
 
 /// Search the enabled stores. `Err` is an invalid argument, not a store failure.
 pub(super) fn search(
   arguments: &Value,
-  enabled_capabilities: &[String],
-  provider_enabled: impl Fn(&str) -> bool,
+  listed: &[&str],
   provider: &dyn ProviderBridge,
   notes_store: Option<&Path>,
   messages_store: Option<&Path>,
@@ -57,25 +64,15 @@ pub(super) fn search(
 
   let mut selected = Vec::new();
   let mut errors = Vec::new();
-  for store in requested {
-    let capability = store_capability(store);
-    if !enabled_capabilities.iter().any(|enabled| enabled == capability) {
+  for (tool, store) in requested {
+    if !listed.contains(&tool) {
       if explicit {
         errors.push(store_error(
           store,
           "capability_disabled",
-          format!("capability not enabled: {capability}"),
+          format!("search not enabled for {store}"),
         ));
       }
-      continue;
-    }
-    let provider_name = store_provider(store);
-    if !provider_enabled(provider_name) {
-      errors.push(store_error(
-        store,
-        "provider_disabled",
-        format!("provider not enabled: {provider_name}"),
-      ));
       continue;
     }
     selected.push(store);
@@ -89,7 +86,7 @@ pub(super) fn search(
     .unwrap_or_else(crate::messages::default_store_path);
   let messages_ctx = crate::messages::Context {
     provider: Some(provider),
-    contacts: crate::messages::contact_names_allowed(enabled_capabilities, provider_enabled("contacts")),
+    contacts: crate::messages::contact_names_allowed(listed),
     vision: false,
   };
   let notes_selected = selected.contains(&"notes");
@@ -190,7 +187,7 @@ fn collect(outcome: Option<Result<Vec<Value>, Value>>, order: u8, hits: &mut Vec
   }
 }
 
-fn requested_stores(arguments: &Value) -> Result<(Vec<&'static str>, bool), String> {
+fn requested_stores(arguments: &Value) -> Result<(Vec<SearchStore>, bool), String> {
   let Some(value) = arguments.get("stores") else {
     return Ok((STORES.to_vec(), false));
   };
@@ -205,7 +202,7 @@ fn requested_stores(arguments: &Value) -> Result<(Vec<&'static str>, bool), Stri
     let Some(name) = item.as_str() else {
       return Err("stores must be an array of notes, reminders, events, mail, or messages".into());
     };
-    let Some(store) = STORES.into_iter().find(|store| *store == name) else {
+    let Some(store) = STORES.into_iter().find(|(_, store)| *store == name) else {
       return Err(format!(
         "stores entry '{name}' must be notes, reminders, events, mail, or messages"
       ));
@@ -217,31 +214,11 @@ fn requested_stores(arguments: &Value) -> Result<(Vec<&'static str>, bool), Stri
   Ok((selected, true))
 }
 
-fn store_capability(store: &str) -> &'static str {
-  match store {
-    "notes" => capabilities::NOTES_SEARCH,
-    "reminders" => capabilities::EVENTKIT_REMINDERS_SEARCH,
-    "events" => capabilities::EVENTKIT_EVENTS_SEARCH,
-    "mail" => capabilities::MAIL_SEARCH,
-    "messages" => capabilities::MESSAGES_SEARCH,
-    _ => "abridge.search",
-  }
-}
-
-fn store_provider(store: &str) -> &'static str {
-  match store {
-    "notes" => "notes",
-    "mail" => "mail",
-    "messages" => "messages",
-    _ => "eventkit",
-  }
-}
-
 /// Merge order of equal scores: the order of `STORES`.
 fn store_order(store: &str) -> u8 {
   STORES
     .iter()
-    .position(|known| *known == store)
+    .position(|(_, known)| *known == store)
     .and_then(|index| u8::try_from(index).ok())
     .unwrap_or(u8::MAX)
 }
@@ -402,6 +379,8 @@ fn search_provider_page(
     provider: "eventkit".into(),
     operation: prepared.operation.clone(),
     payload_json: prepared.payload_json.clone(),
+    reminder_list_ids: None,
+    calendar_ids: None,
   });
   if !response.ok {
     return Err(provider_failure(store, response.error_json.as_deref()));
@@ -617,17 +596,11 @@ mod tests {
     }
   }
 
-  fn enabled_all() -> Vec<String> {
-    vec![
-      "notes.search".into(),
-      "eventkit.reminders.search".into(),
-      "eventkit.events.search".into(),
-    ]
-  }
-
-  fn providers_on(name: &str) -> bool {
-    name == "notes" || name == "eventkit"
-  }
+  const ENABLED: [&str; 3] = [
+    "notes_search_notes",
+    "eventkit_reminders_search_reminders",
+    "eventkit_events_search_events",
+  ];
 
   fn reminder(title: &str) -> Value {
     json!({
@@ -661,8 +634,7 @@ mod tests {
     );
     let found = search(
       &json!({ "query": "alpha unique" }),
-      &enabled_all(),
-      providers_on,
+      &ENABLED,
       &provider,
       Some(&path),
       None,
@@ -711,8 +683,7 @@ mod tests {
     );
     let found = search(
       &json!({ "query": "alpha unique", "stores": ["events"], "limit": 10 }),
-      &["eventkit.events.search".into()],
-      providers_on,
+      &["eventkit_events_search_events"],
       &provider,
       None,
       None,
@@ -752,8 +723,7 @@ mod tests {
     let provider = Scripted::ok(json!([reminder("Alpha Unique")]), json!([event("Alpha Unique", "")]));
     let found = search(
       &json!({ "query": "alpha unique", "stores": ["notes"] }),
-      &enabled_all(),
-      providers_on,
+      &ENABLED,
       &provider,
       Some(&path),
       None,
@@ -771,8 +741,7 @@ mod tests {
     let provider = Scripted::ok(json!([reminder("Alpha Unique")]), json!([event("Alpha Unique", "")]));
     let found = search(
       &json!({ "query": "alpha unique" }),
-      &["eventkit.events.search".into()],
-      providers_on,
+      &["eventkit_events_search_events"],
       &provider,
       Some(&path),
       None,
@@ -799,8 +768,7 @@ mod tests {
     };
     let found = search(
       &json!({ "query": "alpha unique" }),
-      &enabled_all(),
-      providers_on,
+      &ENABLED,
       &provider,
       Some(&path),
       None,
@@ -824,8 +792,7 @@ mod tests {
     let missing = std::env::temp_dir().join("abridge-cross-search-missing-note-store.sqlite");
     let found = search(
       &json!({ "query": "alpha unique" }),
-      &enabled_all(),
-      providers_on,
+      &ENABLED,
       &provider,
       Some(&missing),
       None,
@@ -837,18 +804,13 @@ mod tests {
     assert_eq!(found["store_errors"][0]["code"], "notes_store_not_found");
   }
 
-  fn messages_on(name: &str) -> bool {
-    name == "messages"
-  }
-
   #[test]
   fn searches_messages_with_compact_hits() {
     let store = crate::messages::test_sample_store();
     let provider = Scripted::ok(json!([]), json!([]));
     let found = search(
       &json!({ "query": "cabin" }),
-      &["messages.search".into()],
-      messages_on,
+      &["messages_search_messages"],
       &provider,
       None,
       Some(&store.path),
@@ -875,7 +837,7 @@ mod tests {
     assert!(
       found["store_notes"][0]["note"]
         .as_str()
-        .is_some_and(|note| note.contains("Contacts read is off"))
+        .is_some_and(|note| note.contains("cannot list contacts"))
     );
   }
 
@@ -899,17 +861,15 @@ mod tests {
   }
 
   #[test]
-  fn messages_names_need_the_contacts_read_capability() {
+  fn messages_names_need_list_contacts_even_in_aggregate_search() {
     let store = crate::messages::test_sample_store();
     let bridge = ContactsBridge {
       calls: Mutex::new(Vec::new()),
     };
-    let with_contacts_provider = |name: &str| name == "messages" || name == "contacts";
-    let run = |capabilities: Vec<String>| {
+    let run = |listed: &[&str]| {
       search(
         &json!({ "query": "cabin" }),
-        &capabilities,
-        with_contacts_provider,
+        listed,
         &bridge,
         None,
         Some(&store.path),
@@ -917,13 +877,13 @@ mod tests {
       )
       .expect("search")
     };
-    let off = run(vec!["messages.search".into()]);
+    let off = run(&["messages_search_messages", "contacts_get_contact"]);
     assert_eq!(off["items"][0]["from"], "rbrooks@example.com");
     assert!(
       bridge.calls.lock().expect("calls").is_empty(),
-      "no list_contacts without contacts.read"
+      "a sibling read cannot authorize list_contacts"
     );
-    let on = run(vec!["messages.search".into(), "contacts.read".into()]);
+    let on = run(&["messages_search_messages", "contacts_list_contacts"]);
     assert_eq!(on["items"][0]["from"], "Riley Brooks");
     assert!(on.get("store_notes").is_none(), "names resolved: no note");
     assert_eq!(
@@ -938,8 +898,7 @@ mod tests {
     let missing = std::env::temp_dir().join("abridge-cross-search-missing/Library/Messages/chat.db");
     let found = search(
       &json!({ "query": "cabin", "stores": ["messages"] }),
-      &["messages.search".into()],
-      messages_on,
+      &["messages_search_messages"],
       &provider,
       None,
       Some(&missing),
@@ -951,8 +910,7 @@ mod tests {
     assert_eq!(found["store_errors"][0]["code"], "messages_store_not_found");
     let unknown = search(
       &json!({ "query": "cabin", "stores": ["texts"] }),
-      &["messages.search".into()],
-      messages_on,
+      &["messages_search_messages"],
       &provider,
       None,
       None,
@@ -967,8 +925,7 @@ mod tests {
     let provider = Scripted::ok(json!([]), json!([]));
     let found = search(
       &json!({ "query": "alpha", "stores": ["notes", "events"] }),
-      &["eventkit.events.search".into()],
-      providers_on,
+      &["eventkit_events_search_events"],
       &provider,
       None,
       None,
@@ -986,8 +943,7 @@ mod tests {
     let arguments = json!({ "query": "alpha", "stores": ["events"] });
     search(
       &arguments,
-      &["eventkit.events.search".into()],
-      providers_on,
+      &["eventkit_events_search_events"],
       &provider,
       None,
       None,
@@ -1006,8 +962,7 @@ mod tests {
     let provider = Scripted::ok(json!([]), json!([]));
     let err = search(
       &json!({ "query": "alpha", "stores": [] }),
-      &enabled_all(),
-      providers_on,
+      &ENABLED,
       &provider,
       None,
       None,
@@ -1054,8 +1009,7 @@ mod tests {
     let run = |offset: usize, limit: u64| {
       let found = search(
         &json!({ "query": "alpha", "limit": limit, "offset": offset }),
-        &enabled_all(),
-        providers_on,
+        &ENABLED,
         &provider,
         Some(&path),
         None,
@@ -1096,8 +1050,7 @@ mod tests {
     let provider = Scripted::ok(json!([reminder("Alpha")]), json!([]));
     let found = search(
       &json!({ "query": "alpha", "stores": ["reminders"], "offset": 5 }),
-      &["eventkit.reminders.search".into()],
-      providers_on,
+      &["eventkit_reminders_search_reminders"],
       &provider,
       None,
       None,
@@ -1129,8 +1082,7 @@ mod tests {
     let provider = Scripted::ok(json!([]), json!([]));
     let err = search(
       &json!({ "query": "alpha", "offset": -1 }),
-      &enabled_all(),
-      providers_on,
+      &ENABLED,
       &provider,
       None,
       None,

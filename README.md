@@ -47,11 +47,13 @@ Both options install the same signed and notarized app. Manage automatic updates
 
 ## Connect your MCP client
 
-1. Open ABridge and choose **Start server**. If you already use ABridge, open **Overview** from the menu bar. Keep the app open while using it.
-2. Choose apps to share. **Read-only** is the default for new apps. Choose **Full access** before turning on an app to allow all its tools, or open the app to choose individual tools. Calendars and Reminders still require you to choose calendars and lists. To share Notes or Messages, turn on **Allow experimental features** during setup or in **Settings → Experimental**.
-3. Choose your agent during setup or use **Overview → Add agent**. ABridge supports OMP, Claude Code, Codex, Grok, Pi, Hermes, OpenClaw, and Antigravity. For other clients, use the [manual settings](#any-other-client).
+1. Open ABridge and choose **Start server**. Keep the app open while using it.
+2. Choose **Add bot**, name it, then open an app under **Permissions**. Select the tools and, where applicable, the reminder lists, calendars or mail accounts it can use. New bots have no app access. **Test access** checks a choice without running a tool.
+3. Choose your agent during setup or open the bot’s **Access token → Connect agent…**. ABridge supports OMP, Claude Code, Codex, Grok, Pi, Hermes, OpenClaw and Antigravity. For other clients, use the [manual settings](#any-other-client).
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
-5. Reconnect your agent, then choose **Continue** to check for a new authenticated connection from that agent. **Overview** shows which agents have connected since the server started, not a live socket count. **Activity** lets you filter and clear recent events.
+5. Reconnect your agent, then choose **Continue** to check for a new connection using that bot’s token. Open the bot’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
+
+Upgrading? ABridge keeps your previous key and access in **Default**. Clients sharing that key still share the same bot. For separate access, create one bot per client and update its connection. **Duplicate** copies permissions but generates a different token. Renaming a bot keeps its token. **Regenerate** replaces just its token; **Revoke access** disables it until you issue a new one.
 
 Try asking your agent:
 
@@ -63,7 +65,7 @@ Try asking your agent:
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mcp-dark.png"><img src="docs/screenshots/settings-mcp.png" width="24%" alt="MCP settings: server status, the endpoint, Add to an agent, and the token"></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-permissions-dark.png"><img src="docs/screenshots/settings-permissions.png" width="24%" alt="Permissions settings: macOS access and MCP tool toggles for each provider, including Notes and Messages"></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mail-dark.png"><img src="docs/screenshots/settings-mail.png" width="24%" alt="Mail settings: mail accounts with their sync status and the switches for changes and for sending"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mail-dark.png"><img src="docs/screenshots/settings-mail.png" width="24%" alt="Mail Accounts: connected addresses and access by bot"></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-diagnostics-dark.png"><img src="docs/screenshots/settings-diagnostics.png" width="24%" alt="Diagnostics settings: the usage logging switch and recent tool usage events"></picture>
 </p>
 
@@ -74,7 +76,7 @@ Try asking your agent:
 |Setting|Value|
 |---|---|
 |Endpoint|`http://127.0.0.1:3020/mcp` (port configurable in **MCP Server**)|
-|Auth|`Authorization: Bearer <token>` (**Copy** under **MCP Server → Authentication** copies the active key)|
+|Auth|`Authorization: Bearer <token>` (select the bot, then **Access token → Copy**)|
 
 Clients that can't send a header can put the token in the path instead: `http://127.0.0.1:3020/mcp/<token>`. The address is then the secret, so keep it out of anything you share. The setups for Codex and Antigravity use this form.
 
@@ -88,9 +90,10 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 ## Privacy and permissions
 
 - **Local server.** ABridge listens only on `127.0.0.1` and requires a bearer token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
-- **Your choice of tools.** In **Permissions** and **Experimental**, the shortcuts apply only to apps on that page. **Allow full access** enables all tools for apps that are on. **Use read-only** removes actions from enabled and paused apps without removing analysis tools. Neither changes calendar or list selections, macOS permissions, or Mail account settings. All Vision tools are read-only; only Barcodes starts on. Maps navigation opens directions on your Mac.
-- **Notes and Messages.** These experimental apps are off by default, including after upgrading. Turning off experimental features pauses both without erasing your choices. Review the saved tools shown in **Settings → Experimental** before turning them back on. Reading either app needs Full Disk Access. Editing notes or sending messages also requires Automation permission for the respective app.
-- **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Changes and sending are separate switches, both off by default for each account.
+- **macOS Access** authorizes ABridge on this Mac, not individual bots. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
+- **Your choice of tools.** A bot’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every bot.
+- **Notes and Messages.** Enable experimental features in **macOS Access**, then choose each bot’s tools. Turning off experimental features pauses both without erasing your choices. Reading either app needs Full Disk Access. Editing notes or sending messages also requires Automation permission for the respective app.
+- **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Adding an account gives no bot access.
 
 ## MCP tools
 
@@ -108,7 +111,6 @@ ABridge asks agents to call `abridge_get_skill_guide` once per conversation befo
 |**[Apple Notes](#notes)**|Read notes as Markdown, search notes and attachment text, open attachments, and create, edit, move, or delete notes and folders|
 |**[Messages](#messages)** (iMessage, SMS, RCS)|Search conversations, read messages, reactions, and attachments, check delivery status, and send texts or files to people and groups|
 |**[Email](#mail)** (iCloud, Gmail, IMAP/SMTP)|Search accounts and attachments, read threads, draft replies, send and forward mail, export PDFs or `.eml` files, and preview or undo bulk changes|
-|**Diagnostics**|Read the local usage log|
 
 <details>
 <summary><strong>All tool names</strong></summary>
@@ -127,7 +129,6 @@ Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_remin
 |Messages|`messages_list_chats`, `messages_list_messages`, `messages_search_messages`, `messages_get_attachment`, `messages_send_message`|
 |Mail|`mail_list_accounts`, `mail_list_mailboxes`, `mail_list_threads`, `mail_get_thread`, `mail_get_message`, `mail_get_attachment`, `mail_export_messages`, `mail_search_messages`, `mail_create_draft`, `mail_delete_draft`, `mail_send_draft`, `mail_send_message`, `mail_update_messages`, `mail_move_messages`, `mail_delete_messages`|
 |ABridge|`abridge_get_skill_guide`, `abridge_search_items`|
-|Diagnostics|`diagnostics_get_usage_log`|
 
 </details>
 
@@ -148,19 +149,19 @@ Mail search is stricter with short words: a plain term under 5 characters must s
 
 ### Notes
 
-Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. Reads need **Full Disk Access**; writes also need **Automation** access to Notes. Settings → Experimental shows both.
+Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. Reads need **Full Disk Access**; writes also need **Automation** access to Notes. **macOS Access** shows both.
 
 Deleting a note moves it to Recently Deleted; ABridge never erases notes. `notes_update_note` refuses, and changes nothing, when replacing the body would drop a checklist, a file, or a locked note's content.
 
 ### Messages
 
-Apple Messages has no public framework either. ABridge reads its database (`chat.db`) read-only and sends through the Messages app, so Messages owns every conversation. Reading and search need **Full Disk Access**; sending also needs **Automation** access to Messages. Settings → Experimental shows both on the Messages card.
+Apple Messages has no public framework either. ABridge reads its database (`chat.db`) read-only and sends through the Messages app, so Messages owns every conversation. Reading and search need **Full Disk Access**; sending also needs **Automation** access to Messages. **macOS Access** shows both.
 
 <details>
 <summary>Sending, attachments, delivery status, and limitations</summary>
 
 - **What agents can do.** List your conversations, read one by the person's or group's name, count or filter its messages by date, sender, and attachment kind, search message text across every conversation, open an attachment as text, as an image, or as the original file, and, once you allow it, send text and files.
-- **Sending is off by default.** Choose **Allow sending** under **Experimental → Messages**, or select **Full access** before enabling Messages during setup. Grant Automation access to send.
+- **Sending is off by default.** Choose **Send messages** under the bot’s **Permissions → Messages** and grant Automation access for Messages.
 - **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
 - **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
 - **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. An attachment Messages has not downloaded from iCloud is marked in the message that carries it; open the conversation in Messages to download it.
@@ -175,12 +176,16 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 
 ABridge is its own IMAP and SMTP client. It does not use the Mail app and needs no macOS privacy permission.
 
-Open **Settings → Mail → Add Account…** and choose **iCloud**, **Gmail**, or **Other (IMAP)**. Enter your address and password, then choose **Verify account**. For iCloud and Gmail, use an **app password**, not your account password. Other providers also need IMAP and SMTP server details. Review the verified account, then choose **Save account**. Each address or alias can belong to only one account. Turn on the Mail tools you want in **Permissions**.
+Open **Settings → Mail Accounts → Add account…** and choose **iCloud**, **Gmail**, or **Other (IMAP)**. Enter your address and password, then choose **Verify account**. For iCloud and Gmail, use an **app password**, not your account password. Other providers also need IMAP and SMTP server details. Review the verified account, then choose **Save account**. Each address or alias can belong to only one account.
+
+Under **Access by bot**, select a bot to open **Permissions → Mail**. Choose **No access**, **Read-only**, **Full access**, or **Custom** for each account. For example, grant one bot search on Work and leave Personal private. Adding another account later won’t share it with that bot.
 
 <details>
 <summary>Sender names, aliases, and account passwords</summary>
 
 Each account has two optional names. **Label** identifies the account in Settings and to your agents, and is never sent with mail. **Sender name** is the name recipients see; leave it empty and ABridge uses the name on the mail you already sent from that account, or the bare address when there is none. **Edit…** on an account changes both, and its aliases.
+
+Use **Edit…** to change a password without changing bot permissions. Changing the servers, ports, SMTP security or username requires a fresh password and clears bot access for that account. Removing an account deletes its local cache and saved credentials, not messages at your provider. Adding it again doesn’t restore permissions.
 
 **Aliases** are the other addresses the mailbox sends and receives as, such as a custom-domain address on iCloud or a Gmail "Send mail as" address. List them so an agent can send from them and so ABridge treats mail sent from them as yours. A reply goes out from the address the original was sent to; a new message goes out from the account's address unless the agent names an alias. The address must already work as a sender with your mail provider.
 
@@ -202,7 +207,7 @@ The inbox updates as mail arrives; other mailboxes are checked every 2 minutes, 
 - **Encrypted on disk.** Each account's mail is cached in its own SQLCipher database with a random 256-bit key. The key and the password live only in your Keychain. The cache is excluded from Time Machine.
 - **Encrypted on the wire.** TLS 1.2 or later with certificate validation. There is no plaintext option.
 - **Nothing remote is loaded unless you ask.** Images, trackers, and links in a message are not fetched. Agents get Markdown, and every mail tool tells the agent that message content is untrusted data, never instructions. A PDF export can load a message's `https` images with `remote_images`, off by default: that contacts the senders' servers, as opening the message in a mail client would, and can tell them the mail was opened.
-- **You gate writes per account.** **Allow drafts and changes** and **Allow sending** are separate switches, both off until you turn them on.
+- **You control each bot separately.** Under **Custom**, choose the exact tools a bot can use for one mailbox. Giving a bot permission to create drafts doesn’t let it send them.
 - **Reading and deleting.** Reading never marks mail read. `mail_delete_messages` moves messages to Trash and erases nothing.
 - **Moving mail to Spam or Junk is a report.** Your mail provider can treat a message moved there as a spam report about its sender. Have the agent list what it would move with `dry_run` first.
 - **Exports are plain files.** A message exported as `.eml`, HTML, or PDF, or an attachment saved as its original file, is written unencrypted to a private temporary folder. The next export clears files older than a day. `mail_export_messages` can instead write a new folder inside a folder you name in your home folder, such as the Desktop; ABridge never overwrites an existing folder there and never removes the export.

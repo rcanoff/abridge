@@ -5,17 +5,19 @@ protocol ABridgeAppStoreMaking: Sendable {
 }
 
 struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
+    var loadCredentials = true
+
     @MainActor
     func makeStores() -> ABridgeAppBootstrap.Stores {
         let appSettings = AppSettings()
         let mailCredentials = MailKeychainCredentialStore()
-        let serverStore = ServerStore(
-            serverService: ServerService(
-                tokenStore: BearerTokenStoreFactory.make(useKeychain: appSettings.useKeychainForAPIKey),
-                mailCredentials: mailCredentials
-            ),
-            calendarSharingStore: LiveEventKitEnvironment.calendarSharingStore
-        )
+        let serverStore = ServerStore(serverService: ServerService(mailCredentials: mailCredentials))
+        let calendars = LiveEventKitEnvironment.calendarSharingStore
+        let bots = loadCredentials ? BotStore(
+            settings: appSettings,
+            calendars: calendars,
+            storage: BearerTokenStoreFactory.make(useKeychain: appSettings.useKeychainForAPIKey)
+        ) : BotStore(profiles: [])
         let permissionService = RemindersPermissionService()
         let eventsPermissionService = EventsPermissionService()
         let contactsPermissionService = ContactsPermissionService()
@@ -36,22 +38,14 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
         )
         let settingsStore = SettingsStore(
             appSettings: appSettings, serverStore: serverStore,
-            permissionService: permissionService,
-            eventsPermissionService: eventsPermissionService,
-            contactsPermissionService: contactsPermissionService,
-            locationPermissionService: locationPermissionService,
-            fullDiskAccessService: fullDiskAccessService,
-            notesAutomationService: notesAutomationService,
-            messagesAutomationService: messagesAutomationService
+            bots: bots, appStore: store
         )
         return ABridgeAppBootstrap.Stores(
             appSettings: appSettings,
             serverStore: serverStore,
             store: store,
-            permissionsStore: PermissionsStore(appSettings: appSettings, serverStore: serverStore),
             settingsStore: settingsStore,
-            // Each server generation gets an immutable snapshot of the picker’s current selection.
-            calendarSharingStore: LiveEventKitEnvironment.calendarSharingStore,
+            calendarSharingStore: calendars,
             mailAccountsStore: MailAccountsStore(
                 appSettings: appSettings,
                 settingsStore: settingsStore,

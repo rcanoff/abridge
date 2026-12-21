@@ -1,6 +1,7 @@
 //! The mail write tools end to end against the fake IMAP/SMTP server: drafts, replies, forwards, sending, batch
 //! writes, argument rules, and account permissions.
 
+mod bot_scope;
 mod draft;
 
 use std::sync::Arc;
@@ -406,12 +407,12 @@ fn permissions_refuse_with_nothing_sent() {
     .call("send_message", json!({ "to": [RILEY], "subject": "Hi", "body": "x" }))
     .unwrap_err();
   assert_eq!(send.code, "account_send_disabled");
-  assert!(send.message.contains("Allow sending") && send.message.contains("Nothing was sent"));
+  assert!(send.message.contains("Nothing was sent"));
   let draft = env
     .call("create_draft", json!({ "to": [RILEY], "subject": "Hi", "body": "x" }))
     .unwrap_err();
   assert_eq!(draft.code, "account_write_disabled");
-  assert!(draft.message.contains("Allow drafts and changes"));
+  assert!(draft.message.contains("Nothing was changed"));
   let flags = env
     .call(
       "update_messages",

@@ -97,12 +97,13 @@ struct MailAccountPresetTests {
         let (settings, _) = MailTestSupport.isolatedSettings("MailAccountPresetTests.gmailFailure")
         let core = MockMailCoreService()
         core.verification = MailAccountVerification(ok: false, code: "auth_failed", message: nil)
+        let server = ServerStore(serverService: MockServerService())
         let store = MailAccountsStore(
             appSettings: settings,
+            settingsStore: TestStores.settingsStore(appSettings: settings, serverStore: server),
+            serverStore: server,
             credentials: MockMailCredentialStore(),
-            core: core,
-            fetchStatuses: { [] },
-            applyAccountsChange: {}
+            core: core
         )
         var draft = MailTestSupport.iCloudDraft(address: "jpark@gmail.com")
         draft.preset = .gmail
@@ -115,14 +116,40 @@ struct MailAccountPresetTests {
     }
 
     @Test
-    func existingAccountsKeepTheirSettings() {
+    func customLoginOnPresetServersRoundTripsWithoutChangingTheConnection() throws {
         var custom = MailTestSupport.account()
         custom.imapHost = "imap.gmail.com"
         custom.smtpHost = "smtp.gmail.com"
         custom.username = "jpark"
 
-        #expect(MailAccountPreset.matching(custom) == .gmail)
-        #expect(custom.username == "jpark")
+        let draft = MailAccountDraft(account: custom)
+        #expect(draft.preset == .custom)
+        #expect(draft.changesConnection(from: custom) == false)
+        #expect(try draft.account(identifier: custom.id).get() == custom)
         #expect(MailAccountPreset.matching(MailTestSupport.account()) == .iCloud)
+    }
+
+    @Test
+    func customPortsAndSecurityAreNotReplacedByPresetDefaults() throws {
+        var custom = MailTestSupport.account()
+        custom.smtpPort = 465
+        custom.smtpSecurity = .implicitTLS
+        let draft = MailAccountDraft(account: custom)
+        #expect(draft.preset == .custom)
+        #expect(draft.username.isEmpty)
+        #expect(draft.changesConnection(from: custom) == false)
+        #expect(try draft.account(identifier: custom.id).get() == custom)
+    }
+
+    @Test
+    func equivalentCustomSettingsDoNotRequireNewAccess() {
+        let original = MailTestSupport.account()
+        var draft = MailAccountDraft(account: original)
+        draft.preset = .custom
+        draft.username = " \(original.address) "
+        draft.smtpPort = " 587 "
+        draft.imapHost = " \(original.imapHost) "
+        draft.aliases = ["unresolved"]
+        #expect(draft.changesConnection(from: original) == false)
     }
 }

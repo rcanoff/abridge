@@ -2,23 +2,26 @@
 //! the content's signature, else the extension (the shared `attachment::sniff`).
 
 use std::io::Read;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 use abridge_mail_content::OutgoingAttachment;
 
 use super::NOTHING;
 use crate::mail::error::{MailError, MailResult};
+use crate::mail::runtime::MailRuntime;
+use crate::mail::tools::export_dest;
 
 /// Largest single attached file, and the most every attachment of one message may add up to: base64 makes it about
 /// 24 MiB, under the 25 MiB outgoing limit.
 pub(super) const MAX_ATTACHMENT_BYTES: u64 = 18 * 1024 * 1024;
 
 /// Reads the files to attach, each at most [`MAX_ATTACHMENT_BYTES`]; stops reading once they add up to more.
-pub(super) fn read_attachments(paths: &[String]) -> MailResult<Vec<OutgoingAttachment>> {
+pub(super) fn read_attachments(runtime: &MailRuntime, paths: &[String]) -> MailResult<Vec<OutgoingAttachment>> {
   let mut total = 0u64;
   let mut attachments = Vec::with_capacity(paths.len());
   for text in paths {
-    let attachment = read_attachment(text)?;
+    let attachment = read_attachment(runtime, text)?;
     total += attachment.bytes.len() as u64;
     attachments.push(attachment);
     if total > MAX_ATTACHMENT_BYTES {
@@ -28,7 +31,7 @@ pub(super) fn read_attachments(paths: &[String]) -> MailResult<Vec<OutgoingAttac
   Ok(attachments)
 }
 
-fn read_attachment(text: &str) -> MailResult<OutgoingAttachment> {
+fn read_attachment(runtime: &MailRuntime, text: &str) -> MailResult<OutgoingAttachment> {
   let path = Path::new(text);
   let unreadable = |reason: &dyn std::fmt::Display| {
     MailError::new(
@@ -41,7 +44,17 @@ fn read_attachment(text: &str) -> MailResult<OutgoingAttachment> {
   if !path.is_absolute() {
     return Err(unreadable(&"not an absolute path"));
   }
+  // Check the resolved target, not a caller-controlled symlink. Bind the decision to the opened file.
   let file = crate::private_dir::open_regular(path).map_err(|error| unreadable(&error))?;
+  let opened = file.metadata().map_err(|error| unreadable(&error))?;
+  let resolved = path.canonicalize().map_err(|error| unreadable(&error))?;
+  if !export_dest::may_attach(runtime, &resolved) {
+    return Err(unreadable(&"private ABridge file"));
+  }
+  let expected = resolved.metadata().map_err(|error| unreadable(&error))?;
+  if opened.nlink() != 1 || (opened.dev(), opened.ino()) != (expected.dev(), expected.ino()) {
+    return Err(unreadable(&"file changed or has multiple hard links"));
+  }
   let too_large = || {
     MailError::new(
       "attachment_too_large",
@@ -51,7 +64,7 @@ fn read_attachment(text: &str) -> MailResult<OutgoingAttachment> {
       ),
     )
   };
-  if file.metadata().map_err(|error| unreadable(&error))?.len() > MAX_ATTACHMENT_BYTES {
+  if opened.len() > MAX_ATTACHMENT_BYTES {
     return Err(too_large());
   }
   let mut bytes = Vec::new();

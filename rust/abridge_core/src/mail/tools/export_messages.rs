@@ -173,7 +173,13 @@ pub(super) fn export_messages(
   }
   // One message per printed part, so each message's start page is known; more parts than that would be slow.
   options.page_numbers = options.format == Format::Pdf && options.combine && items.len() <= PAGED_MAX;
-  let destination = export_dest::create(options.destination.as_deref(), &options.title)?;
+  let accounts = selection.groups.iter().map(|(account, _)| account.identifier());
+  let destination = export_dest::create(
+    options.destination.as_deref(),
+    &options.title,
+    accounts,
+    options.include_attachments,
+  )?;
   let mut run = Run::new(&destination, &options, provider, items.len());
   for window in items.chunks(super::export_run::WINDOW) {
     run.window(window, &mut skipped);

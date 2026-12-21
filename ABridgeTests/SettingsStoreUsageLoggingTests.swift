@@ -18,7 +18,7 @@ struct SettingsStoreUsageLoggingTests {
         let serverStore = ServerStore(serverService: mock)
         await serverStore.startServer(
             port: 3020,
-            enabledCapabilities: [],
+            bots: [],
             usageLoggingEnabled: true
         )
         let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)

@@ -1,0 +1,85 @@
+import Foundation
+
+/// The entire credential store, including revoked profiles and the last deletion, is one atomic value.
+struct BotRecord: Codable {
+    private let version: Int
+    private(set) var profiles: [BotProfile]
+
+    init(validating profiles: [BotProfile], previous: [BotProfile] = []) throws {
+        version = 2
+        self.profiles = profiles
+        var names = Set<String>()
+        var identifiers = Set<String>()
+        var tokens = Set<String>()
+        var owners: [String: String] = [:]
+        for profile in previous {
+            if let token = profile.token { owners[token] = profile.id }
+        }
+        for (index, profile) in profiles.enumerated() {
+            if let grant = profile.permissions[ProviderPermissionKind.mail.rawValue],
+               grant != .mail(profile.mailTools, enabled: grant.enabled)
+            {
+                throw BotStoreError.invalidProfile
+            }
+            let name = try Self.validatedName(profile.name)
+            guard names.insert(name.folding(options: .caseInsensitive, locale: nil)).inserted else {
+                throw BotStoreError.duplicateName
+            }
+            if name != profile.name { self.profiles[index].name = name }
+            try Self.validateClient(profile.client)
+            guard !profile.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  identifiers.insert(profile.id).inserted else { throw BotStoreError.invalidProfile }
+            guard let token = profile.token else { continue }
+            guard Self.isIssuedKey(token), tokens.insert(token).inserted,
+                  owners[token] == nil || owners[token] == profile.id else { throw BotStoreError.invalidCredential }
+        }
+    }
+
+    static func validatedName(_ name: String) throws -> String {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (1 ... 48).contains(trimmed.count) else { throw BotStoreError.invalidName }
+        return trimmed
+    }
+
+    static func validateClient(_ client: String) throws {
+        guard client == "dot" || client == "custom" || AgentHarness(rawValue: client) != nil else {
+            throw BotStoreError.invalidProfile
+        }
+    }
+
+    /// ABridge generated unhyphenated UUIDs before switching to prefixed 32-byte base64url keys.
+    /// A malformed record must never become a bearer credential with the legacy grants.
+    static func isIssuedKey(_ token: String) -> Bool {
+        if token.hasPrefix(APIKeyFormatting.livePrefix) {
+            let body = token.dropFirst(APIKeyFormatting.livePrefix.count)
+            return body.wholeMatch(of: #/[A-Za-z0-9_-]{43}/#) != nil
+        }
+        return token.wholeMatch(of: #/[A-Fa-f0-9]{32}/#) != nil
+    }
+
+    static func decode(_ raw: String, accounts: [MailAccount]) throws -> (profiles: [BotProfile], migrated: Bool) {
+        let record = try JSONDecoder().decode(Self.self, from: Data(raw.utf8))
+        switch record.version {
+        case 1:
+            var profiles = record.profiles
+            let key = ProviderPermissionKind.mail.rawValue
+            for index in profiles.indices {
+                guard let grant = profiles[index].permissions[key] else { continue }
+                guard grant.mailAccountTools == nil else { throw BotStoreError.unavailable }
+                profiles[index].permissions[key] = BotPolicy.migratedMailGrant(grant, accounts: accounts)
+            }
+            // BotStore validates and saves the entire upgrade before publishing any credentials.
+            return (profiles, true)
+        case 2:
+            return try (Self(validating: record.profiles).profiles, false)
+        default:
+            throw BotStoreError.unavailable
+        }
+    }
+
+    func encoded() throws -> String {
+        let data = try JSONEncoder().encode(self)
+        guard let value = String(data: data, encoding: .utf8) else { throw BotStoreError.saveFailed }
+        return value
+    }
+}

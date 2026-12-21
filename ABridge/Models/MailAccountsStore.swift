@@ -1,7 +1,7 @@
 import Foundation
 import Observation
 
-/// Owned only by the confirmation sheet. No credential is retained by the store or persisted
+/// Owned only by the account editor. No credential is retained by the store or persisted
 /// until Save, and editing again requires a fresh verification.
 @MainActor
 final class MailAccountReview {
@@ -9,6 +9,10 @@ final class MailAccountReview {
     fileprivate let original: MailAccount?
     fileprivate var password: String?
     fileprivate var pending = true
+
+    var changesConnection: Bool {
+        original.map { $0.id != account.id } ?? false
+    }
 
     fileprivate init(account: MailAccount, original: MailAccount?, password: String?) {
         self.account = account
@@ -22,7 +26,7 @@ final class MailAccountReview {
     }
 }
 
-/// Mail accounts for the Mail settings tab. Account settings persist in `AppSettings`; passwords
+/// Mail account settings persist in `AppSettings`; passwords
 /// and database keys go straight to the Keychain and are never kept on this store.
 @Observable
 @MainActor
@@ -32,7 +36,7 @@ final class MailAccountsStore {
     private(set) var unavailableAccountIDs: Set<String> = []
     private(set) var isVerifying = false
     private(set) var busyAccountIDs: Set<String> = []
-    /// Shown in the tab when a switch change or removal fails after it was applied.
+    /// Removal and post-restart cleanup errors appear outside the editor.
     private(set) var lastError: String?
 
     let appSettings: AppSettings
@@ -41,6 +45,8 @@ final class MailAccountsStore {
     private let core: any MailCoreServicing
     private let fetchStatuses: @MainActor () async -> [MailAccountStatus]
     private let fetchUnavailableAccountIDs: @MainActor () async -> Set<String>
+    private let removeMailAccess: @MainActor (String) throws -> Void
+    private let stopOnRevocationFailure: @MainActor () async -> Void
     private let applyAccountsChange: @MainActor () async -> Void
 
     init(
@@ -49,6 +55,8 @@ final class MailAccountsStore {
         core: any MailCoreServicing,
         fetchStatuses: @escaping @MainActor () async -> [MailAccountStatus],
         fetchUnavailableAccountIDs: @escaping @MainActor () async -> Set<String> = { [] },
+        removeMailAccess: @escaping @MainActor (String) throws -> Void,
+        stopOnRevocationFailure: @escaping @MainActor () async -> Void,
         applyAccountsChange: @escaping @MainActor () async -> Void
     ) {
         self.appSettings = appSettings
@@ -56,6 +64,8 @@ final class MailAccountsStore {
         self.core = core
         self.fetchStatuses = fetchStatuses
         self.fetchUnavailableAccountIDs = fetchUnavailableAccountIDs
+        self.removeMailAccess = removeMailAccess
+        self.stopOnRevocationFailure = stopOnRevocationFailure
         self.applyAccountsChange = applyAccountsChange
     }
 
@@ -72,6 +82,8 @@ final class MailAccountsStore {
             core: core,
             fetchStatuses: { await serverStore.mailAccountStatuses() },
             fetchUnavailableAccountIDs: { await serverStore.unavailableMailAccountIDs() },
+            removeMailAccess: { try settingsStore.bots.removeMailAccess(for: $0) },
+            stopOnRevocationFailure: { await settingsStore.applyMCPEnabledChange(false) },
             applyAccountsChange: { await settingsStore.applyMailAccountsChange() }
         )
     }
@@ -105,34 +117,16 @@ final class MailAccountsStore {
                         password: String) async throws(MailAccountFailure) -> MailAccountReview
     {
         guard !password.isEmpty else { throw MailAccountFailure(.missingPassword) }
-        let identifier = MailAccountIdentifier.make(excluding: Set(accounts.map(\.identifier)).union(busyAccountIDs))
-        let account: MailAccount
-        switch draft.account(identifier: identifier) {
-        case let .success(built):
-            account = built
-        case let .failure(error):
-            throw MailAccountFailure(error)
-        }
-        return try await verify(account, replacing: nil, password: password, preset: draft.preset)
+        return try await verify(draft, replacing: nil, password: password)
     }
 
-    func verifyPassword(_ password: String,
-                        for account: MailAccount) async throws(MailAccountFailure) -> MailAccountReview
-    {
-        guard !password.isEmpty else { throw MailAccountFailure(.missingPassword) }
-        return try await verify(account, replacing: account, password: password, preset: .matching(account))
-    }
-
-    func verifyIdentity(
-        label: String, senderName: String, aliases: [String], for account: MailAccount, password: String = ""
+    func verifyEdit(
+        _ draft: MailAccountDraft, for original: MailAccount, password: String
     ) async throws(MailAccountFailure) -> MailAccountReview {
-        var proposed = account
-        proposed.displayName = label.trimmingCharacters(in: .whitespacesAndNewlines)
-        proposed.senderName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        proposed.aliases = aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        return try await verify(
-            proposed, replacing: account, password: password.isEmpty ? nil : password, preset: .matching(account)
-        )
+        guard draft.trimmedAddress.utf8.elementsEqual(original.address.utf8) else {
+            throw MailAccountFailure(title: "Add a new account to use a different email address.")
+        }
+        return try await verify(draft, replacing: original, password: password.isEmpty ? nil : password)
     }
 
     func save(_ review: MailAccountReview) async -> MailAccountFailure? {
@@ -145,49 +139,88 @@ final class MailAccountsStore {
             review.cancel()
             return failure
         }
-        let isNew = review.original == nil || review.original?.requiresVerification == true
-        if let password = review.password {
-            do {
-                try credentials.savePassword(password, for: account.id)
-                if isNew { _ = try credentials.loadOrCreateDatabaseKey(for: account.id) }
-            } catch {
-                if isNew { try? credentials.deleteCredentials(for: account.id) }
-                review.cancel()
-                return MailAccountFailure(title: "Couldn't save to the Keychain.", detail: keychainDetail(error))
-            }
-        } else if account == review.original {
+        if review.password == nil, account == review.original {
             review.cancel()
             return nil
         }
+        if let failure = saveCredentials(review) {
+            review.cancel()
+            return failure
+        }
+        if review.changesConnection, let original = review.original {
+            do {
+                try removeMailAccess(original.id)
+            } catch {
+                review.cancel()
+                let failure = rollbackCredentials(account.id, failure: .botAccess)
+                await stopOnRevocationFailure()
+                return failure
+            }
+        }
         review.cancel()
-        if let index = accounts.firstIndex(where: { $0.id == account.id }) {
+        if let original = review.original, let index = accounts.firstIndex(of: original) {
             appSettings.mailAccounts[index] = account
         } else {
             appSettings.mailAccounts.append(account)
         }
-        lastError = nil
         unavailableAccountIDs.remove(account.id)
-        await applyAccountsChange()
+        await applyChange(retiring: review.changesConnection ? review.original : nil)
         return nil
     }
 
-    func setAllowWrite(_ allowed: Bool, for account: MailAccount) async {
-        await update(account, enabling: allowed) { $0.allowWrite = allowed }
+    /// Stage credentials before touching grants. On success, revocation and publication are synchronous.
+    private func saveCredentials(_ review: MailAccountReview) -> MailAccountFailure? {
+        guard let password = review.password else { return nil }
+        let id = review.account.id
+        do {
+            try credentials.savePassword(password, for: id)
+        } catch {
+            return .keychainSave
+        }
+        guard review.original?.id != id || review.original?.requiresVerification == true else { return nil }
+
+        do {
+            _ = try credentials.loadOrCreateDatabaseKey(for: id)
+        } catch {
+            return rollbackCredentials(id, failure: .keychainSave)
+        }
+        return nil
     }
 
-    func setAllowSend(_ allowed: Bool, for account: MailAccount) async {
-        await update(account, enabling: allowed) { $0.allowSend = allowed }
+    private func rollbackCredentials(_ id: String, failure: MailAccountFailure) -> MailAccountFailure {
+        do {
+            try credentials.deleteCredentials(for: id)
+            return failure
+        } catch {
+            return MailAccountFailure(
+                title: failure.title, detail: "Couldn't remove the new credentials from the Keychain."
+            )
+        }
     }
 
     /// Restarts the server without the account, then deletes its Keychain items and its local
     /// cache. Mail on the server is untouched.
     func removeAccount(_ account: MailAccount) async {
         guard !Task.isCancelled, let index = accounts.firstIndex(of: account) else { return }
-        lastError = nil
-        busyAccountIDs.insert(account.identifier)
-        defer { busyAccountIDs.remove(account.identifier) }
-
+        do {
+            try removeMailAccess(account.id)
+        } catch {
+            lastError = MailAccountFailure.botAccess.title
+            await stopOnRevocationFailure()
+            return
+        }
         appSettings.mailAccounts = remainingAccounts(removing: index)
+        await applyChange(retiring: account)
+    }
+
+    private func applyChange(retiring account: MailAccount?) async {
+        lastError = nil
+        guard let account else {
+            await applyAccountsChange()
+            return
+        }
+        busyAccountIDs.insert(account.id)
+        defer { busyAccountIDs.remove(account.id) }
         statuses[account.identifier] = nil
         await applyAccountsChange()
         unavailableAccountIDs.remove(account.id)
@@ -196,17 +229,15 @@ final class MailAccountsStore {
         do {
             try credentials.deleteCredentials(for: account.identifier)
         } catch {
-            problems.append("Keychain: \(keychainDetail(error))")
+            problems.append("Couldn't delete the old Keychain items.")
         }
         do {
             try await core.deleteAccountData(identifier: account.identifier)
-        } catch let error as ServerOperationError {
-            problems.append(error.message)
         } catch {
-            problems.append(error.localizedDescription)
+            problems.append("Couldn't delete the old mail cache.")
         }
         if !problems.isEmpty {
-            lastError = "Removed \(account.address), but cleanup failed. " + problems.joined(separator: " ")
+            lastError = "Account updated, but cleanup failed. " + problems.joined(separator: " ")
         }
     }
 
@@ -242,28 +273,18 @@ final class MailAccountsStore {
         }
     }
 
-    private func update(_ account: MailAccount, enabling: Bool, change: (inout MailAccount) -> Void) async {
-        guard !Task.isCancelled, let index = accounts.firstIndex(where: { $0.id == account.id }) else {
-            return
-        }
-        lastError = nil
-        // Never block a revocation, even if a different account needs repair.
-        if enabling, let issue = MailAccountValidation(accounts).issues.values.first {
-            lastError = issue.message
-            return
-        }
-        var updated = appSettings.mailAccounts[index]
-        change(&updated)
-        guard updated != appSettings.mailAccounts[index] else { return }
-        appSettings.mailAccounts[index] = updated
-        await applyAccountsChange()
-    }
-
     private func validationFailure(_ account: MailAccount, replacing original: MailAccount?) -> MailAccountFailure? {
-        let current = accounts.first { $0.id == account.id }
+        let originalID = original?.id ?? account.id
+        let current = accounts.first { $0.id == originalID }
         guard current == original, !busyAccountIDs.contains(account.id),
-              accounts.count(where: { $0.id == account.id }) <= 1
+              accounts.count(where: { $0.id == originalID }) <= 1,
+              originalID == account.id || !accounts.contains(where: { $0.id == account.id })
         else {
+            return MailAccountFailure(title: "The account changed. Reopen it and verify again.")
+        }
+        if let current, let original,
+           !current.hasSameConnection(as: original) || !current.address.utf8.elementsEqual(original.address.utf8)
+        {
             return MailAccountFailure(title: "The account changed. Reopen it and verify again.")
         }
         guard MailAccountValidation.validSettings(account) else { return MailAccountFailure(.invalidSettings) }
@@ -274,41 +295,54 @@ final class MailAccountsStore {
     }
 
     private func verify(
-        _ account: MailAccount, replacing original: MailAccount?, password: String?, preset: MailAccountPreset
+        _ draft: MailAccountDraft, replacing original: MailAccount?, password: String?
     ) async throws(MailAccountFailure) -> MailAccountReview {
         guard !isVerifying, !Task.isCancelled else {
             throw MailAccountFailure(title: "Verification unavailable. Try again.")
         }
-        if let failure = validationFailure(account, replacing: original) { throw failure }
-        var account = account
-        if account.requiresVerification {
-            guard password != nil else { throw MailAccountFailure(.missingPassword) }
-            account.requiresVerification = false
+        var account = try draft.account(identifier: original?.id ?? freshIdentifier())
+            .mapError { MailAccountFailure($0) }.get()
+        if let original, !account.hasSameConnection(as: original) {
+            account.identifier = freshIdentifier()
         }
+        if let failure = validationFailure(account, replacing: original) { throw failure }
         isVerifying = true
         defer { isVerifying = false }
-        let databaseKey: String
-        let loginPassword: String
-        do {
-            guard let supplied = try password ?? credentials.password(for: account.id) else {
-                throw MailAccountFailure(.missingPassword)
-            }
-            loginPassword = supplied
-            // Verification opens no cache; a throwaway key keeps the Keychain untouched until it succeeds.
-            databaseKey = try MailDatabaseKey.generate()
-        } catch let failure as MailAccountFailure {
-            throw failure
-        } catch {
-            throw MailAccountFailure(title: "Couldn't verify the account.", detail: keychainDetail(error))
-        }
-        let result = await core.verify(account.config(password: loginPassword, databaseKey: databaseKey))
+        let config = try verificationConfig(account, replacing: original, password: password)
+        let result = await core.verify(config)
         guard !Task.isCancelled else { throw MailAccountFailure(title: "Verification cancelled.") }
-        guard result.ok else { throw MailAccountFailure(verificationCode: result.code, preset: preset) }
+        guard result.ok else { throw MailAccountFailure(verificationCode: result.code, preset: draft.preset) }
         if let failure = validationFailure(account, replacing: original) { throw failure }
+        if let original, original.id == account.id {
+            account.allowWrite = original.allowWrite
+            account.allowSend = original.allowSend
+        }
         return MailAccountReview(account: account, original: original, password: password)
     }
 
-    private func keychainDetail(_ error: any Error) -> String {
-        (error as? KeychainError)?.message ?? "Check that your login Keychain is unlocked."
+    private func verificationConfig(
+        _ account: MailAccount, replacing original: MailAccount?, password: String?
+    ) throws(MailAccountFailure) -> MailAccountConfig {
+        do {
+            let loginPassword: String
+            if let password {
+                loginPassword = password
+            } else {
+                guard let original, original.id == account.id, !original.requiresVerification,
+                      let saved = try credentials.password(for: original.id)
+                else { throw MailAccountFailure(.missingPassword) }
+                loginPassword = saved
+            }
+            // Verification opens no cache; leave the Keychain untouched until Save.
+            return try account.config(password: loginPassword, databaseKey: MailDatabaseKey.generate())
+        } catch let failure as MailAccountFailure {
+            throw failure
+        } catch {
+            throw MailAccountFailure(title: "Couldn't verify the account.", detail: "Check your login Keychain.")
+        }
+    }
+
+    private func freshIdentifier() -> String {
+        MailAccountIdentifier.make(excluding: Set(accounts.map(\.id)).union(busyAccountIDs))
     }
 }

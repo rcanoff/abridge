@@ -35,26 +35,6 @@ struct MailSettingsTests {
     }
 
     @Test
-    func accountPermissionsAndEnabledToolsMustBothAllowEachAction() {
-        let (settings, _) = MailTestSupport.isolatedSettings("MailSettingsTests.accountPermissions")
-        var account = MailTestSupport.account()
-        account.allowWrite = true
-        account.allowSend = true
-        settings.saveCapabilityIDs(["mail-read", "mail-draft"])
-        var access = MailAccountAccess(account: account, enabled: settings.enabledMailCapabilityIDs)
-        #expect(access.canChange)
-        #expect(access.canSend == false)
-
-        settings.saveCapabilityIDs(["mail-send"])
-        access = MailAccountAccess(account: account, enabled: settings.enabledMailCapabilityIDs)
-        #expect(access.canChange == false)
-        #expect(access.canSend)
-        account.allowSend = false
-        access = MailAccountAccess(account: account, enabled: settings.enabledMailCapabilityIDs)
-        #expect(access.canSend == false)
-    }
-
-    @Test
     func mailAccountsRoundTripThroughUserDefaults() {
         let (settings, defaults) = MailTestSupport.isolatedSettings("MailSettingsTests.roundTrip")
         var account = MailTestSupport.account()
@@ -109,17 +89,25 @@ struct MailSettingsTests {
     func applyMailAccountsChangeRestartsWithAccounts() async {
         let (settings, _) = MailTestSupport.isolatedSettings("MailSettingsTests.restart")
         settings.mcpEnabled = true
-        settings.saveCapabilityIDs(["mail-read"])
+        let bot = BotProfile(name: "Test", client: "custom", token: "test-token", permissions: [
+            "mail": .mail(["jpark001": ["mail_list_accounts"]]),
+        ])
         settings.mailAccounts = [MailTestSupport.account()]
         let mock = MockServerService()
         let serverStore = ServerStore(serverService: mock)
-        let settingsStore = TestStores.settingsStore(appSettings: settings, serverStore: serverStore)
+        let settingsStore = TestStores.settingsStore(
+            appSettings: settings, serverStore: serverStore, bots: BotStore(profiles: [bot])
+        )
 
         await settingsStore.applyMailAccountsChange()
 
         #expect(await mock.startCallCount == 1)
         #expect(await mock.lastMailAccounts == [MailTestSupport.account()])
         #expect(await mock.lastEnabledCapabilities?.contains("mail.read") == true)
+        settings.mailAccounts = []
+        await settingsStore.applyMailAccountsChange()
+        #expect(await mock.lastEnabledCapabilities == [])
+        #expect(await mock.lastMailAccounts == [])
     }
 
     @Test
@@ -138,22 +126,17 @@ struct MailSettingsTests {
     }
 
     @Test
-    func mailToggleAppliesWithoutOSAccess() {
-        let (settings, _) = MailTestSupport.isolatedSettings("MailSettingsTests.toggle")
-        let permissions = PermissionsStore(appSettings: settings)
-        let denied = ApplePermissionAuthorization(
-            remindersAuthorized: false,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: false
+    func scopedMailAppliesWithoutOSAccessOrLegacySendSwitch() throws {
+        let account = MailTestSupport.account()
+        let bot = BotProfile(name: "Test", client: "custom", token: "test-token", permissions: [
+            "mail": .mail([account.id: ["mail_send_message"]]),
+        ])
+        let access = BotPolicy.access(
+            for: bot, grants: OSAccessGrantSnapshot(from: TestStores.appStore()),
+            experimental: false, accounts: [account]
         )
-
-        #expect(permissions.shouldApplySavedCapabilitiesAfterToggle(
-            enabling: true,
-            capabilityID: "mail-send",
-            authorization: denied
-        ))
-        #expect(permissions.shippedCapabilityIDs(for: .mail).count == 6)
+        let enabled = try #require(access)
+        #expect(enabled.toolNames == ["mail_send_message"])
     }
 
     @Test

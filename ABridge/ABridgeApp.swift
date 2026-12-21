@@ -12,7 +12,7 @@ struct ABridgeApp: App {
     @State private var store: AppStore
     @State private var serverStore: ServerStore
     @State private var appSettings: AppSettings
-    @State private var permissionsStore: PermissionsStore
+    @State private var workspace = BotWorkspace()
     @State private var settingsStore: SettingsStore
     @State private var calendarSharingStore: CalendarSharingStore
     @State private var mailAccountsStore: MailAccountsStore
@@ -37,7 +37,7 @@ struct ABridgeApp: App {
     static func makeDefaultLaunchDependencies() -> ABridgeLaunchDependencies {
         ABridgeLaunchDependencies(
             singleInstanceChecker: RunningApplicationInstanceChecker(),
-            storeMaker: ProductionABridgeAppStoreMaker(),
+            storeMaker: ProductionABridgeAppStoreMaker(loadCredentials: !isRunningUnitTests),
             appQuitter: NSApplicationQuitter()
         )
     }
@@ -59,7 +59,6 @@ struct ABridgeApp: App {
         case let .continued(stores):
             _appSettings = State(initialValue: stores.appSettings)
             _serverStore = State(initialValue: stores.serverStore)
-            _permissionsStore = State(initialValue: stores.permissionsStore)
             _settingsStore = State(initialValue: stores.settingsStore)
             _calendarSharingStore = State(initialValue: stores.calendarSharingStore)
             _mailAccountsStore = State(initialValue: stores.mailAccountsStore)
@@ -86,9 +85,6 @@ struct ABridgeApp: App {
             MenuBarNativeMenuView(
                 serverStore: serverStore,
                 settingsStore: settingsStore,
-                permissionsStore: permissionsStore,
-                appStore: store,
-                calendarSharingStore: calendarSharingStore,
                 inSetup: setup != nil,
                 presentationStore: presentationStore,
                 updaterService: updaterService,
@@ -112,7 +108,7 @@ struct ABridgeApp: App {
         Window("Settings", id: "settings") {
             SettingsWindowView(
                 settingsStore: settingsStore,
-                permissionsStore: permissionsStore,
+                workspace: workspace,
                 serverStore: serverStore,
                 appStore: store,
                 calendarSharingStore: calendarSharingStore,
@@ -122,7 +118,9 @@ struct ABridgeApp: App {
                 setup: $setup
             )
         }
-        .defaultSize(width: 900, height: 680)
+        .windowStyle(.hiddenTitleBar)
+        .defaultSize(width: 964, height: 774)
+        .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(setup == nil ? .suppressed : .presented)
         .onChange(of: presentationStore.settingsWindowRequest) {
             Task { @MainActor in
@@ -146,6 +144,7 @@ struct ABridgeApp: App {
     private func refreshAppAndServerState() {
         guard !Self.isRunningUnitTests else { return }
         store.refreshStatus()
+        Task { await settingsStore.refreshBotAccess() }
         Task {
             await refreshServerStateFromService()
         }

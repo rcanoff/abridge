@@ -14,7 +14,17 @@ fn server_config(accounts: Vec<crate::mail::MailAccountConfig>, dir: &str) -> Se
   ServerConfig {
     host: "127.0.0.1".into(),
     port: 3020,
-    bearer_token: "test-token".into(),
+    bots: vec![crate::BotAccess {
+      bot_id: "mail-test".into(),
+      bearer_token: "test-token".into(),
+      tool_names: vec!["mail_list_accounts".into()],
+      reminder_list_ids: None,
+      calendar_ids: None,
+      mail_account_tools: accounts
+        .iter()
+        .map(|account| (account.identifier.clone(), vec!["mail_list_accounts".into()]))
+        .collect(),
+    }],
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {
       name: "mail".into(),
@@ -131,7 +141,6 @@ fn debug_never_prints_secrets() {
   assert!(!shown.contains(SECRET_PASSWORD));
   assert!(!shown.contains(KEY_HEX));
   assert!(!shown.contains("test-token"));
-  assert!(shown.contains("bearer_token: \"<redacted>\""));
   let settings = crate::mail::account::AccountSettings::from_config(
     account_config("acct0001", SECRET_PASSWORD, KEY_HEX),
     std::path::Path::new("/tmp/abridge-mail"),

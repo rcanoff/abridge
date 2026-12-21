@@ -1,18 +1,3 @@
-import SwiftUI
-
-struct CalendarSharingButton: View {
-    let kind: CalendarSharingKind
-    @Binding var sharesAll: Bool
-
-    var body: some View {
-        Toggle(isOn: $sharesAll) {
-            Text("All \(kind.pluralNoun)")
-            Text("Include future \(kind.pluralNoun)")
-        }
-        .toggleStyle(.switch)
-    }
-}
-
 extension CalendarSharingKind {
     var sharingTitle: String {
         switch self {

@@ -100,13 +100,8 @@ final class LiveEventKitStore: EventKitStoreing {
     }
 
     func fetchReminder(withIdentifier id: String) throws -> EKReminder? {
-        guard let item = eventStore.calendarItem(withIdentifier: id) else {
-            return nil
-        }
-        guard let reminder = item as? EKReminder else {
-            throw EventKitProviderError.invalidArguments("Not a reminder: \(id)")
-        }
-        return reminder
+        // A reminder lookup must not disclose whether an identifier belongs to an event.
+        eventStore.calendarItem(withIdentifier: id) as? EKReminder
     }
 
     func makeReminder() -> EKReminder {
@@ -177,13 +172,7 @@ final class LiveEventKitStore: EventKitStoreing {
 @MainActor
 enum LiveEventKitEnvironment {
     private static let eventKitStore = LiveEventKitStore()
-    /// Settings own the desired scope; each server handle gets a snapshot alongside its tools.
+    /// Settings enumerate resources here; only the authenticated request determines MCP visibility.
     static let calendarSharingStore = CalendarSharingStore { eventKitStore.calendars(for: $0) }
-    static let sharedProvider = EventKitProvider(
-        store: SharedCalendarsEventKitStore(base: eventKitStore, sharing: calendarSharingStore)
-    )
-
-    static func provider(sharing: [CalendarSharingKind: Set<String>]) -> EventKitProvider {
-        EventKitProvider(store: SharedCalendarsEventKitStore(base: eventKitStore, sharing: sharing))
-    }
+    static let sharedProvider = EventKitProvider(store: eventKitStore)
 }

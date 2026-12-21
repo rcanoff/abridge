@@ -17,7 +17,8 @@ struct MailAccountsStoreTests {
     func makeHarness(
         _ suiteName: String,
         statuses: [MailAccountStatus] = [],
-        unavailable: Set<String> = []
+        unavailable: Set<String> = [],
+        revokeFails: Bool = false
     ) -> Harness {
         let (settings, defaults) = MailTestSupport.isolatedSettings(suiteName)
         let credentials = MockMailCredentialStore()
@@ -31,6 +32,12 @@ struct MailAccountsStoreTests {
             core: core,
             fetchStatuses: { statuses },
             fetchUnavailableAccountIDs: { unavailable },
+            removeMailAccess: { identifier in
+                #expect(settings.mailAccounts.contains { $0.id == identifier })
+                log.append("revoke:\(identifier)")
+                if revokeFails { throw BotStoreError.saveFailed }
+            },
+            stopOnRevocationFailure: { log.append("stop") },
             applyAccountsChange: {
                 let ids = settings.mailAccounts.map(\.identifier).joined(separator: ",")
                 log.append("restart:[\(ids)]")
@@ -196,6 +203,7 @@ struct MailAccountsStoreTests {
 
         #expect(harness.settings.mailAccounts == [kept])
         #expect(harness.log.all == [
+            "revoke:jpark001",
             "restart:[rbrooks1]",
             "delete-credentials:jpark001",
             "delete-data:jpark001",
@@ -215,21 +223,6 @@ struct MailAccountsStoreTests {
         #expect(harness.core.deletedAccountIdentifiers == ["jpark001"])
         #expect(harness.store.lastError?.contains("cleanup failed") == true)
     }
-
-    @Test
-    func switchesPersistAndRestart() async {
-        let harness = makeHarness("MailAccountsStoreTests.switches")
-        let account = MailTestSupport.account()
-        harness.settings.mailAccounts = [account]
-
-        await harness.store.setAllowWrite(true, for: account)
-        await harness.store.setAllowSend(true, for: account)
-        await harness.store.setAllowSend(true, for: account)
-
-        #expect(harness.settings.mailAccounts.first?.allowWrite == true)
-        #expect(harness.settings.mailAccounts.first?.allowSend == true)
-        #expect(harness.log.all.count == 2)
-    }
 }
 
 extension MailAccountsStoreTests {
@@ -240,12 +233,13 @@ extension MailAccountsStoreTests {
         harness.settings.mailAccounts = [account]
         try harness.credentials.savePassword(MailTestSupport.password, for: account.identifier)
 
-        let review = try await harness.store.verifyIdentity(
-            label: "  Work ",
-            senderName: " Jordan Q Park\n",
-            aliases: [" jordan@park.example "],
-            for: account
-        )
+        var draft = MailAccountDraft(account: account)
+        draft.displayName = "  Work "
+        draft.senderName = " Jordan Q Park\n"
+        draft.aliases = [" jordan@park.example "]
+        let review = try await harness.store.verifyEdit(draft, for: account, password: "")
+        #expect(review.changesConnection == false)
+        #expect(harness.core.verifiedAccounts.first?.password == MailTestSupport.password)
         #expect(harness.settings.mailAccounts == [account])
         #expect(harness.core.verifiedAccounts.first?.aliases == ["jordan@park.example"])
         #expect(await harness.store.save(review) == nil)
@@ -255,12 +249,8 @@ extension MailAccountsStoreTests {
         #expect(renamed?.aliases == ["jordan@park.example"])
         #expect(harness.log.all == ["restart:[jpark001]"])
 
-        let unchanged = try await harness.store.verifyIdentity(
-            label: "Work",
-            senderName: "Jordan Q Park",
-            aliases: ["jordan@park.example"],
-            for: #require(renamed)
-        )
+        let updated = try #require(renamed)
+        let unchanged = try await harness.store.verifyEdit(.init(account: updated), for: updated, password: "")
         #expect(await harness.store.save(unchanged) == nil)
         #expect(harness.log.all.count == 1)
         let saved = AppSettings(defaults: harness.defaults).mailAccounts.first
@@ -274,21 +264,25 @@ extension MailAccountsStoreTests {
         let account = MailTestSupport.account()
         harness.settings.mailAccounts = [account]
         try harness.credentials.savePassword("old-password", for: account.identifier)
+        let key = try harness.credentials.loadOrCreateDatabaseKey(for: account.id)
+        let draft = MailAccountDraft(account: account)
 
         harness.core.verification = MailAccountVerification(ok: false, code: "auth_failed", message: nil)
         let rejected = await #expect(throws: MailAccountFailure.self) {
-            try await harness.store.verifyPassword("wrong-password", for: account)
+            try await harness.store.verifyEdit(draft, for: account, password: "wrong-password")
         }
         #expect(rejected?.title == "The server rejected the password.")
         #expect(harness.credentials.storedPassword(for: account.identifier) == "old-password")
         #expect(harness.log.all.isEmpty)
 
         harness.core.verification = MailAccountVerification(ok: true, code: nil, message: nil)
-        let review = try await harness.store.verifyPassword("new-password", for: account)
+        let review = try await harness.store.verifyEdit(draft, for: account, password: "new-password")
+        #expect(review.changesConnection == false)
         #expect(harness.credentials.storedPassword(for: account.identifier) == "old-password")
         let accepted = await harness.store.save(review)
         #expect(accepted == nil)
         #expect(harness.credentials.storedPassword(for: account.identifier) == "new-password")
+        #expect(harness.credentials.storedDatabaseKey(for: account.id) == key)
         #expect(harness.log.all == ["restart:[jpark001]"])
     }
 
@@ -321,7 +315,9 @@ extension MailAccountsStoreTests {
         #expect(harness.store.needsPassword(broken))
         #expect(!harness.store.needsPassword(working))
 
-        let review = try await harness.store.verifyPassword(MailTestSupport.password, for: broken)
+        let review = try await harness.store.verifyEdit(
+            .init(account: broken), for: broken, password: MailTestSupport.password
+        )
         let failure = await harness.store.save(review)
 
         #expect(failure == nil)

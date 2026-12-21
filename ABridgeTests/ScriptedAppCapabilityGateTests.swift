@@ -187,17 +187,9 @@ struct ScriptedAppCapabilityGateTests {
     @Test
     @MainActor
     func messagesAutomationDenialLeavesNotesWritesOnServer() async throws {
-        let harness = try await makeGrantLossHarness(app: .messages, label: "isolation", alsoEnableNotes: true)
-
-        await harness.settingsStore.applySavedCapabilities(
-            remindersAuthorized: false,
-            eventsAuthorized: false,
-            contactsAuthorized: false,
-            locationAuthorized: false,
-            fullDiskAccessGranted: true,
-            notesAutomationDenied: false,
-            messagesAutomationDenied: true
-        )
+        let harness = try makeGrantLossHarness(app: .messages, label: "isolation", alsoEnableNotes: true)
+        harness.messages.status = .denied
+        await harness.settingsStore.refreshBotAccess()
         let sent = try #require(await harness.mock.lastEnabledCapabilities)
 
         #expect(Set(sent).isSuperset(of: ScriptedAppCapabilityGate.notes.writeCapabilityIDs))
@@ -208,41 +200,37 @@ struct ScriptedAppCapabilityGateTests {
     @Test
     @MainActor
     func approvalAppliesTheLatestSelectionInsteadOfRestoringPausedTools() async throws {
-        let harness = try await makeGrantLossHarness(app: .messages, label: "pausedDuringApproval")
-        let disk = MockFullDiskAccessService()
-        disk.status = .granted
-        let messages = MockAutomationService()
-        messages.status = .notDetermined
-        let app = TestStores.appStore(fullDiskAccessService: disk, messagesAutomationService: messages)
-        app.refreshMessagesStatus()
-        await harness.permissions.applyLatest(to: harness.settingsStore, appStore: app)
+        let harness = try makeGrantLossHarness(app: .messages, label: "pausedDuringApproval")
+        harness.messages.status = .notDetermined
+        await harness.settingsStore.refreshBotAccess()
         #expect(try await capabilityIDs(of: .messages, sentBy: harness.mock) == ["messages.read", "messages.search"])
-        harness.permissions.setProviderEnabled(false, for: .messages)
-        harness.permissions.setProviderEnabled(true, for: .vision)
-        await app.requestMessagesAutomationAccess()
-        await harness.permissions.applyLatest(to: harness.settingsStore, appStore: app)
+        var bot = try #require(harness.settingsStore.bots.profiles.first)
+        bot.permissions["messages"]?.enabled = false
+        bot.permissions["vision"] = BotGrant(enabled: true, tools: ["vision_detect_barcodes"])
+        try await harness.settingsStore.saveBots([bot])
+        _ = try await harness.messages.requestAccess()
+        await harness.settingsStore.refreshBotAccess()
         let sent = try #require(await harness.mock.lastEnabledCapabilities)
-        #expect(Set(sent) == ["diagnostics.read", "vision.barcodes"])
+        #expect(Set(sent) == ["vision.barcodes"])
     }
 
     @Test
     @MainActor
     func revokingExperimentalAccessDropsBothAppsDespiteMacGrantsAndKeepsOtherTools() async throws {
-        let harness = try await makeGrantLossHarness(app: .messages, label: "experimental", alsoEnableNotes: true)
-        let permissions = harness.permissions
-        permissions.setProviderEnabled(true, for: .vision)
-        let grant = accessGrant(fullDiskAccess: .granted, automation: .granted)
-        await apply(grant, for: .messages, to: harness.settingsStore)
+        let harness = try makeGrantLossHarness(app: .messages, label: "experimental", alsoEnableNotes: true)
+        let settings = harness.settingsStore
+        var bot = try #require(settings.bots.profiles.first)
+        bot.permissions["vision"] = BotGrant(enabled: true, tools: ["vision_detect_barcodes"])
+        try await settings.saveBots([bot])
         #expect(try await capabilityIDs(of: .messages, sentBy: harness.mock).contains("messages.send"))
         #expect(try await capabilityIDs(of: .notes, sentBy: harness.mock).contains("notes.read"))
-        permissions.appSettings.experimentalFeaturesEnabled = false
-        await apply(grant, for: .messages, to: harness.settingsStore)
+        settings.appSettings.experimentalFeaturesEnabled = false
+        await settings.refreshBotAccess()
         let sent = try #require(await harness.mock.lastEnabledCapabilities)
-        #expect(Set(sent) == ["diagnostics.read", "vision.barcodes"])
-        #expect(!permissions.requiresAppleNotesAccess)
-        #expect(!permissions.requiresAppleMessagesAccess)
-        permissions.appSettings.experimentalFeaturesEnabled = true
-        await apply(grant, for: .messages, to: harness.settingsStore)
+        #expect(Set(sent) == ["vision.barcodes"])
+        #expect(await harness.mock.activeBots.flatMap(\.toolNames) == ["vision_detect_barcodes"])
+        settings.appSettings.experimentalFeaturesEnabled = true
+        await settings.refreshBotAccess()
         #expect(try await capabilityIDs(of: .messages, sentBy: harness.mock).contains("messages.send"))
     }
 }
@@ -259,10 +247,10 @@ private enum ScriptedApp {
         }
     }
 
-    var capabilities: [CapabilityDefinition] {
+    var kind: ProviderPermissionKind {
         switch self {
-        case .notes: CapabilityCatalog.notesCapabilities
-        case .messages: CapabilityCatalog.messagesCapabilities
+        case .notes: .notes
+        case .messages: .messages
         }
     }
 
@@ -280,30 +268,26 @@ private func assertLosingGrantsRemovesCapabilities(
     priorAutomation: AutomationStatus,
     label: String
 ) async throws {
-    let harness = try await makeGrantLossHarness(app: app, label: label)
+    let harness = try makeGrantLossHarness(app: app, label: label)
     let reads = app.gate.readCapabilityIDs
     let writes = app.gate.writeCapabilityIDs
-    let allowed = accessGrant(fullDiskAccess: .granted, automation: priorAutomation)
-
-    await apply(allowed, for: app, to: harness.settingsStore)
+    let automation = app == .notes ? harness.notes : harness.messages
+    automation.status = priorAutomation
+    await harness.settingsStore.refreshBotAccess()
     let advertised = try await capabilityIDs(of: app, sentBy: harness.mock)
     #expect(advertised == (priorAutomation == .granted ? reads.union(writes) : reads))
 
-    let automationDenied = accessGrant(fullDiskAccess: .granted, automation: .denied)
-    #expect(grantShouldReapply(app: app, from: allowed, to: automationDenied, permissions: harness.permissions)
-        == (priorAutomation == .granted))
-    await apply(automationDenied, for: app, to: harness.settingsStore)
+    automation.status = .denied
+    await harness.settingsStore.refreshBotAccess()
+    #expect(await harness.mock.startCallCount == (priorAutomation == .granted ? 2 : 1))
     let afterAutomationLoss = try await capabilityIDs(of: app, sentBy: harness.mock)
     #expect(afterAutomationLoss.isSuperset(of: reads), "\(label) keeps reads")
     #expect(afterAutomationLoss.isDisjoint(with: writes), "\(label) drops writes")
 
-    await apply(allowed, for: app, to: harness.settingsStore)
-    let fullDiskLost = accessGrant(fullDiskAccess: .notGranted, automation: priorAutomation)
-    try #require(
-        grantShouldReapply(app: app, from: allowed, to: fullDiskLost, permissions: harness.permissions),
-        "\(label) loses Full Disk Access"
-    )
-    await apply(fullDiskLost, for: app, to: harness.settingsStore)
+    automation.status = priorAutomation
+    await harness.settingsStore.refreshBotAccess()
+    harness.disk.status = .notGranted
+    await harness.settingsStore.refreshBotAccess()
     let afterFullDiskLoss = try await capabilityIDs(of: app, sentBy: harness.mock)
     #expect(afterFullDiskLoss.isDisjoint(with: reads.union(writes)), "\(label) drops the app's caps")
 }
@@ -313,28 +297,31 @@ private func makeGrantLossHarness(
     app: ScriptedApp,
     label: String,
     alsoEnableNotes: Bool = false
-) async throws -> GrantLossHarness {
+) throws -> GrantLossHarness {
     let suiteName = "ScriptedAppCapabilityGateTests.grantLoss.\(app).\(label)"
     let defaults = try #require(UserDefaults(suiteName: suiteName))
     defaults.removePersistentDomain(forName: suiteName)
     let appSettings = AppSettings(defaults: defaults)
     appSettings.mcpEnabled = true
     appSettings.experimentalFeaturesEnabled = true
-    var capabilities = app.capabilities
+    var bot = TestStores.bot(app.kind, Set(app.kind.botTools.map(\.id)))
     if alsoEnableNotes {
-        capabilities += CapabilityCatalog.notesCapabilities
+        bot.permissions["notes"] = BotGrant(enabled: true, tools: Set(ProviderPermissionKind.notes.botTools.map(\.id)))
     }
-    appSettings.saveCapabilityIDs(Set(capabilities.map(\.id)))
+    let disk = MockFullDiskAccessService()
+    disk.status = .granted
+    let notes = MockAutomationService()
+    notes.status = .granted
+    let messages = MockAutomationService()
+    messages.status = .granted
 
     let mock = MockServerService()
-    await mock.setRefreshResult(.running)
-    let serverStore = ServerStore(serverService: mock)
-    await serverStore.startServer(port: 3020, enabledCapabilities: [])
-    let settingsStore = TestStores.settingsStore(appSettings: appSettings, serverStore: serverStore)
+    let settings = TestStores.settingsStore(
+        appSettings: appSettings, serverStore: ServerStore(serverService: mock), bots: BotStore(profiles: [bot]),
+        fullDiskAccessService: disk, notesAutomationService: notes, messagesAutomationService: messages
+    )
     return GrantLossHarness(
-        settingsStore: settingsStore,
-        mock: mock,
-        permissions: PermissionsStore(appSettings: appSettings)
+        settingsStore: settings, mock: mock, disk: disk, notes: notes, messages: messages
     )
 }
 
@@ -342,56 +329,9 @@ private func makeGrantLossHarness(
 private struct GrantLossHarness {
     let settingsStore: SettingsStore
     let mock: MockServerService
-    let permissions: PermissionsStore
-}
-
-@MainActor
-private func accessGrant(
-    fullDiskAccess: FullDiskAccessStatus,
-    automation: AutomationStatus
-) -> ScriptedAppAccessGrant {
-    ScriptedAppAccessGrant(
-        fullDiskAccessGranted: fullDiskAccess.grantsAccess,
-        automationAllowsWrite: automation == .granted
-    )
-}
-
-@MainActor
-private func grantShouldReapply(
-    app: ScriptedApp,
-    from previous: ScriptedAppAccessGrant,
-    to current: ScriptedAppAccessGrant,
-    permissions: PermissionsStore
-) -> Bool {
-    let requiresAccess: Bool
-    let requiresWriteAccess: Bool
-    switch app {
-    case .notes:
-        requiresAccess = permissions.requiresAppleNotesAccess
-        requiresWriteAccess = permissions.requiresAppleNotesWriteAccess
-    case .messages:
-        requiresAccess = permissions.requiresAppleMessagesAccess
-        requiresWriteAccess = permissions.requiresAppleMessagesWriteAccess
-    }
-    return ScriptedAppAccessGrantReconciliation.shouldReapply(
-        previous: previous,
-        current: current,
-        requiresAccess: requiresAccess,
-        requiresWriteAccess: requiresWriteAccess
-    )
-}
-
-@MainActor
-private func apply(_ grant: ScriptedAppAccessGrant, for app: ScriptedApp, to settingsStore: SettingsStore) async {
-    await settingsStore.applySavedCapabilities(
-        remindersAuthorized: false,
-        eventsAuthorized: false,
-        contactsAuthorized: false,
-        locationAuthorized: false,
-        fullDiskAccessGranted: grant.fullDiskAccessGranted,
-        notesAutomationDenied: app == .notes && !grant.automationAllowsWrite,
-        messagesAutomationDenied: app == .messages && !grant.automationAllowsWrite
-    )
+    let disk: MockFullDiskAccessService
+    let notes: MockAutomationService
+    let messages: MockAutomationService
 }
 
 private func capabilityIDs(of app: ScriptedApp, sentBy mock: MockServerService) async throws -> Set<String> {

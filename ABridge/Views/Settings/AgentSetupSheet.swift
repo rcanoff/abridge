@@ -2,11 +2,13 @@ import SwiftUI
 
 struct AgentSetupSheet: View {
     let settings: SettingsStore
+    let bot: BotProfile
     @Environment(\.dismiss) private var dismiss
     @State private var verifying = false
 
     var body: some View {
-        AgentConnectionView(settings: settings, verifying: $verifying, back: { dismiss() }, finish: { dismiss() })
+        AgentConnectionView(settings: settings, bot: bot, verifying: $verifying,
+                            back: { dismiss() }, finish: { dismiss() })
             .padding(24)
             .frame(width: 540, height: 420)
     }
@@ -15,11 +17,12 @@ struct AgentSetupSheet: View {
 /// The same setup and verification are available from both the first-run guide and Settings.
 struct AgentConnectionView: View {
     let settings: SettingsStore
+    let bot: BotProfile
     @Binding var verifying: Bool
     var onboarding = false
     let back: () -> Void
     let finish: () -> Void
-    @AppStorage("preferredAgent") private var harness: AgentHarness = .omp
+    @State private var harness: AgentHarness = .omp
     @State private var baseline: UInt64?
 
     private struct Attempt: Equatable {
@@ -34,18 +37,23 @@ struct AgentConnectionView: View {
 
     private var verified: Bool {
         guard settings.canConfigureAgent, let baseline else { return false }
-        return harness.hasConnected(in: server.clients, after: baseline)
+        return bot.hasConnected(as: harness, in: server.clients, after: baseline)
+    }
+
+    private func currentToken() -> String? {
+        guard settings.canConfigureAgent else { return nil }
+        return settings.bots.profiles.first { $0.id == bot.id }?.token
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
                 AgentLogo(agent: harness, size: 42)
-                Text(verifying ? (verified ? "You’re connected" : "Verify the connection") : "Connect an agent")
+                Text(verifying ? (verified ? "You’re connected" : "Verify the connection") : "Connect \(bot.name)")
                     .font(.title2.bold())
                 Spacer()
             }
-            if !settings.canConfigureAgent {
+            if currentToken() == nil {
                 Text("Start the server before configuring an agent.")
                 ServerSummary(settings: settings)
                 if let error = server.lastError { Text(error).foregroundStyle(.red).textSelection(.enabled) }
@@ -70,9 +78,10 @@ struct AgentConnectionView: View {
                 }
                 .buttonStyle(.borderedProminent)
                 .keyboardShortcut(.defaultAction)
-                .disabled(!settings.canConfigureAgent || baseline == nil || (verifying && !verified))
+                .disabled(currentToken() == nil || baseline == nil || (verifying && !verified))
             }
         }
+        .onAppear { harness = AgentHarness(rawValue: bot.client) ?? .omp }
         .task(id: Attempt(harness: harness, generation: server.generation, ready: settings.canConfigureAgent)) {
             baseline = nil
             guard settings.canConfigureAgent else { return }
@@ -119,11 +128,11 @@ struct AgentConnectionView: View {
         }
         HStack {
             CopyButton(title: harness == .hermes ? "Copy command" : "Copy with access key") {
-                guard let token = settings.copyBearerToken() else { return nil }
+                guard let token = currentToken() else { return nil }
                 return harness.setup(endpoint: settings.endpointURL, token: token)
             }
             if harness == .hermes {
-                CopyButton(title: "Copy access key", value: settings.copyBearerToken)
+                CopyButton(title: "Copy access key", value: currentToken)
             }
         }
         .id(harness)
@@ -151,7 +160,7 @@ struct AgentConnectionView: View {
                 }
             }
             if !verified {
-                Text("Only a new authenticated connection identifying itself as \(harness.label) counts. "
+                Text("Only a new connection using this bot’s token and identifying itself as \(harness.label) counts. "
                     + "No tools are called during verification.")
                     .font(.callout).foregroundStyle(.secondary)
             }

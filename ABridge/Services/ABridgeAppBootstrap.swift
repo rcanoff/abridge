@@ -5,7 +5,6 @@ enum ABridgeAppBootstrap {
         let appSettings: AppSettings
         let serverStore: ServerStore
         let store: AppStore
-        let permissionsStore: PermissionsStore
         let settingsStore: SettingsStore
         let calendarSharingStore: CalendarSharingStore
         let mailAccountsStore: MailAccountsStore

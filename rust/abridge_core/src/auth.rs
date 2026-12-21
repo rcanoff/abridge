@@ -9,6 +9,14 @@ use axum::{
 };
 use serde_json::json;
 use std::sync::Arc;
+use zeroize::Zeroizing;
+
+use crate::mcp::McpState;
+
+pub(crate) struct BotSession {
+  pub token: Zeroizing<String>,
+  pub state: Arc<McpState>,
+}
 
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
   if left.len() != right.len() {
@@ -49,25 +57,39 @@ pub fn unauthorized_response() -> Response {
     .into_response()
 }
 
+fn request_token(request: &Request<axum::body::Body>) -> Option<&str> {
+  let path_token = request.uri().path().strip_prefix("/mcp/");
+  let mut headers = request.headers().get_all(http::header::AUTHORIZATION).iter();
+  let Some(header) = headers.next() else {
+    return path_token;
+  };
+  let token = parse_bearer_token(header.to_str().ok()?)?;
+  if headers.next().is_some() || path_token.is_some_and(|path| !constant_time_eq(token.as_bytes(), path.as_bytes())) {
+    return None;
+  }
+  Some(token)
+}
+
 pub async fn require_bearer(
-  State(expected_token): State<Arc<String>>,
-  request: Request<axum::body::Body>,
+  State(sessions): State<Arc<[BotSession]>>,
+  mut request: Request<axum::body::Body>,
   next: Next,
 ) -> Response {
-  let matches = |provided: &str| constant_time_eq(provided.as_bytes(), expected_token.as_bytes());
-  let authorized = request
-    .headers()
-    .get(http::header::AUTHORIZATION)
-    .and_then(|value| value.to_str().ok())
-    .and_then(parse_bearer_token)
-    .is_some_and(matches)
-    || request.uri().path().strip_prefix("/mcp/").is_some_and(matches);
-
-  if authorized {
-    next.run(request).await
-  } else {
-    unauthorized_response()
+  let Some(provided) = request_token(&request) else {
+    return unauthorized_response();
+  };
+  // Compare every key. Only the matching immutable state, never the credentials, reaches dispatch.
+  let mut selected = None;
+  for session in sessions.iter() {
+    if constant_time_eq(provided.as_bytes(), session.token.as_bytes()) {
+      selected = Some(&session.state);
+    }
   }
+  let Some(state) = selected else {
+    return unauthorized_response();
+  };
+  request.extensions_mut().insert(Arc::clone(state));
+  next.run(request).await
 }
 
 #[cfg(test)]

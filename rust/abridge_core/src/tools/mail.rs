@@ -65,8 +65,7 @@ macro_rules! bulk_selection {
      sample (up to 10 cards). A message can also be in failed if only some copies or flags changed. \
      Unconfirmed writes may have taken effect. undo gives a tool and arguments, or calls to run in order, \
      for confirmed changes only. Pass undo arguments intact to target just those copies. Changes and \
-     previews need \"Allow drafts and changes\" for the account in ABridge's Settings > \
-     Mail."
+     previews require this bot's permission for the operation on each selected account."
   };
 }
 
@@ -77,14 +76,14 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     provider: "mail",
     operation: "list_accounts",
     description: concat!(
-      "List the configured mail accounts: account_identifier, address, aliases (other addresses the account \
+      "List mail accounts this bot can enumerate: account_identifier, address, aliases (other addresses the account \
        sends and receives as, usable as from when composing; absent when there are none), display_name (the \
        account's label in ABridge, never put on mail), sender_name (the name recipients see on mail composed from \
        this account; absent when mail goes out as the bare address), state (connecting, \
        syncing, idle, offline, auth_failed, error), message_count (messages cached with their headers), \
        bodies_cached_count (messages whose body is cached too), sync_note while the first message list load is \
        running (from the first moment, so an empty account and one still loading differ) or bodies are still \
-       being fetched, last_sync and last_error, can_write / can_send (what this account allows), and \
+       being fetched, last_sync and last_error, can_write / can_send (whether this bot has any such tools here), and \
        archive_style: mailbox (archive is a mailbox) or gmail_all_mail (Gmail labels: archiving removes INBOX and \
        the message stays in All Mail). Subject and \
        sender search covers every cached message; body search and snippets cover messages whose body is \
@@ -116,7 +115,7 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     operation: "list_threads",
     description: concat!(
       "List the newest threads, newest first by last_date (the newest message of the thread in the listed \
-       mailboxes), across every account unless account is set. mailbox is a path from mail_list_mailboxes \
+       mailboxes), across accounts enabled for this tool unless account is set. mailbox is a path from mail_list_mailboxes \
        (case-insensitive), a role word, or all (every mailbox but trash, junk, and drafts); it defaults to \
        inbox, and to all when unread_only is true. unread_only keeps threads with unread mail there; when one \
        mailbox's unread listing is short, unread_elsewhere counts unread threads in the other mailboxes (not \
@@ -278,7 +277,7 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     provider: "mail",
     operation: "search_messages",
     description: concat!(
-      "Search mail across every account (account limits it). query matches subject, body text, sender and recipient \
+      "Search mail across accounts enabled for this tool (account limits it). query matches subject, body text, sender and recipient \
        names and addresses (weighted much lower than subject and body, so a word in a sender's name does not \
        crowd out mail about it; use from for a sender), and attachment file names (whole, or by parts such as invoice or pdf) \
        and text. ",

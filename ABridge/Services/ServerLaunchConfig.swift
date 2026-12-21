@@ -6,8 +6,7 @@ import Foundation
 struct ServerLaunchSignature: Equatable {
     let host: String
     let port: UInt16
-    let bearerToken: String
-    let capabilities: [String]
+    let bots: [BotAccess]
     let mailAccounts: [MailAccount]
     /// Keyed digest of the mail passwords and database keys, so a password change restarts the
     /// server without the service keeping the password itself.
@@ -67,27 +66,37 @@ enum ServerLaunchConfig {
         return launch
     }
 
-    /// Mail tools exist only for usable accounts; without one, mail capabilities are not sent.
-    static func capabilities(_ capabilities: [String], usableMailAccounts: Int) -> [String] {
-        guard usableMailAccounts == 0 else { return capabilities }
-        let mail = Set(CapabilityCatalog.mailCapabilities.map(\.capabilityID))
-        return capabilities.filter { !mail.contains($0) }
-    }
-
     static func makeServerConfig(
         signature: ServerLaunchSignature,
         appVersion: String,
         mailAccounts: [MailAccountConfig],
         mailDataDir: String
     ) -> ServerConfig {
-        ServerConfig(
+        // Rust checks these account-wide guards in addition to the calling bot's exact grant.
+        var writable = Set<String>()
+        var sendable = Set<String>()
+        for bot in signature.bots {
+            for (id, tools) in bot.mailAccountTools {
+                for name in tools where bot.toolNames.contains(name) {
+                    if BotPolicy.mailWriteTools.contains(name) { writable.insert(id) }
+                    if BotPolicy.mailSendTools.contains(name) { sendable.insert(id) }
+                }
+            }
+        }
+        var accounts = mailAccounts
+        for index in accounts.indices {
+            let id = accounts[index].identifier
+            accounts[index].allowWrite = writable.contains(id)
+            accounts[index].allowSend = sendable.contains(id)
+        }
+        return ServerConfig(
             host: signature.host,
             port: signature.port,
-            bearerToken: signature.bearerToken,
+            bots: signature.bots,
             appVersion: appVersion,
             enabledProviders: enabledProviders,
-            enabledCapabilities: signature.capabilities,
-            mailAccounts: mailAccounts,
+            enabledCapabilities: BotPolicy.capabilities(for: signature.bots),
+            mailAccounts: accounts,
             mailDataDir: mailDataDir
         )
     }
@@ -96,4 +105,20 @@ enum ServerLaunchConfig {
 struct MailLaunchAccounts {
     var configs: [MailAccountConfig]
     var unavailableIdentifiers: Set<String>
+
+    /// A password or key may fail after policy validated the account settings. Recheck each
+    /// bot's own scope: a working account outside it must never keep that bot's tools enabled.
+    func restrictingMail(in bots: [BotAccess]) -> [BotAccess] {
+        let available = Set(configs.map(\.identifier))
+        return bots.map { bot in
+            guard !bot.mailAccountTools.isEmpty || bot.toolNames.contains(where: { $0.hasPrefix("mail_") }) else {
+                return bot
+            }
+            var updated = bot
+            updated.mailAccountTools = bot.mailAccountTools.filter { available.contains($0.key) }
+            let remaining = Set(updated.mailAccountTools.values.joined())
+            updated.toolNames.removeAll { $0.hasPrefix("mail_") && !remaining.contains($0) }
+            return updated
+        }
+    }
 }

@@ -1,10 +1,11 @@
 import SwiftUI
 
 struct DiagnosticsSettingsView: View {
-    let settingsStore: SettingsStore
-    let permissions: PermissionsStore
-    let app: AppStore
-    let calendars: CalendarSharingStore
+    let context: BotContext
+    private var settingsStore: SettingsStore {
+        context.settings
+    }
+
     @State private var filter = ActivityFilter.all
     @State private var selected: UsageAuditEntry?
     @State private var confirmingClear = false
@@ -52,7 +53,8 @@ struct DiagnosticsSettingsView: View {
                     Text("Up to 100 events stay in memory across server restarts.")
                     Spacer()
                     Button("Clear history…") { confirmingClear = true }
-                        .disabled(settingsStore.usageAuditEntries.isEmpty)
+                        .disabled(settingsStore.usageAuditEntries.isEmpty && context.workspace.activity
+                            .entries(for: nil).isEmpty)
                 }
             }
         }
@@ -65,7 +67,10 @@ struct DiagnosticsSettingsView: View {
                 .disabled(entries.isEmpty)
         }
         .confirmationDialog("Clear all activity?", isPresented: $confirmingClear, titleVisibility: .visible) {
-            Button("Clear history", role: .destructive) { Task { await settingsStore.clearActivity() } }
+            Button("Clear history", role: .destructive) {
+                context.workspace.activity.clear()
+                Task { await settingsStore.clearActivity() }
+            }
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("This also clears events hidden by the current filter and the MCP diagnostics log.")
@@ -73,21 +78,18 @@ struct DiagnosticsSettingsView: View {
         .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
             if let entry = selected { details(entry) }
         }
-        .task(id: settingsStore.serverStore.runState) {
-            repeat {
-                await settingsStore.refreshUsageAuditEntries()
-                guard settingsStore.serverStore.runState == .running else { return }
-                do { try await Task.sleep(for: .seconds(5)) } catch { return }
-            } while !Task.isCancelled
-        }
     }
 
     private func issue(for entry: UsageAuditEntry) -> String? {
         guard !entry.success else { return nil }
         if let provider = entry.provider {
-            let summary = permissions.summary(for: provider, appStore: app, calendarSharingStore: calendars)
-            if !summary.isEnabled { return "\(provider.title) is off. Review access." }
-            if let issue = summary.issue { return "Current access: \(issue)" }
+            if let bot = context.profiles.first(where: { $0.id == entry.botId }) {
+                let grant = bot.grant(for: provider)
+                if !grant.enabled { return "\(provider.title) is off for \(bot.name)." }
+                if let hint = BotAccessHint.text(for: provider, grant: grant, context: context) {
+                    return "Needs \(hint)"
+                }
+            }
             return "Check \(provider.title) access and the request in your agent."
         }
         return "Check the server status and your agent’s connection."
@@ -104,6 +106,9 @@ struct DiagnosticsSettingsView: View {
                 Label("Succeeded", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
             Divider()
+            if let bot = context.profiles.first(where: { $0.id == entry.botId }) {
+                LabeledContent("Bot", value: bot.name)
+            }
             LabeledContent("Service", value: entry.provider?.title ?? "MCP Server")
             if let tool = entry.toolName { LabeledContent("Tool", value: tool).textSelection(.enabled) }
             LabeledContent("Time", value: ActivityTime.date(entry.timestampUtc)?.formatted() ?? entry.timestampUtc)
@@ -116,8 +121,12 @@ struct DiagnosticsSettingsView: View {
                         ? "Review Mail" : "Review permissions")
                     {
                         selected = nil
-                        if let provider = entry.provider, provider != .mail {
-                            settingsStore.reviewPermissions(for: provider)
+                        context.workspace.showingDiagnostics = false
+                        if let provider = entry.provider,
+                           let bot = context.profiles.first(where: { $0.id == entry.botId })
+                        {
+                            context.choose(bot)
+                            context.workspace.dialog = .editor(provider)
                         } else {
                             settingsStore.selectedTab = entry.provider == .mail ? .mail : .mcp
                         }

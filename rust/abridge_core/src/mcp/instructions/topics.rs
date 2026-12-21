@@ -37,7 +37,7 @@ const REMINDERS: &[Part] = tips! {
     Example `due_date_components`: `{\"year\":2027,\"month\":5,\"day\":3,\"hour\":9,\"minute\":0}`. This floats unless \
     you put `time_zone` inside the components.",
   TOOL_UPDATE_REMINDER => "Send `calendar_item_identifier` and only changed fields. `due_date_components: null` \
-    removes a deadline. An alarm or recurrence array replaces the whole list.",
+    removes a deadline. Use only fields in the tool's schema. Arrays replace whole lists.",
   TOOL_MOVE_REMINDER => "Pair the task's `calendar_item_identifier` with the destination list's `calendar_identifier`.",
   TOOL_COMPLETE_REMINDER => "Use `calendar_item_identifier` once. A repeating task may return its next occurrence, \
     not a failed completion.",
@@ -152,8 +152,8 @@ const MAIL: &[Part] = tips! {
     copy use `format: original`, which returns a temporary server path.",
   TOOL_MAIL_EXPORT_MESSAGES => "Use `format: pdf` for a combined document. Leave `remote_images` off to avoid \
     notifying senders. Check `skipped` and `sync_note` before calling an export complete.",
-  TOOL_MAIL_CREATE_DRAFT => "For a reply pass `reply_to_thread_identifier` and Markdown `body`, omitting `to`, \
-    `cc` and `subject`. This targets the newest message from someone else. Review recipients and content with the user.",
+  TOOL_MAIL_CREATE_DRAFT => "Pass Markdown `body`. For a reply, if `reply_to_thread_identifier` is available, \
+    omit `to`, `cc` and `subject`. Review recipients and content with the user.",
   TOOL_MAIL_DELETE_DRAFT => "Pass the draft's own `message_identifier`, not the original message or thread ID.",
   TOOL_MAIL_SEND_DRAFT => "Show the user the exact saved draft and get approval first. Check `refused` and \
     `draft_removed`. A remaining draft is not proof that sending failed.",
@@ -161,11 +161,10 @@ const MAIL: &[Part] = tips! {
     Forwarding includes the original files by default. Check `refused`. A failed `sent_copy` is not a failed send.",
   TOOL_MAIL_UPDATE_MESSAGES => "Set `read` or `flagged`. Preview broad changes with `dry_run: true`. A thread ID \
     selects the whole thread, not just the newest message.",
-  TOOL_MAIL_MOVE_MESSAGES => "To restore a sender's mail, preview \
-    `{\"search\":{\"mailbox\":\"trash\",\"from\":\"jpark@example.com\"},\"mailbox\":\"inbox\",\"dry_run\":true}`. \
-    Moving to junk reports spam. Never use it for the user's own addresses or contacts.",
-  TOOL_MAIL_DELETE_MESSAGES => "Moves to Trash without erasing. Preview with `dry_run: true` and a narrow `search` \
-    or explicit IDs. Check `remaining` and individual failures before reporting how many moved.",
+  TOOL_MAIL_MOVE_MESSAGES => "Preview moves with `dry_run: true` and explicit message IDs. Moving to junk reports \
+    spam. Never use it for the user's own addresses or contacts.",
+  TOOL_MAIL_DELETE_MESSAGES => "Moves to Trash without erasing. Preview with `dry_run: true` and explicit IDs. \
+    Check `remaining` and individual failures before reporting how many moved.",
 };
 
 const MESSAGES: &[Part] = tips! {
@@ -192,12 +191,12 @@ const MAPS: &[Part] = tips! {
   TOOL_REVERSE_GEOCODE => "Pass latitude and longitude inside `coordinate`. Compare returned addresses before \
     identifying a place from a point.",
   TOOL_GET_PLACE => "Use a MapKit `identifier`. `url` is the place's website. `maps_url` is its Apple Maps link.",
-  TOOL_CALCULATE_ROUTE => "Use coordinates or MapKit IDs for both endpoints. `name` only labels. Avoidance is a \
+  TOOL_CALCULATE_ROUTE => "Use coordinates for both endpoints. `name` only labels. Avoidance is a \
     preference: check `has_tolls` and `has_highways`. A road absent from steps may still be used.",
   TOOL_ESTIMATE_TRAVEL_TIME => "For a deadline use `arrival_date` instead of `departure_date`. With neither, \
-    the trip starts now. Supply endpoints by coordinate or ID and put intermediate `waypoints` in travel order.",
+    the trip starts now. Supply endpoint coordinates and put intermediate `waypoints` in travel order.",
   TOOL_OPEN_NAVIGATION => "Opens Apple Maps on the server Mac, not the caller's device. Supply `source` and \
-    `destination` by coordinate or ID. Return `maps_url` for use on another Apple device.",
+    `destination` by coordinate. Return `maps_url` for use on another Apple device.",
 };
 
 const LOCATION: &[Part] = tips! {

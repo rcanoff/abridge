@@ -10,6 +10,8 @@ fn mock_provider_records_request() {
     provider: "eventkit".into(),
     operation: "list_calendars".into(),
     payload_json: "{}".into(),
+    reminder_list_ids: None,
+    calendar_ids: None,
   });
 
   assert!(response.ok);

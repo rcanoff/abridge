@@ -2,6 +2,7 @@ import Foundation
 
 private enum UsageAuditExportCodingKeys: String, CodingKey {
     case timestampUtc = "timestamp_utc"
+    case botID = "bot_id"
     case eventType = "event_type"
     case toolName = "tool_name"
     case success
@@ -9,6 +10,7 @@ private enum UsageAuditExportCodingKeys: String, CodingKey {
 }
 
 private struct UsageAuditExportEntry: Encodable {
+    let botID: String?
     let timestampUtc: String
     let eventType: String
     let toolName: String?
@@ -16,6 +18,7 @@ private struct UsageAuditExportEntry: Encodable {
     let durationMs: UInt64?
 
     init(_ entry: UsageAuditEntry) {
+        botID = entry.botId
         timestampUtc = entry.timestampUtc
         eventType = entry.eventType
         toolName = entry.toolName
@@ -25,6 +28,7 @@ private struct UsageAuditExportEntry: Encodable {
 
     func encode(to encoder: Encoder) throws {
         var container = encoder.container(keyedBy: UsageAuditExportCodingKeys.self)
+        try container.encodeIfPresent(botID, forKey: .botID)
         try container.encode(timestampUtc, forKey: .timestampUtc)
         try container.encode(eventType, forKey: .eventType)
         try container.encodeIfPresent(toolName, forKey: .toolName)

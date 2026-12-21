@@ -12,7 +12,7 @@ struct SettingsStoreCalendarCapabilitiesTests {
         defaults.removePersistentDomain(forName: suiteName)
         let appSettings = AppSettings(defaults: defaults)
         appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["calendars-read"])
+        let bot = TestStores.bot(.calendarsAndEvents, ["eventkit_calendars_list_calendars"])
 
         let remindersMock = MockRemindersPermissionService()
         remindersMock.status = .denied
@@ -23,6 +23,7 @@ struct SettingsStoreCalendarCapabilitiesTests {
         let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
+            bots: BotStore(profiles: [bot]),
             permissionService: remindersMock,
             eventsPermissionService: eventsMock
         )
@@ -30,7 +31,7 @@ struct SettingsStoreCalendarCapabilitiesTests {
         await settingsStore.performLaunchRestoreIfNeeded()
 
         #expect(await mock.startCallCount == 1)
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read", "eventkit.calendars.read"])
+        #expect(await mock.lastEnabledCapabilities == ["eventkit.calendars.read"])
     }
 
     @Test
@@ -41,7 +42,7 @@ struct SettingsStoreCalendarCapabilitiesTests {
         defaults.removePersistentDomain(forName: suiteName)
         let appSettings = AppSettings(defaults: defaults)
         appSettings.mcpEnabled = true
-        appSettings.saveCapabilityIDs(["calendars-read"])
+        let bot = TestStores.bot(.calendarsAndEvents, ["eventkit_calendars_list_calendars"])
 
         let eventsMock = MockEventsPermissionService()
         eventsMock.status = .denied
@@ -50,12 +51,13 @@ struct SettingsStoreCalendarCapabilitiesTests {
         let settingsStore = TestStores.settingsStore(
             appSettings: appSettings,
             serverStore: serverStore,
+            bots: BotStore(profiles: [bot]),
             eventsPermissionService: eventsMock
         )
 
         await settingsStore.performLaunchRestoreIfNeeded()
 
         #expect(await mock.startCallCount == 1)
-        #expect(await mock.lastEnabledCapabilities == ["diagnostics.read"])
+        #expect(await mock.lastEnabledCapabilities == [])
     }
 }

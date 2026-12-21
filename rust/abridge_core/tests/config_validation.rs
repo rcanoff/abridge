@@ -1,10 +1,12 @@
+mod support;
+
 use abridge_core::{CoreError, ProviderConfig, ServerConfig, validate_config};
 
 fn sample_config() -> ServerConfig {
   ServerConfig {
     host: "127.0.0.1".into(),
     port: 3020,
-    bearer_token: "test-token".into(),
+    bots: support::bots("test-token"),
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {
       name: "eventkit".into(),
@@ -206,7 +208,7 @@ fn rejects_whitespace_padded_capability() {
 #[test]
 fn rejects_empty_bearer_token() {
   let mut config = sample_config();
-  config.bearer_token = String::new();
+  config.bots[0].bearer_token = String::new();
   let err = validate_config(&config).expect_err("empty bearer token");
   assert!(matches!(err, CoreError::InvalidConfig { .. }));
   if let CoreError::InvalidConfig { message } = err {
@@ -217,7 +219,7 @@ fn rejects_empty_bearer_token() {
 #[test]
 fn rejects_whitespace_only_bearer_token() {
   let mut config = sample_config();
-  config.bearer_token = "   ".into();
+  config.bots[0].bearer_token = "   ".into();
   let err = validate_config(&config).expect_err("whitespace bearer token");
   assert!(matches!(err, CoreError::InvalidConfig { .. }));
   if let CoreError::InvalidConfig { message } = err {

@@ -5,6 +5,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::{
+  auth::BotSession,
   config::{ServerConfig, validate_config},
   diagnostics::{ProviderStatus, ServerStatus},
   error::CoreError,
@@ -34,7 +35,6 @@ pub struct ServerHandle {
 
 struct ServerInner {
   config: ServerConfig,
-  #[allow(dead_code)]
   provider: Arc<dyn ProviderBridge>,
   audit_store: Arc<UsageAuditStore>,
   status: ServerStatus,
@@ -203,7 +203,7 @@ async fn start_http_server(
   audit_store: Arc<UsageAuditStore>,
 ) -> Result<(oneshot::Sender<()>, JoinHandle<()>), CoreError> {
   let listener = tokio::net::TcpListener::bind(addr).await;
-  audit_store.record(EVENT_PORT_BIND, None, listener.is_ok(), None);
+  audit_store.record(EVENT_PORT_BIND, None, listener.is_ok(), None, None);
   let listener = listener.map_err(|error| CoreError::BindFailed {
     message: error.to_string(),
   })?;
@@ -360,21 +360,27 @@ impl ServerHandle {
       }
     };
 
-    let (mcp_state, audit_store) = {
+    let (sessions, audit_store) = {
       let inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
       let audit_store = inner.audit_store.clone();
-      let mcp_state = McpState {
-        bearer_token: inner.config.bearer_token.clone(),
-        app_version: inner.config.app_version.clone(),
-        enabled_capabilities: inner.config.enabled_capabilities.clone(),
-        enabled_providers: inner.config.enabled_providers.clone(),
-        provider: inner.provider.clone(),
-        audit_store: audit_store.clone(),
-        mail: mail.clone(),
-      };
-      (mcp_state, audit_store)
+      let sessions = inner
+        .config
+        .bots
+        .iter()
+        .map(|bot| BotSession {
+          token: zeroize::Zeroizing::new(bot.bearer_token.clone()),
+          state: Arc::new(McpState::new(
+            bot,
+            &inner.config,
+            inner.provider.clone(),
+            audit_store.clone(),
+            mail.as_ref(),
+          )),
+        })
+        .collect();
+      (sessions, audit_store)
     };
-    let router = http::router(mcp_state);
+    let router = http::router(sessions);
     let started = runtime.block_on(start_http_server(&addr, router, self.inner.clone(), audit_store));
 
     let (shutdown_tx, server_task) = match started {
@@ -398,7 +404,7 @@ impl ServerHandle {
       inner.mail = mail;
       inner.phase = ServerPhase::Running;
       inner.status = running_status(&inner.config);
-      inner.audit_store.record(EVENT_SERVER_START, None, true, None);
+      inner.audit_store.record(EVENT_SERVER_START, None, true, None, None);
       return Ok(());
     }
 
@@ -458,7 +464,7 @@ impl ServerHandle {
 
     let mut inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
     if record_server_stop {
-      inner.audit_store.record(EVENT_SERVER_STOP, None, true, None);
+      inner.audit_store.record(EVENT_SERVER_STOP, None, true, None, None);
     }
     inner.phase = ServerPhase::Stopped;
     inner.status = initial_status(&inner.config);
@@ -501,7 +507,9 @@ impl ServerHandle {
 
   pub fn record_api_key_rotation(&self, success: bool) {
     if let Ok(inner) = self.inner.lock() {
-      inner.audit_store.record(EVENT_API_KEY_ROTATION, None, success, None);
+      inner
+        .audit_store
+        .record(EVENT_API_KEY_ROTATION, None, success, None, None);
     }
   }
 
@@ -643,7 +651,7 @@ mod tests {
     ServerConfig {
       host: "127.0.0.1".into(),
       port: 18_080,
-      bearer_token: "test-token".into(),
+      bots: vec![],
       app_version: "test".into(),
       enabled_providers: vec![ProviderConfig {
         name: "eventkit".into(),

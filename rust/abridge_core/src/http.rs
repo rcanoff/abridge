@@ -10,21 +10,19 @@ use axum::{
   routing::{get, post},
 };
 
-use crate::{auth, mcp::McpState};
+use crate::auth::{self, BotSession};
 
 async fn health() -> axum::Json<serde_json::Value> {
   axum::Json(serde_json::json!({ "ok": true }))
 }
 
-pub fn router(state: McpState) -> Router {
-  let bearer_token = Arc::new(state.bearer_token.clone());
+pub fn router(sessions: Arc<[BotSession]>) -> Router {
   let public = Router::new().route("/health", get(health));
 
   let protected = Router::new()
     .route("/mcp", post(crate::mcp::handle_mcp))
     .route("/mcp/{token}", post(crate::mcp::handle_mcp))
-    .with_state(state)
-    .layer(middleware::from_fn_with_state(bearer_token, auth::require_bearer));
+    .layer(middleware::from_fn_with_state(sessions, auth::require_bearer));
 
   public.merge(protected)
 }

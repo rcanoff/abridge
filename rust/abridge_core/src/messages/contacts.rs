@@ -52,6 +52,8 @@ impl Names {
       provider: "contacts".into(),
       operation: "list_contacts".into(),
       payload_json: "{}".into(),
+      reminder_list_ids: None,
+      calendar_ids: None,
     });
     if !response.ok {
       tracing::debug!("contacts lookup for messages failed");
@@ -75,7 +77,7 @@ impl Names {
     match self.unavailable {
       Unavailable::No => None,
       Unavailable::Disabled => Some(
-        "Contact names are not available: Contacts read is off in ABridge's Settings. People appear as handles \
+        "Contact names are not available: this bot cannot list contacts. People appear as handles \
          only; query, from, and chat_name match handles (phone numbers and addresses) and group names, not \
          contact names.",
       ),

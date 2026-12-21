@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 use super::attachment_shape;
 use super::ident::{self, IdKind};
 use crate::mail::account::MailAccount;
+use crate::mail::runtime::MailRuntime;
 use crate::mail::status::MailAccountState;
 
 /// RFC 3339 UTC time of Unix seconds.
@@ -86,7 +87,9 @@ fn state_word(state: MailAccountState) -> &'static str {
   }
 }
 
-pub(crate) fn account(account: &MailAccount) -> Value {
+pub(crate) fn account(runtime: &MailRuntime, account: &MailAccount) -> Value {
+  use crate::tools::*;
+
   let status = account.status();
   let mut object = Map::new();
   put(&mut object, "account_identifier", json!(account.identifier()));
@@ -104,8 +107,20 @@ pub(crate) fn account(account: &MailAccount) -> Value {
   put(&mut object, "sync_note", json!(note));
   put(&mut object, "last_sync", json!(status.last_sync_utc));
   put(&mut object, "last_error", json!(status.last_error));
-  put(&mut object, "can_write", json!(account.allow_write()));
-  put(&mut object, "can_send", json!(account.allow_send()));
+  let allowed = |tool| runtime.allows(account.identifier(), tool);
+  let can_write = account.allow_write()
+    && [
+      TOOL_MAIL_CREATE_DRAFT,
+      TOOL_MAIL_DELETE_DRAFT,
+      TOOL_MAIL_UPDATE_MESSAGES,
+      TOOL_MAIL_MOVE_MESSAGES,
+      TOOL_MAIL_DELETE_MESSAGES,
+    ]
+    .into_iter()
+    .any(allowed);
+  let can_send = account.allow_send() && [TOOL_MAIL_SEND_DRAFT, TOOL_MAIL_SEND_MESSAGE].into_iter().any(allowed);
+  put(&mut object, "can_write", json!(can_write));
+  put(&mut object, "can_send", json!(can_send));
   object.insert("archive_style".into(), json!(account.archive_style().as_str()));
   Value::Object(object)
 }

@@ -10,14 +10,15 @@ extension EventKitStoreing {
     }
 }
 
-/// Limits MCP to the calendars the user shares in Settings. Calendars outside the selection are
-/// absent from calendar lists, and their reminders and events read as unknown identifiers.
+/// Keeps list queries, item lookups and mutation destinations inside the same calendar selection.
 @MainActor
 final class SharedCalendarsEventKitStore: EventKitStoreing {
     private let base: any EventKitStoreing
     private let sharedIdentifiers: @MainActor (CalendarSharingKind) -> Set<String>?
+    /// EventKit can treat an empty calendar array as all calendars. Never submit that query.
+    private static let noCalendars = NSPredicate(value: false)
 
-    /// A queued request must keep its launch's scope even if a newer launch has different tools.
+    /// Each request keeps an immutable snapshot, independent of concurrent bots and Settings edits.
     init(base: any EventKitStoreing, sharing: [CalendarSharingKind: Set<String>]) {
         self.base = base
         sharedIdentifiers = { sharing[$0] }
@@ -51,7 +52,8 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
     }
 
     func predicateForReminders(in calendars: [EKCalendar]) -> NSPredicate {
-        base.predicateForReminders(in: calendars)
+        guard !calendars.isEmpty else { return Self.noCalendars }
+        return base.predicateForReminders(in: calendars)
     }
 
     func predicateForIncompleteReminders(
@@ -59,7 +61,12 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
         ending endDate: Date?,
         calendars: [EKCalendar]
     ) -> NSPredicate {
-        base.predicateForIncompleteReminders(withDueDateStarting: startDate, ending: endDate, calendars: calendars)
+        guard !calendars.isEmpty else { return Self.noCalendars }
+        return base.predicateForIncompleteReminders(
+            withDueDateStarting: startDate,
+            ending: endDate,
+            calendars: calendars
+        )
     }
 
     func predicateForCompletedReminders(
@@ -67,21 +74,23 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
         ending endDate: Date?,
         calendars: [EKCalendar]
     ) -> NSPredicate {
-        base.predicateForCompletedReminders(
+        guard !calendars.isEmpty else { return Self.noCalendars }
+        return base.predicateForCompletedReminders(
             withCompletionDateStarting: startDate,
             ending: endDate,
             calendars: calendars
         )
     }
 
-    /// Filters results too: an empty shared selection yields an empty calendar array, which
-    /// EventKit predicates do not reliably treat as "no calendars".
+    /// Check returned objects too, including a calendar change while EventKit was fetching.
     func fetchReminders(matching predicate: NSPredicate) throws -> [EKReminder] {
-        try base.fetchReminders(matching: predicate).filter { isShared($0.calendar, for: .reminderLists) }
+        guard predicate !== Self.noCalendars else { return [] }
+        return try base.fetchReminders(matching: predicate).filter { isShared($0.calendar, for: .reminderLists) }
     }
 
     func fetchReminder(withIdentifier id: String) throws -> EKReminder? {
-        guard let reminder = try base.fetchReminder(withIdentifier: id),
+        guard sharedIdentifiers(.reminderLists)?.isEmpty != true,
+              let reminder = try base.fetchReminder(withIdentifier: id),
               isShared(reminder.calendar, for: .reminderLists)
         else {
             return nil
@@ -130,15 +139,18 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
     }
 
     func predicateForEvents(withStart startDate: Date, end endDate: Date, calendars: [EKCalendar]) -> NSPredicate {
-        base.predicateForEvents(withStart: startDate, end: endDate, calendars: calendars)
+        guard !calendars.isEmpty else { return Self.noCalendars }
+        return base.predicateForEvents(withStart: startDate, end: endDate, calendars: calendars)
     }
 
     func fetchEvents(matching predicate: NSPredicate) throws -> [EKEvent] {
-        try base.fetchEvents(matching: predicate).filter { isShared($0.calendar, for: .eventCalendars) }
+        guard predicate !== Self.noCalendars else { return [] }
+        return try base.fetchEvents(matching: predicate).filter { isShared($0.calendar, for: .eventCalendars) }
     }
 
     func fetchEvent(withIdentifier id: String) throws -> EKEvent? {
-        guard let event = try base.fetchEvent(withIdentifier: id),
+        guard sharedIdentifiers(.eventCalendars)?.isEmpty != true,
+              let event = try base.fetchEvent(withIdentifier: id),
               isShared(event.calendar, for: .eventCalendars)
         else {
             return nil
