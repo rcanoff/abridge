@@ -192,6 +192,17 @@ nav a { padding-block: 10px; }
 .mono { filter: brightness(0) opacity(.87); }
 .privacy > p { max-width: 610px; margin-inline: auto; text-wrap: pretty; }
 .privacy > p + p { margin: 14px auto 34px; }
+#settings-demo {
+  display: block;
+  width: min(100%, 964px);
+  height: clamp(580px, 88svh, 818px);
+  margin: auto;
+  border: 0;
+  border-radius: 24px;
+  filter: drop-shadow(0 18px 26px #071a391c);
+}
+.privacy noscript { display: block; text-align: center; }
+@media (scripting: none) { #settings-demo { display: none; } }
 .guide a:has(picture) { display: block; cursor: zoom-in; }
 html:has(.viewer[open]) { overflow: hidden; }
 .viewer { padding: 0; border: 0; background: transparent; color: white; max-width: 96vw; max-height: 96dvh; }
@@ -201,7 +212,7 @@ html:has(.viewer[open]) { overflow: hidden; }
 .viewer button { width: 40px; height: 40px; border-radius: 50%; background: #ffffff26; font-size: 22px; }
 .viewer button:hover { background: #ffffff42; }
 .viewer button:last-child { position: absolute; right: 4px; }
-.viewer img { display: block; width: min(94vw, 1100px, calc((96dvh - 64px) * 1.099)); height: auto; border-radius: 2%; }
+.viewer img { display: block; width: min(94vw, 1100px, calc((96dvh - 64px) * 1568 / 1259)); height: auto; border-radius: 2.5% / 3.1%; }
 /* The examples and screenshot switcher work without JavaScript. */
 #examples { padding-block: var(--gap); }
 #examples h2 em { display: block; }
@@ -277,10 +288,15 @@ code { font: .9em/1.45 ui-monospace, 'SFMono-Regular', Consolas, monospace; over
 .appearance label { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
 .appearance label:hover:not(:has(:checked)) { background: #ffffff38; }
 .appearance svg { width: 18px; height: 18px; }
+.screens .switch { width: min(100%, 475px); }
+.screens .switch label { flex: 1 1 auto; padding: 8px 3px; text-align: center; font-size: clamp(.74rem, 1.6vw, .89rem); white-space: nowrap; }
 .screens a { display: none; cursor: zoom-in; }
-.screens:has([aria-controls=overview-screen]:checked) #overview-screen,
-.screens:has([aria-controls=permissions-screen]:checked) #permissions-screen { display: block; }
-.screens img, .guide main img { display: block; width: 100%; height: auto; border-radius: 2%; box-shadow: 0 20px 46px -14px #15304438, 0 1px 4px #15304412; }
+.screens:has([aria-controls=bots-screen]:checked) #bots-screen,
+.screens:has([aria-controls=token-screen]:checked) #token-screen,
+.screens:has([aria-controls=accounts-screen]:checked) #accounts-screen,
+.screens:has([aria-controls=servers-screen]:checked) #servers-screen,
+.screens:has([aria-controls=tools-screen]:checked) #tools-screen { display: block; }
+.screens img, .guide main img { display: block; width: 100%; height: auto; border-radius: 2.5% / 3.1%; box-shadow: 0 20px 46px -14px #15304438, 0 1px 4px #15304412; }
 
 #faq { display: grid; align-items: start; grid-template-columns: .8fr 1.25fr; gap: 6%; padding-block: var(--gap); }
 .questions details { border-bottom: 1px solid var(--rule); }

@@ -28,12 +28,16 @@
     <p>Find an address someone texted you or check the last change of plans in a group chat. ABridge reads the iMessage, SMS, and RCS conversations available in Messages on your Mac. Reading doesn’t mark messages as read.</p>
 
     <h2>1. Give ABridge access to Messages</h2>
-    <p><a href="../#setup">Install ABridge</a> on an Apple silicon Mac running macOS 27 or later. In <b>Settings → Experimental</b>, turn on <b>Allow experimental features</b> and enable Messages. Follow the prompt to grant ABridge Full Disk Access in System Settings. This is a broad macOS permission. Reopen ABridge if prompted.</p>
+    <p><a href="../#setup">Install ABridge</a> on an Apple silicon Mac running macOS 27 or later. In <b>macOS Access</b>, turn on <b>Experimental features</b>. Grant ABridge Full Disk Access in System Settings and reopen ABridge if prompted. This broad macOS permission doesn’t give any bot access on its own.</p>
+    <picture data-title="macOS Access">
+      <source media="(prefers-color-scheme: dark)" srcset="../assets/mac-access-dark.webp">
+      <img src="../assets/mac-access.webp" loading="lazy" width="1568" height="1259" alt="macOS Access lists Full Disk Access separately from Messages Automation">
+    </picture>
     <h2>2. Keep sending off</h2>
-    <p>Open the Messages row and leave <b>Allow sending</b> off. You don’t need Automation to search.</p>
-    <p>Enable Contacts read access only if you want to find people by name. Without it, use a phone number, email address, or group chat name.</p>
+    <p>Choose <b>Add bot</b>, give it a name, and choose your client. Open its <b>Permissions → Messages</b>, select <b>Read-only</b>, and save. <b>Send messages</b> is a separate choice. You don’t need Automation to search.</p>
+    <p>Give that bot <b>Contacts</b> read access only if you want to find people by name. Without it, use a phone number, email address, or group chat name.</p>
     <h2>3. Connect Claude Code or Codex</h2>
-    <p>In <b>Settings → MCP Server</b>, turn on <b>Enable server</b>. Choose <b>Overview → Add agent</b>, select your client, and run the copied command in Terminal. Keep the command private: it contains the access key for your enabled tools.</p>
+    <p>Choose <b>Start server</b>. On the bot’s <b>Access token</b> tab, choose <b>Connect agent…</b>, select your client, and run the copied command in Terminal. Keep the command private: it contains that bot’s token.</p>
     <p>Keep ABridge running and ask your client a focused question. Replace the group name with one of yours:</p>
     <blockquote>In the “Friday dinner” group, where and when did we agree to meet? Quote the most recent confirmation. Don’t send anything.</blockquote>
     <h2>Can it read a photo or PDF?</h2>

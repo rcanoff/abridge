@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self'; form-action 'none'; base-uri 'none'">
+  <title>Try bot permissions in ABridge</title>
+  <link rel="stylesheet" href="demo.css">
+  <script defer src="demo-mail.js"></script>
+  <script defer src="demo.js"></script>
+</head>
+<body>
+  <div class="window" id="window">
+    <div class="veil" data-do="hideNav"></div>
+    <aside id="side" aria-label="ABridge settings"></aside>
+    <main id="detail"></main>
+    <div role="status" id="toast" class="toast" hidden></div>
+  </div>
+  <footer>Sample data only <button type="button" class="link" data-do="reset">Reset demo</button></footer>
+  <dialog id="sheet" aria-labelledby="sheetTitle"></dialog>
+  <dialog id="permission" class="prompt" aria-labelledby="permissionTitle"></dialog>
+</body>
+</html>
