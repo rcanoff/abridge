@@ -165,11 +165,7 @@ struct SettingsWindowView: View {
                 }
             }
         case .permissions:
-            ScrollView {
-                BotMacAccess(context: context)
-                    .padding(.horizontal, 28).padding(.vertical, 25)
-            }
-            .scrollBounceBehavior(.basedOnSize)
+            BotMacAccess(context: context)
         case .activity:
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {

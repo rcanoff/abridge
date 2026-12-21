@@ -4,6 +4,42 @@ import Testing
 
 @Suite("ProviderPermissionPresentation")
 struct ProviderPermissionPresentationTests {
+    @Test
+    @MainActor
+    func experimentalVisibilityAndPresetsRespectSavedBotChoices() throws {
+        let suite = "ProviderPermissionPresentation.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        let context = BotContext(settings: TestStores.settingsStore(
+            appSettings: settings, serverStore: ServerStore(serverService: MockServerService())
+        ), app: TestStores.appStore(), calendars: CalendarSharingStore(defaults: defaults) { _ in [] },
+        workspace: BotWorkspace())
+        let messages = BotGrant(enabled: true, tools: ["messages_list_chats", "messages_send_message"])
+        let notes = BotGrant(enabled: false, tools: ["notes_search_notes"])
+        let contacts = BotGrant(enabled: true, tools: ["contacts_get_contact"])
+        let mail = BotGrant.mail(["work": ["mail_search_messages"]])
+        let bot = BotProfile(name: "Work", client: "Custom", token: "test", permissions: [
+            "messages": messages, "notes": notes, "contacts": contacts,
+        ])
+
+        #expect(Set(context.visibleApps) == Set(ProviderPermissionKind.allCases).subtracting([.messages, .notes]))
+        #expect(context.experimentalGates.isEmpty)
+        let updated = context.applyingPreset(["mail": mail], to: bot)
+        #expect(updated.permissions == ["messages": messages, "notes": notes, "mail": mail])
+
+        settings.experimentalFeaturesEnabled = true
+        #expect(context.visibleApps.contains(.messages))
+        #expect(context.visibleApps.contains(.notes))
+        #expect(context.experimentalGates == [.disk, .messages, .notes])
+        #expect(Set(context.experimentalGates).isDisjoint(with: BotAccessGate.standardPrivacy))
+        #expect(context.applyingPreset(["mail": mail], to: updated).permissions == ["mail": mail])
+
+        settings.experimentalFeaturesEnabled = false
+        #expect(context.visibleApps.contains(where: \.isExperimental) == false)
+        #expect(context.experimentalGates.isEmpty)
+    }
+
     @Test(arguments: [AutomationStatus.denied, .unknown, .notDetermined, .granted])
     @MainActor
     func messagesReportsReadingSeparatelyFromSending(automation: AutomationStatus) throws {

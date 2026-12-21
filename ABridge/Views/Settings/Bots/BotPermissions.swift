@@ -13,11 +13,9 @@ struct BotPermissions: View {
         context.settings.serverStore
     }
 
-    private var enabled: Int {
-        ProviderPermissionKind.botOrder.count { bot.grant(for: $0).enabled }
-    }
-
     var body: some View {
+        let apps = context.visibleApps
+        let enabled = apps.count { bot.grant(for: $0).enabled }
         VStack(alignment: .leading, spacing: 0) {
             if bot.token == nil || server.runState != .running { notice }
             HStack(spacing: 7) {
@@ -30,10 +28,10 @@ struct BotPermissions: View {
             }
             .padding(.horizontal, 9).padding(.top, 18).padding(.bottom, 8)
             VStack(spacing: 0) {
-                ForEach(ProviderPermissionKind.botOrder) { kind in
+                ForEach(apps) { kind in
                     BotPermissionRow(context: context, bot: bot, kind: kind)
                         .overlay(alignment: .top) {
-                            if kind != ProviderPermissionKind.botOrder.first {
+                            if kind != apps.first {
                                 Rectangle().fill(style.separator).frame(height: 1).padding(.horizontal, 14)
                             }
                         }
