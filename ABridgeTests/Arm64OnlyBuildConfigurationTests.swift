@@ -11,14 +11,20 @@ struct Arm64OnlyBuildConfigurationTests {
 
     @Test
     func xcframeworkLibraryIsArm64Only() throws {
-        let library = repoRoot
-            .appendingPathComponent("ABridgeCore/abridge_core.xcframework/macos-arm64/libabridge_core.a")
-        #expect(FileManager.default.fileExists(atPath: library.path))
-
-        let output = try runCommand(executable: "/usr/bin/lipo", arguments: ["-info", library.path])
-        #expect(output.contains("architecture: arm64") || output.contains("are: arm64"))
-        #expect(!output.contains("x86_64"))
-        #expect(!output.contains("are: x86_64"))
+        // The build gate checks the archive itself with the selected Xcode's lipo.
+        let framework = repoRoot.appending(path: "ABridgeCore/abridge_core.xcframework")
+        let data = try Data(contentsOf: framework.appending(path: "Info.plist"))
+        let plist = try PropertyListSerialization.propertyList(from: data, format: nil)
+        let info = try #require(plist as? [String: Any])
+        let libraries = try #require(info["AvailableLibraries"] as? [[String: Any]])
+        try #require(libraries.count == 1)
+        let library = libraries[0]
+        #expect(library["SupportedPlatform"] as? String == "macos")
+        #expect(library["SupportedArchitectures"] as? [String] == ["arm64"])
+        #expect(library["LibraryIdentifier"] as? String == "macos-arm64")
+        #expect(library["LibraryPath"] as? String == "libabridge_core.a")
+        let archive = framework.appending(path: "macos-arm64/libabridge_core.a")
+        #expect(FileManager.default.fileExists(atPath: archive.path))
     }
 
     @Test
@@ -38,21 +44,5 @@ struct Arm64OnlyBuildConfigurationTests {
         #expect(contents.contains("aarch64-apple-darwin"))
         #expect(!contents.contains("x86_64-apple-darwin"))
         #expect(!contents.contains("lipo"))
-    }
-
-    private func runCommand(executable: String, arguments: [String]) throws -> String {
-        let process = Process()
-        let pipe = Pipe()
-        process.executableURL = URL(fileURLWithPath: executable)
-        process.arguments = arguments
-        process.standardOutput = pipe
-        process.standardError = pipe
-        try process.run()
-        process.waitUntilExit()
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        let output = String(bytes: data, encoding: .utf8) ?? ""
-        let command = "\(executable) \(arguments.joined(separator: " "))"
-        #expect(process.terminationStatus == 0, "command failed: \(command) — \(output)")
-        return output
     }
 }

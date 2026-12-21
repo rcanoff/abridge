@@ -9,6 +9,7 @@
 
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,7 +18,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use super::Context;
 use super::args;
-use super::contacts::{Names, normalize_email, phone_digits, same_handle};
+use super::contacts::{Names, normalize_email, phone_digits};
 use super::error::MessagesError;
 use super::osascript::{self, ScriptOutcome};
 use super::query::{self, ChatSet, chat_by_guid, chat_not_found, resolve_chat};
@@ -50,7 +51,7 @@ enum Target {
 struct Request {
   target: Target,
   text: Option<String>,
-  files: Vec<PathBuf>,
+  files: Vec<String>,
 }
 
 impl Request {
@@ -78,11 +79,18 @@ pub(crate) fn send_message(path: &Path, arguments: &Value, ctx: &Context<'_>) ->
     return Err(nothing_sent("pass exactly one of chat_identifier, chat_name, or to"));
   }
   let recipient = to.map(recipient).transpose()?;
-  let names = ctx.names();
+  let mut names = ctx.names();
   let _guard = SENDS.lock().unwrap_or_else(|err| err.into_inner());
   let (target, baseline) = store::with_snapshot(path, |conn| {
+    names.bind_handles(conn, arguments)?;
     let target = match recipient {
-      Some(handle) => Target::To { handle, service },
+      Some(handle) => {
+        if names.ambiguous_local(&handle) {
+          // Use the same candidate response as a lookup by number, before staging or dispatch.
+          query::chats_by_name(conn, &handle, &names)?;
+        }
+        Target::To { handle, service }
+      }
       None => {
         let set = resolve_chat(conn, arguments, &names, true)?.ok_or_else(chat_not_found)?;
         Target::Chat(pick_chat(set, requested_service, chat_name.is_some())?)
@@ -92,14 +100,17 @@ pub(crate) fn send_message(path: &Path, arguments: &Value, ctx: &Context<'_>) ->
     Ok((target, baseline))
   })
   .map_err(before_send)?;
-  let request = Request { target, text, files };
-  let staged = stage_files(path, &request.files)?;
+  let request = Request {
+    target,
+    text,
+    files: stage_files(path, &files)?,
+  };
   let script_request = match &request.target {
     Target::Chat(chat) => json!({
-      "chat_guid": chat.guid, "text": request.text, "files": staged, "service": Value::Null
+      "chat_guid": chat.guid, "text": request.text, "files": request.files, "service": Value::Null
     }),
     Target::To { handle, service } => json!({
-      "to": handle, "service": service, "text": request.text, "files": staged
+      "to": handle, "service": service, "text": request.text, "files": request.files
     }),
   };
   let parts = request.parts();
@@ -381,16 +392,32 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
   let mut settle_deadline: Option<Instant> = None;
   let mut last_good: Option<Value> = None;
   let mut found = 0;
+  let mut matched = Vec::new();
   loop {
     let outcome = store::with_snapshot(path, |conn| {
-      let rowids = new_rows(conn, &request.target, baseline)?;
-      let present = rowids.len().min(parts);
-      found = found.max(present);
-      let rows = rows::messages_by_rowid(conn, &rowids[..present])?;
+      // Recheck the parts in this same snapshot, without replacing a pinned row with a later send.
+      let current = new_rows(
+        conn,
+        path,
+        request,
+        baseline,
+        names,
+        settle_deadline.unwrap_or(deadline),
+        &matched,
+      )?;
+      if matched.len() == parts && current != matched {
+        return Ok(Poll::Done(Err(MessagesError::new(
+          "send_unconfirmed",
+          "the outgoing message changed during confirmation; it may have been sent. Check with messages_list_messages before retrying",
+        ))));
+      }
+      matched = current;
+      found = found.max(matched.len());
+      let rows = rows::messages_by_rowid(conn, &matched)?;
       if rows.iter().any(|row| row.error != 0) {
         return Ok(Poll::Done(finish(conn, path, rows, names)));
       }
-      if present < parts {
+      if rows.len() < parts {
         return Ok(Poll::Waiting);
       }
       // SMS and RCS stop at `sent`; iMessage keeps waiting for `delivered` or a failure.
@@ -419,7 +446,11 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
     };
     match outcome {
       Ok(Poll::Done(result)) => return result.map_err(fail),
-      Ok(Poll::Settling(Ok(shaped))) => last_good = Some(shaped),
+      Ok(Poll::Settling(Ok(shaped))) => {
+        last_good = Some(shaped);
+        #[cfg(test)]
+        super::send_tests::after_pending_read(path);
+      }
       Ok(Poll::Settling(Err(_)) | Poll::Waiting) => {}
       Err(error) if error.code == "messages_error" => {}
       Err(error) => return Err(fail(error)),
@@ -450,7 +481,13 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
       }
       _ => {}
     }
-    thread::sleep(CONFIRM_STEP);
+    thread::sleep(
+      CONFIRM_STEP.min(
+        settle_deadline
+          .unwrap_or(deadline)
+          .saturating_duration_since(Instant::now()),
+      ),
+    );
   }
 }
 
@@ -497,49 +534,126 @@ fn finish(conn: &Connection, path: &Path, rows: Vec<MessageRow>, names: &Names) 
   Ok(Value::Object(object))
 }
 
-/// Outgoing message rows newer than `baseline` for the target, oldest first.
-fn new_rows(conn: &Connection, target: &Target, baseline: i64) -> Result<Vec<i64>, MessagesError> {
-  const OUTGOING: &str = "m.ROWID > ?1 AND m.is_from_me = 1 AND COALESCE(m.associated_message_type, 0) = 0 \
-    AND m.item_type = 0";
-  match target {
-    Target::Chat(chat) => {
-      let sql = format!(
-        "SELECT m.ROWID FROM message m JOIN chat_message_join j ON j.message_id = m.ROWID \
-         WHERE j.chat_id = ?2 AND {OUTGOING} ORDER BY m.ROWID"
-      );
-      let mut stmt = conn.prepare(&sql)?;
-      let rowids = stmt
-        .query_map(params![baseline, chat.rowid], |row| row.get(0))?
-        .collect::<rusqlite::Result<Vec<i64>>>()?;
-      Ok(rowids)
+/// Match the script's parts in order, ignoring other clients' outgoing messages (including their failures).
+fn new_rows(
+  conn: &Connection,
+  path: &Path,
+  request: &Request,
+  baseline: i64,
+  names: &Names,
+  deadline: Instant,
+  pinned: &[i64],
+) -> Result<Vec<i64>, MessagesError> {
+  let (chat, service) = match &request.target {
+    Target::Chat(chat) => (Some(chat.rowid), None),
+    Target::To { service, .. } => (None, Some(*service)),
+  };
+  let mut stmt = conn.prepare(
+    "SELECT m.ROWID, m.text, m.attributedBody, h.id, c.style, j.chat_id, \
+       (SELECT group_concat(ph.id, char(31)) FROM chat_handle_join chj \
+        JOIN handle ph ON ph.ROWID = chj.handle_id WHERE chj.chat_id = j.chat_id) \
+     FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id \
+     LEFT JOIN chat_message_join j ON j.message_id = m.ROWID LEFT JOIN chat c ON c.ROWID = j.chat_id \
+     WHERE m.ROWID > ?1 AND m.is_from_me = 1 AND COALESCE(m.associated_message_type, 0) = 0 \
+       AND m.item_type = 0 AND COALESCE(m.date_retracted, 0) = 0 AND COALESCE(m.is_system_message, 0) = 0 \
+       AND COALESCE(m.reply_to_guid, '') = '' AND COALESCE(m.thread_originator_guid, '') = '' \
+       AND COALESCE(m.schedule_type, 0) = 0 AND COALESCE(m.schedule_state, 0) = 0 \
+       AND (?2 IS NULL OR j.chat_id = ?2) AND (?3 IS NULL OR m.service = ?3 COLLATE NOCASE) ORDER BY m.ROWID",
+  )?;
+  let mut attachments = conn.prepare(
+    "SELECT a.filename, a.transfer_name FROM message_attachment_join j JOIN attachment a ON a.ROWID = j.attachment_id \
+     WHERE j.message_id = ?1 AND COALESCE(a.hide_attachment, 0) = 0 LIMIT 2",
+  )?;
+  let mut query = stmt.query(params![baseline, chat, service])?;
+  let mut found = Vec::with_capacity(request.parts());
+  let mut matched_chat = chat;
+  while let Some(row) = query.next()? {
+    let rowid: i64 = row.get(0)?;
+    if pinned.len() == request.parts() && pinned.get(found.len()) != Some(&rowid) {
+      continue;
     }
-    Target::To { handle, .. } => {
-      let sql = format!(
-        "SELECT m.ROWID, h.id, (SELECT group_concat(ph.id, char(31)) FROM chat_message_join j \
-           JOIN chat_handle_join chj ON chj.chat_id = j.chat_id JOIN handle ph ON ph.ROWID = chj.handle_id \
-           WHERE j.message_id = m.ROWID) \
-         FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id WHERE {OUTGOING} ORDER BY m.ROWID"
-      );
-      let mut stmt = conn.prepare(&sql)?;
-      let mut found = Vec::new();
-      let mut query = stmt.query(params![baseline])?;
-      while let Some(row) = query.next()? {
-        let sender: Option<String> = row.get(1)?;
-        let participants: Option<String> = row.get(2)?;
-        let direct_to_handle = match participants.as_deref() {
-          Some(list) => {
-            let handles: Vec<&str> = list.split('\u{1f}').collect();
-            handles.len() == 1 && same_handle(handles[0], handle)
-          }
-          None => false,
-        };
-        if direct_to_handle || sender.as_deref().is_some_and(|sender| same_handle(sender, handle)) {
-          found.push(row.get(0)?);
-        }
+    let chat_id: Option<i64> = row.get(5)?;
+    if found.last() == Some(&rowid) || (matched_chat.is_some() && matched_chat != chat_id) {
+      continue;
+    }
+    if let Target::To { handle, .. } = &request.target {
+      let participants: Option<String> = row.get(6)?;
+      let recipient = match participants {
+        Some(list) if list.contains('\u{1f}') => continue,
+        Some(single) => Some(single),
+        None => row.get(3)?,
+      };
+      if row.get::<_, Option<i64>>(4)? == Some(43) || !recipient.is_some_and(|id| names.matches_recipient(&id, handle))
+      {
+        continue;
       }
-      Ok(found)
+    }
+    let text: Option<String> = row.get(1)?;
+    let body: Option<Vec<u8>> = row.get(2)?;
+    let actual = rows::raw_text(text.as_deref(), body.as_deref());
+    let mut files = attachments.query([rowid])?;
+    if found.is_empty()
+      && let Some(expected) = &request.text
+    {
+      if actual != expected.as_str() || files.next()?.is_some() {
+        continue;
+      }
+    } else {
+      let file = &request.files[found.len() - usize::from(request.text.is_some())];
+      if !matches!(actual.as_ref(), "" | "\u{fffc}") {
+        continue;
+      }
+      let Some(attachment) = files.next()? else { continue };
+      let filename: Option<String> = attachment.get(0)?;
+      let transfer: Option<String> = attachment.get(1)?;
+      if files.next()?.is_some()
+        || !filename
+          .is_some_and(|filename| file_matches(path, Path::new(file), &filename, transfer.as_deref(), deadline))
+      {
+        continue;
+      }
+    }
+    matched_chat = chat_id;
+    found.push(rowid);
+    if found.len() == request.parts() {
+      break;
     }
   }
+  Ok(found)
+}
+
+/// Messages can retain the unique staging path or copy the file into its own directory. A title alone is not proof.
+fn file_matches(store: &Path, staged: &Path, filename: &str, transfer: Option<&str>, deadline: Instant) -> bool {
+  let Ok(actual) = super::attachment::resolve_file(store, filename) else {
+    return false;
+  };
+  if actual == staged {
+    return true;
+  }
+  let title = transfer
+    .filter(|name| !name.is_empty())
+    .or_else(|| actual.file_name()?.to_str());
+  title == staged.file_name().and_then(|name| name.to_str()) && same_bytes(staged, &actual, deadline).unwrap_or(false)
+}
+
+fn same_bytes(staged: &Path, actual: &Path, deadline: Instant) -> std::io::Result<bool> {
+  let mut source = crate::private_dir::open_regular(staged)?;
+  let mut copy = crate::private_dir::open_regular(actual)?;
+  let mut left = source.metadata()?.len();
+  if left > MAX_FILE_BYTES || left != copy.metadata()?.len() {
+    return Ok(false);
+  }
+  let (mut a, mut b) = ([0; 16384], [0; 16384]);
+  while left > 0 {
+    let count = left.min(a.len() as u64) as usize;
+    source.read_exact(&mut a[..count])?;
+    copy.read_exact(&mut b[..count])?;
+    left -= count as u64;
+    if a[..count] != b[..count] || (left > 0 && Instant::now() >= deadline) {
+      return Ok(false);
+    }
+  }
+  Ok(true)
 }
 
 fn confirm_budget() -> Duration {

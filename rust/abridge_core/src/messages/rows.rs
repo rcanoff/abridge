@@ -5,6 +5,7 @@
 //! (1 participant added or removed, 2 renamed, 3 left or photo changed). Other item types are bookkeeping.
 
 use rusqlite::{Connection, Row, params_from_iter};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -90,13 +91,18 @@ impl MessageRow {
 /// The visible text: `message.text`, else the string archived in `attributedBody`. Attachment placeholders
 /// (U+FFFC) are dropped. A blob that does not decode gives no text.
 pub(crate) fn message_text(text: Option<&str>, body: Option<&[u8]>) -> String {
-  let raw = match text.filter(|text| !text.trim().is_empty()) {
-    Some(text) => text.to_owned(),
+  raw_text(text, body).replace('\u{FFFC}', "").trim().to_owned()
+}
+
+/// Send confirmation compares the archived string before any presentation cleanup.
+pub(super) fn raw_text<'a>(text: Option<&'a str>, body: Option<&[u8]>) -> Cow<'a, str> {
+  match text.filter(|text| !text.trim().is_empty()) {
+    Some(text) => Cow::Borrowed(text),
     None => body
-      .map(|blob| typedstream::attributed_body_text(blob).unwrap_or_default())
+      .and_then(|blob| typedstream::attributed_body_text(blob).ok())
+      .map(Cow::Owned)
       .unwrap_or_default(),
-  };
-  raw.replace('\u{FFFC}', "").trim().to_owned()
+  }
 }
 
 fn non_empty(value: Option<String>) -> Option<String> {

@@ -15,11 +15,23 @@ extension EventKitStoreing {
 @MainActor
 final class SharedCalendarsEventKitStore: EventKitStoreing {
     private let base: any EventKitStoreing
-    private let sharing: CalendarSharingStore
+    private let sharedIdentifiers: @MainActor (CalendarSharingKind) -> Set<String>?
+
+    /// A queued request must keep its launch's scope even if a newer launch has different tools.
+    init(base: any EventKitStoreing, sharing: [CalendarSharingKind: Set<String>]) {
+        self.base = base
+        sharedIdentifiers = { sharing[$0] }
+    }
 
     init(base: any EventKitStoreing, sharing: CalendarSharingStore) {
         self.base = base
-        self.sharing = sharing
+        sharedIdentifiers = sharing.sharedIdentifiers(for:)
+    }
+
+    private func isShared(_ calendar: EKCalendar?, for kind: CalendarSharingKind) -> Bool {
+        guard let identifiers = sharedIdentifiers(kind) else { return true }
+        guard let calendar else { return false }
+        return identifiers.contains(calendar.calendarIdentifier)
     }
 
     func reminderAuthorizationStatus() -> EKAuthorizationStatus {
@@ -31,11 +43,11 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
     }
 
     func reminderCalendars() -> [EKCalendar] {
-        base.reminderCalendars().filter { sharing.isShared($0, for: .reminderLists) }
+        base.reminderCalendars().filter { isShared($0, for: .reminderLists) }
     }
 
     func eventCalendars() -> [EKCalendar] {
-        base.eventCalendars().filter { sharing.isShared($0, for: .eventCalendars) }
+        base.eventCalendars().filter { isShared($0, for: .eventCalendars) }
     }
 
     func predicateForReminders(in calendars: [EKCalendar]) -> NSPredicate {
@@ -65,12 +77,12 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
     /// Filters results too: an empty shared selection yields an empty calendar array, which
     /// EventKit predicates do not reliably treat as "no calendars".
     func fetchReminders(matching predicate: NSPredicate) throws -> [EKReminder] {
-        try base.fetchReminders(matching: predicate).filter { sharing.isShared($0.calendar, for: .reminderLists) }
+        try base.fetchReminders(matching: predicate).filter { isShared($0.calendar, for: .reminderLists) }
     }
 
     func fetchReminder(withIdentifier id: String) throws -> EKReminder? {
         guard let reminder = try base.fetchReminder(withIdentifier: id),
-              sharing.isShared(reminder.calendar, for: .reminderLists)
+              isShared(reminder.calendar, for: .reminderLists)
         else {
             return nil
         }
@@ -110,13 +122,7 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
     }
 
     func saveCalendar(_ calendar: EKCalendar, commit: Bool) throws {
-        let kind: CalendarSharingKind = calendar.allowedEntityTypes
-            .contains(.reminder) ? .reminderLists : .eventCalendars
-        let isNew = !base.calendars(for: kind).contains { $0.calendarIdentifier == calendar.calendarIdentifier }
         try base.saveCalendar(calendar, commit: commit)
-        if isNew {
-            sharing.shareCreatedCalendar(identifier: calendar.calendarIdentifier, for: kind)
-        }
     }
 
     func removeCalendar(_ calendar: EKCalendar, commit: Bool) throws {
@@ -128,12 +134,12 @@ final class SharedCalendarsEventKitStore: EventKitStoreing {
     }
 
     func fetchEvents(matching predicate: NSPredicate) throws -> [EKEvent] {
-        try base.fetchEvents(matching: predicate).filter { sharing.isShared($0.calendar, for: .eventCalendars) }
+        try base.fetchEvents(matching: predicate).filter { isShared($0.calendar, for: .eventCalendars) }
     }
 
     func fetchEvent(withIdentifier id: String) throws -> EKEvent? {
         guard let event = try base.fetchEvent(withIdentifier: id),
-              sharing.isShared(event.calendar, for: .eventCalendars)
+              isShared(event.calendar, for: .eventCalendars)
         else {
             return nil
         }

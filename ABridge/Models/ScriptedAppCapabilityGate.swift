@@ -7,8 +7,8 @@ struct ScriptedAppCapabilityAccess: Equatable {
 
 /// Which capability IDs of an app without a public framework (Notes, Messages) the server may
 /// receive for a Full Disk Access and Automation pair. Reads open the app's store, so they need
-/// Full Disk Access; writes also script the app, so they stop once its Automation is denied.
-struct ScriptedAppCapabilityGate: Sendable {
+/// Full Disk Access; writes also require confirmed Automation for the target app.
+struct ScriptedAppCapabilityGate {
     let readCapabilityIDs: Set<String>
     let writeCapabilityIDs: Set<String>
 
@@ -83,7 +83,7 @@ struct ScriptedAppAccessGrant: Equatable {
 /// When a scripted app's OS-grant change must be pushed to the running server.
 enum ScriptedAppAccessGrantReconciliation {
     /// True when the app's effective grant changed in either direction and saved caps must be re-sent.
-    /// Other providers stay gain-only; this decision covers only the scripted apps (Notes, Messages).
+    /// The two grant types are independent: losing Automation must not disable reads.
     static func shouldReapply(
         previous: ScriptedAppAccessGrant,
         current: ScriptedAppAccessGrant,

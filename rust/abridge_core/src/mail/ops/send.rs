@@ -4,14 +4,15 @@
 use std::sync::Arc;
 
 use abridge_mail_content::{self as content, Limits};
-use abridge_mail_net::MailNetError;
 use abridge_mail_net::imap::Flag;
-use abridge_mail_store::MailboxRole;
+use abridge_mail_net::{MailNetError, SendReceipt};
+use abridge_mail_store::{DraftClaim, Envelope, MailboxRole};
 
-use super::compose::SavedMessage;
-use super::locate::location_with_role;
-use super::{select_location, session};
+use super::compose::{SavedMessage, require_live_uid, select_draft};
+use super::locate::draft_location;
+use super::session;
 use crate::mail::account::MailAccount;
+use crate::mail::convert;
 use crate::mail::error::{MailError, MailResult};
 
 /// Where the sent copy went.
@@ -40,66 +41,122 @@ impl MailAccount {
   /// Submits a composed message (`Purpose::Send` bytes) to `recipients`, then files the copy in Sent.
   pub(crate) fn send_message(self: &Arc<Self>, message: &[u8], recipients: &[String]) -> MailResult<SendOutcome> {
     self.require_send()?;
-    self.block_on(async {
-      let receipt = self
-        .transport
-        .send(&self.settings, &self.settings.address, recipients, message)
-        .await
-        .map_err(|error| MailError::net_write(&error))?;
-      let sent_copy = self.file_sent(message).await;
-      Ok(SendOutcome {
-        accepted: receipt.accepted,
-        response: receipt.response,
-        sent_copy,
-        draft_removed: None,
-      })
-    })
+    let receipt = self.submit(&self.settings.address, recipients, message)?;
+    Ok(self.file_submission(receipt, message))
   }
 
   /// Sends a saved draft exactly as saved (Bcc removed from the headers), files it in Sent, and removes it from
   /// Drafts.
-  pub(crate) fn send_draft(self: &Arc<Self>, message_id: i64) -> MailResult<SendOutcome> {
+  pub(crate) fn send_draft(self: &Arc<Self>, message_id: i64) -> MailResult<(SendOutcome, Envelope)> {
     self.require_send()?;
+    let _draft = self.guard_message(message_id)?;
     let detail = self.message_detail(message_id)?;
-    let location = location_with_role(&detail, MailboxRole::Drafts)?.clone();
+    let location = draft_location(&detail)?;
     let limits = Limits::default();
-    self.block_on(async {
-      let sendable = {
-        let mut guard = self.connected_session().await?;
-        let session = session(&mut guard)?;
-        select_location(session, &location).await?;
-        let raw = session
-          .fetch_full(location.uid, limits.max_outgoing_bytes)
-          .await
-          .map_err(|error| match error {
-            MailNetError::MessageNotFound { .. } => MailError::not_on_server(),
-            other => MailError::net(&other),
-          })?;
-        content::prepare_draft_for_sending(&raw, &limits).map_err(|error| MailError::content(&error))?
-      };
-      let from = sendable
-        .from
-        .as_ref()
-        .map_or(self.settings.address.as_str(), |from| from.address.as_str());
-      let receipt = self
-        .transport
-        .send(&self.settings, from, &sendable.recipients, &sendable.bytes)
+    let raw = self.block_on(async {
+      let mut guard = self.connected_session().await?;
+      let session = session(&mut guard)?;
+      select_draft(session, location).await?;
+      let raw = session
+        .fetch_full(location.uid, limits.max_outgoing_bytes)
         .await
-        .map_err(|error| MailError::net_write(&error))?;
-      let sent_copy = self.file_sent(&sendable.bytes).await;
-      let draft_removed = async {
-        let mut guard = self.connected_session().await?;
-        let session = session(&mut guard)?;
-        select_location(session, &location).await?;
-        self.remove_draft(session, location.mailbox_id, location.uid).await
+        .map_err(|error| match error {
+          MailNetError::MessageNotFound { .. } => MailError::not_on_server(),
+          other => MailError::net(&other),
+        })?;
+      require_live_uid(session, location.uid).await?;
+      Ok(raw)
+    })?;
+    let sendable = content::prepare_draft_for_sending(&raw, &limits).map_err(|error| MailError::content(&error))?;
+    let reviewed = &detail.envelope;
+    let envelope = convert::envelope(&sendable.headers, detail.internal_date, reviewed.has_attachments);
+    if envelope.from != reviewed.from
+      || envelope.to != reviewed.to
+      || envelope.cc != reviewed.cc
+      || envelope.bcc != reviewed.bcc
+      || envelope.reply_to != reviewed.reply_to
+      || envelope.subject != reviewed.subject
+      || detail.size.is_some_and(|size| size != raw.len() as u64)
+    {
+      return Err(draft_changed());
+    }
+    let claim = self
+      .cache
+      .write(|store| store.claim_draft(message_id, location, &raw))
+      .map_err(|error| error.to_mail())?;
+    drop(raw);
+    let (key, previous) = match claim {
+      DraftClaim::Reserved { key, previous } => (key, previous),
+      DraftClaim::Changed => return Err(draft_changed()),
+      DraftClaim::Sent => {
+        return Err(MailError::new(
+          "draft_already_sent",
+          "that draft was already sent; check Sent. This request sent nothing",
+        ));
       }
-      .await;
-      Ok(SendOutcome {
-        accepted: receipt.accepted,
-        response: receipt.response,
-        sent_copy,
-        draft_removed: Some(draft_removed),
-      })
+      DraftClaim::Unconfirmed => return Err(unconfirmed()),
+    };
+    let from = envelope
+      .from
+      .first()
+      .map_or(self.address(), |from| from.address.as_str());
+    let submitted = self.submit(from, &sendable.recipients, &sendable.bytes);
+    // A failed state update leaves the durable 'unconfirmed' reservation in place, never an invitation to retry.
+    let recorded = match &submitted {
+      Ok(_) => self.cache.write(|store| store.set_sync_value(&key, "sent")),
+      Err(error) if error.code == "send_unconfirmed" => return Err(unconfirmed()),
+      Err(_) => self.cache.write(|store| match previous {
+        Some(value) => store.set_sync_value(&key, &value),
+        None => store.delete_sync_value(&key),
+      }),
+    };
+    if let Err(error) = recorded {
+      tracing::warn!(code = error.to_mail().code, "could not update draft submission status");
+    }
+    let mut outcome = self.file_submission(submitted?, &sendable.bytes);
+    outcome.draft_removed = Some(self.after_submission(async {
+      let mut guard = self.connected_session().await?;
+      let session = session(&mut guard)?;
+      select_draft(session, location).await?;
+      self.remove_draft(session, location.mailbox_id, location.uid).await
+    }));
+    Ok((outcome, envelope))
+  }
+
+  fn submit(&self, from: &str, recipients: &[String], message: &[u8]) -> MailResult<SendReceipt> {
+    let mut started = false;
+    let result = self.block_on(async {
+      started = true;
+      self
+        .transport
+        .send(&self.settings, from, recipients, message)
+        .await
+        .map_err(|error| MailError::net_write(&error))
+    });
+    match result {
+      Err(error) if started && error.code == "server_stopping" => Err(unconfirmed()),
+      other => other,
+    }
+  }
+
+  fn file_submission(&self, receipt: SendReceipt, message: &[u8]) -> SendOutcome {
+    let sent_copy = self
+      .after_submission(async { Ok(self.file_sent(message).await) })
+      .unwrap_or_else(Filed::Failed);
+    SendOutcome {
+      accepted: receipt.accepted,
+      response: receipt.response,
+      sent_copy,
+      draft_removed: None,
+    }
+  }
+
+  fn after_submission<T>(&self, work: impl Future<Output = MailResult<T>>) -> MailResult<T> {
+    self.block_on(work).map_err(|error| {
+      MailError::new(
+        error.code,
+        "the message was sent, but cleanup could not be confirmed. Check Sent and Drafts; do not resend",
+      )
     })
   }
 
@@ -181,7 +238,21 @@ impl MailAccount {
   }
 }
 
+fn unconfirmed() -> MailError {
+  MailError::new(
+    "send_unconfirmed",
+    "the message may have been sent. Check Sent before doing anything else; do not resend",
+  )
+}
+
 /// Longest wait after SMTP acceptance for Gmail's own Sent copy to appear.
 pub(crate) const GMAIL_SENT_WAIT: std::time::Duration = std::time::Duration::from_secs(4);
 /// Interval between looks for it.
 const GMAIL_SENT_POLL: std::time::Duration = std::time::Duration::from_millis(500);
+
+fn draft_changed() -> MailError {
+  MailError::new(
+    "draft_changed",
+    "that draft changed; review it and save a new draft before sending. Nothing was sent",
+  )
+}

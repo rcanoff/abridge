@@ -529,13 +529,20 @@ fileprivate struct FfiConverterString: FfiConverter {
 
 public protocol ServerHandleProtocol: AnyObject, Sendable {
     
+    func clearUsageAuditEntries() 
+    
     /**
      * Live sync status of each mail account; every configured account reports `offline` while the server is
      * stopped.
      */
     func mailAccountStatuses()  -> [MailAccountStatus]
     
-    func recordApiKeyRotation() 
+    /**
+     * Latest authenticated handshakes, oldest first. These are not live connection statuses.
+     */
+    func recentClientHandshakes()  -> [ClientHandshake]
+    
+    func recordApiKeyRotation(success: Bool) 
     
     func setUsageLoggingEnabled(enabled: Bool) 
     
@@ -603,6 +610,13 @@ open class ServerHandle: ServerHandleProtocol, @unchecked Sendable {
     
 
     
+open func clearUsageAuditEntries()  {try! rustCall() {
+    uniffi_abridge_core_fn_method_serverhandle_clear_usage_audit_entries(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
     /**
      * Live sync status of each mail account; every configured account reports `offline` while the server is
      * stopped.
@@ -615,9 +629,21 @@ open func mailAccountStatuses() -> [MailAccountStatus]  {
 })
 }
     
-open func recordApiKeyRotation()  {try! rustCall() {
-    uniffi_abridge_core_fn_method_serverhandle_record_api_key_rotation(
+    /**
+     * Latest authenticated handshakes, oldest first. These are not live connection statuses.
+     */
+open func recentClientHandshakes() -> [ClientHandshake]  {
+    return try!  FfiConverterSequenceTypeClientHandshake.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_serverhandle_recent_client_handshakes(
             self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+open func recordApiKeyRotation(success: Bool)  {try! rustCall() {
+    uniffi_abridge_core_fn_method_serverhandle_record_api_key_rotation(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(success),$0
     )
 }
 }
@@ -714,6 +740,73 @@ public func FfiConverterTypeServerHandle_lower(_ value: ServerHandle) -> UInt64 
 }
 
 
+
+
+/**
+ * Last authenticated initialize for one known agent brand or the shared `unknown` bucket.
+ */
+public struct ClientHandshake: Equatable, Hashable {
+    public var clientId: String
+    public var timestampUtc: String
+    /**
+     * Sequence across all brands on this handle, independent of the wall clock and logging.
+     */
+    public var count: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(clientId: String, timestampUtc: String, 
+        /**
+         * Sequence across all brands on this handle, independent of the wall clock and logging.
+         */count: UInt64) {
+        self.clientId = clientId
+        self.timestampUtc = timestampUtc
+        self.count = count
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ClientHandshake: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeClientHandshake: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ClientHandshake {
+        return
+            try ClientHandshake(
+                clientId: FfiConverterString.read(from: &buf), 
+                timestampUtc: FfiConverterString.read(from: &buf), 
+                count: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ClientHandshake, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.clientId, into: &buf)
+        FfiConverterString.write(value.timestampUtc, into: &buf)
+        FfiConverterUInt64.write(value.count, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClientHandshake_lift(_ buf: RustBuffer) throws -> ClientHandshake {
+    return try FfiConverterTypeClientHandshake.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeClientHandshake_lower(_ value: ClientHandshake) -> RustBuffer {
+    return FfiConverterTypeClientHandshake.lower(value)
+}
 
 
 /**
@@ -2112,6 +2205,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeClientHandshake: FfiConverterRustBuffer {
+    typealias SwiftType = [ClientHandshake]
+
+    public static func write(_ value: [ClientHandshake], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeClientHandshake.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [ClientHandshake] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [ClientHandshake]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeClientHandshake.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeMailAccountConfig: FfiConverterRustBuffer {
     typealias SwiftType = [MailAccountConfig]
 
@@ -2365,6 +2483,16 @@ public func verifyMailAccount(account: MailAccountConfig) -> MailAccountVerifica
     )
 })
 }
+/**
+ * Comparison key for an account address or alias in Settings, using the server's validation rules.
+ */
+public func mailAddressKey(address: String) -> String?  {
+    return try!  FfiConverterOptionString.lift(try! rustCall() {
+    uniffi_abridge_core_fn_func_mail_address_key(
+        FfiConverterString.lower(address),$0
+    )
+})
+}
 
 private enum InitializationResult {
     case ok
@@ -2405,10 +2533,19 @@ private let initializationResult: InitializationResult = {
     if (uniffi_abridge_core_checksum_func_verify_mail_account() != 31005) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_abridge_core_checksum_func_mail_address_key() != 13280) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_serverhandle_clear_usage_audit_entries() != 57789) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_abridge_core_checksum_method_serverhandle_mail_account_statuses() != 57282) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_abridge_core_checksum_method_serverhandle_record_api_key_rotation() != 64449) {
+    if (uniffi_abridge_core_checksum_method_serverhandle_recent_client_handshakes() != 45901) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_serverhandle_record_api_key_rotation() != 1243) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_set_usage_logging_enabled() != 25292) {

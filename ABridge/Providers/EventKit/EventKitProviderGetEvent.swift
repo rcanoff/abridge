@@ -39,12 +39,6 @@ extension EventKitProvider {
         }
     }
 
-    func parseEventIdentifierArguments(_ payloadJson: String) throws -> String {
-        let dictionary = try parseJSONObject(from: eventPayloadData(payloadJson))
-        // Required non-empty event_identifier is schema-owned (Rust).
-        return SchemaTrustedPayload.requiredString(dictionary, "event_identifier")
-    }
-
     private func eventPayloadData(_ payloadJson: String) throws -> Data {
         guard let data = payloadJson.data(using: .utf8) else {
             throw EventKitProviderError.invalidArguments("Arguments must be valid UTF-8")

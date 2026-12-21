@@ -666,6 +666,12 @@ fn bulk_writes_select_by_search_over_http() {
   );
   assert_eq!(dry["dry_run"], true);
   assert!(dry["matched"].as_u64().unwrap() >= 1, "{dry}");
+  assert_eq!(
+    dry["message_identifiers"].as_array().unwrap().len(),
+    dry["matched"].as_u64().unwrap() as usize
+  );
+  let empty = mail.error("mail_delete_messages", json!({ "search": { "subject": "!!!" } }));
+  assert_eq!(empty["code"], "invalid_arguments");
   assert_eq!(mail.fake.uids("Trash").len(), 0, "a dry run changes nothing");
   let refused = mail.error("mail_delete_messages", json!({ "search": { "mailbox": "inbox" } }));
   assert_eq!(refused["code"], "invalid_arguments");
@@ -679,5 +685,12 @@ fn bulk_writes_select_by_search_over_http() {
   );
   let deleted = mail.ok("mail_delete_messages", json!({ "search": { "query": "lunch" } }));
   assert_eq!(deleted["deleted"], 1, "{deleted}");
-  assert_eq!(deleted["undo"]["arguments"]["search"]["mailbox"], "trash");
+  let undo = &deleted["undo"];
+  assert_eq!(
+    undo["arguments"]["message_identifiers"],
+    json!([deleted["sample"][0]["message_identifier"]])
+  );
+  let restored = mail.ok("mail_move_messages", undo["arguments"].clone());
+  assert_eq!(restored["moved"], undo["arguments"]["message_identifiers"]);
+  assert!(mail.fake.uids("Trash").is_empty());
 }

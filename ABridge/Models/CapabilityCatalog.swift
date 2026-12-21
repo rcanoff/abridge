@@ -21,9 +21,8 @@ struct CapabilityDefinition: Identifiable, Equatable {
         shipped = entry.shipped
     }
 
-    /// True when only the user's own check turns this capability on; a provider switch skips it.
-    var isOptIn: Bool {
-        CapabilityCatalog.optInCapabilityIDs.contains(capabilityID)
+    var isReadOnly: Bool {
+        CapabilityCatalog.readOnlyCapabilityIDs.contains(capabilityID)
     }
 }
 
@@ -31,51 +30,40 @@ struct CapabilityDefinition: Identifiable, Equatable {
 enum CapabilityCatalog {
     private static let all: [SettingsCapabilityDefinition] = listSettingsCapabilities()
 
-    /// Capabilities that turning a provider on leaves off, because they act for the user in a way
-    /// others see at once. The user checks each one under "Customize tools…".
-    static let optInCapabilityIDs: Set<String> = ["messages.send"]
+    /// New capabilities require explicit selection until reviewed for this preset.
+    static let readOnlyCapabilityIDs: Set<String> = [
+        "eventkit.reminders.read", "eventkit.reminders.search",
+        "eventkit.calendars.read", "eventkit.events.read", "eventkit.events.search",
+        "contacts.read", "contacts.search", "notes.read", "notes.search",
+        "messages.read", "messages.search", "mail.read", "mail.search",
+        "mapkit.search", "mapkit.geocode", "mapkit.routing", "mapkit.read",
+        "corelocation.read", "vision.barcodes",
+    ]
 
     private static func definitions(in group: String) -> [CapabilityDefinition] {
         all.filter { $0.group == group }.map(CapabilityDefinition.init)
     }
 
-    static var remindersCapabilities: [CapabilityDefinition] {
-        definitions(in: "reminders")
-    }
+    static let remindersCapabilities = definitions(in: "reminders")
+    static let calendarsCapabilities = definitions(in: "calendars")
+    static let eventsCapabilities = definitions(in: "events")
+    static let contactsCapabilities = definitions(in: "contacts")
+    static let notesCapabilities = definitions(in: "notes")
+    static let messagesCapabilities = definitions(in: "messages")
+    static let mapkitCapabilities = definitions(in: "mapkit")
+    static let corelocationCapabilities = definitions(in: "corelocation")
+    static let visionCapabilities = definitions(in: "vision")
+    static let mailCapabilities = definitions(in: "mail")
 
-    static var calendarsCapabilities: [CapabilityDefinition] {
-        definitions(in: "calendars")
-    }
-
-    static var eventsCapabilities: [CapabilityDefinition] {
-        definitions(in: "events")
-    }
-
-    static var contactsCapabilities: [CapabilityDefinition] {
-        definitions(in: "contacts")
-    }
-
-    static var notesCapabilities: [CapabilityDefinition] {
-        definitions(in: "notes")
-    }
-
-    static var messagesCapabilities: [CapabilityDefinition] {
-        definitions(in: "messages")
-    }
-
-    static var mapkitCapabilities: [CapabilityDefinition] {
-        definitions(in: "mapkit")
-    }
-
-    static var corelocationCapabilities: [CapabilityDefinition] {
-        definitions(in: "corelocation")
-    }
-
-    static var visionCapabilities: [CapabilityDefinition] {
-        definitions(in: "vision")
-    }
-
-    static var mailCapabilities: [CapabilityDefinition] {
-        definitions(in: "mail")
-    }
+    static let shippedByProvider: [ProviderPermissionKind: [CapabilityDefinition]] = [
+        .reminders: remindersCapabilities,
+        .calendarsAndEvents: calendarsCapabilities + eventsCapabilities,
+        .contacts: contactsCapabilities,
+        .notes: notesCapabilities,
+        .messages: messagesCapabilities,
+        .mapkit: mapkitCapabilities,
+        .corelocation: corelocationCapabilities,
+        .vision: visionCapabilities,
+        .mail: mailCapabilities,
+    ].mapValues { $0.filter(\.shipped) }
 }

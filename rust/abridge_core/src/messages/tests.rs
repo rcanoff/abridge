@@ -772,6 +772,149 @@ fn addresses_chats_by_name() {
 }
 
 #[test]
+fn shared_number_does_not_leave_a_namesake_group_as_the_only_target() {
+  let store = sample_store();
+  let bridge = Contacts::with_payload(
+    json!([
+      {"given_name": "Casey", "phone_numbers": [{"value": JORDAN}]},
+      {"given_name": "Trip Crew", "phone_numbers": [{"value": JORDAN}]}
+    ])
+    .to_string(),
+  );
+  let _runner = super::osascript::set_runner_for_test(|_| panic!("must not send to the group"));
+  let error = call_with_store(
+    &store.path,
+    "send_message",
+    &json!({"chat_name": "Trip Crew", "text": "Hi"}),
+    &with_contacts(&bridge),
+  )
+  .expect_err("direct chat and group");
+  assert_eq!(error.code, "chat_name_ambiguous");
+  let candidates = error.json();
+  let direct = candidates["candidates"]
+    .as_array()
+    .expect("choices")
+    .iter()
+    .find(|c| c["chat_identifier"] == DIRECT)
+    .expect("direct chat");
+  assert!(direct.get("name").is_none());
+  assert_eq!(candidates["candidates"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn short_chat_cannot_borrow_a_contact_from_one_of_two_countries() {
+  let store = sample_store();
+  let conn = store.connection();
+  conn
+    .execute("UPDATE handle SET id = '+445555550101' WHERE id = ?1", [CASEY])
+    .expect("other country");
+  add_email_chat(&store);
+  conn
+    .execute("UPDATE handle SET id = '5550101' WHERE id = 'jpark@example.com'", [])
+    .expect("local");
+  drop(conn);
+  let bridge = Contacts::with_payload(
+    json!([
+      {"given_name": "Jordan", "phone_numbers": [{"value": JORDAN}]}
+    ])
+    .to_string(),
+  );
+  let local = run_named(
+    &store,
+    "list_messages",
+    json!({"chat_identifier": "iMessage;-;jpark@example.com"}),
+    &bridge,
+  );
+  assert!(local["chat"].get("name").is_none());
+  let _runner = super::osascript::set_runner_for_test(|_| panic!("must not guess between direct chats"));
+  let error = call_with_store(
+    &store.path,
+    "send_message",
+    &json!({"chat_name": "Jordan", "text": "Hi"}),
+    &with_contacts(&bridge),
+  )
+  .expect_err("the local chat has competing full numbers");
+  assert_eq!(error.code, "chat_name_ambiguous");
+  assert_eq!(error.json()["candidates"].as_array().map(Vec::len), Some(2));
+}
+
+#[test]
+fn a_shared_local_contact_cannot_merge_international_chats() {
+  let store = sample_store();
+  let conn = store.connection();
+  conn
+    .execute("UPDATE handle SET id = '+445555550101' WHERE id = ?1", [CASEY])
+    .expect("other country");
+  drop(conn);
+  let local = Contacts::new();
+  let error = call_with_store(
+    &store.path,
+    "list_messages",
+    &json!({"chat_name": "Jordan Park"}),
+    &with_contacts(&local),
+  )
+  .expect_err("local contact matches two numbers");
+  assert_eq!(error.code, "chat_name_ambiguous");
+  assert_eq!(error.json()["candidates"].as_array().map(Vec::len), Some(2));
+  let unnamed = run_named(&store, "list_messages", json!({"chat_identifier": SMS}), &local);
+  assert!(unnamed["chat"].get("name").is_none());
+  let ambiguous = call_with_store(
+    &store.path,
+    "search_messages",
+    &json!({"chat_name": "555-0101", "query": "hello"}),
+    &Context::store_only(),
+  )
+  .expect_err("short form matches both chats");
+  assert_eq!(ambiguous.code, "chat_name_ambiguous");
+  let exact = Contacts::with_payload(
+    json!([
+      {"identifier": "J", "given_name": "Jordan", "phone_numbers": [{"value": JORDAN}]}
+    ])
+    .to_string(),
+  );
+  for name in ["Jordan", "+1 (555) 555-0101", "15555550101"] {
+    let result = run_named(&store, "list_messages", json!({"chat_name": name}), &exact);
+    assert_eq!(result["chat"]["chat_identifier"], DIRECT);
+    assert!(result.get("chats").is_none());
+  }
+  let foreign = run_named(
+    &store,
+    "list_messages",
+    json!({"chat_name": "+44 555 555 0101"}),
+    &exact,
+  );
+  assert_eq!(foreign["chat"]["chat_identifier"], SMS);
+  assert!(foreign["chat"].get("name").is_none());
+}
+
+#[test]
+fn contacts_without_chats_can_make_a_raw_number_ambiguous() {
+  let store = sample_store();
+  for (first, second, to) in [
+    ("+12075550142", "+442075550142", "207-555-0142"),
+    ("2075550142", "2125550142", "5550142"),
+  ] {
+    let bridge = Contacts::with_payload(
+      json!([
+        {"given_name": "Jordan", "phone_numbers": [{"value": first}]},
+        {"given_name": "Casey", "phone_numbers": [{"value": second}]}
+      ])
+      .to_string(),
+    );
+    let _runner = super::osascript::set_runner_for_test(|_| panic!("must not dispatch"));
+    let error = call_with_store(
+      &store.path,
+      "send_message",
+      &json!({"to": to, "text": "Hi"}),
+      &with_contacts(&bridge),
+    )
+    .expect_err("must pass the country code");
+    assert_eq!(error.code, "invalid_arguments");
+    assert!(error.message.contains("country code") && error.message.contains("nothing was sent"));
+  }
+}
+
+#[test]
 fn one_persons_chats_merge_and_different_people_stay_ambiguous() {
   let store = sample_store();
   add_email_chat(&store);

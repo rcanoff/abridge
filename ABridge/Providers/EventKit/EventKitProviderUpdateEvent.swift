@@ -3,7 +3,6 @@ import Foundation
 
 extension EventKitProvider {
     struct UpdateEventArguments {
-        let eventIdentifier: String
         let calendarIdentifier: OptionalField<String>
         let title: OptionalField<String>
         let notes: OptionalField<String>
@@ -17,27 +16,31 @@ extension EventKitProvider {
         let structuredLocation: OptionalField<EKStructuredLocation>
         let alarms: OptionalField<[EKAlarm]>
         let recurrenceRules: OptionalField<[EKRecurrenceRule]>
-        let occurrenceDate: String?
-        let span: EKSpan
     }
 
     func updateEvent(payloadJson: String) -> ProviderResponse {
+        mutateEvent(payloadJson: payloadJson) { event, dictionary in
+            try applyUpdateEventArguments(parseUpdateEventArguments(dictionary), to: event)
+        }
+    }
+
+    func mutateEvent(
+        payloadJson: String,
+        apply: (EKEvent, [String: Any]) throws -> Void
+    ) -> ProviderResponse {
         guard isEventAuthorized else {
             return errorResponse(code: "permission_denied", message: "Calendars access not granted")
         }
 
         do {
-            let arguments = try parseUpdateEventArguments(payloadJson)
-            guard let fetched = try store.fetchEvent(withIdentifier: arguments.eventIdentifier) else {
-                return errorResponse(
-                    code: "invalid_arguments",
-                    message: "Unknown event_identifier: \(arguments.eventIdentifier)"
-                )
-            }
-            let event = try eventReadyToMutate(fetched, occurrenceDate: arguments.occurrenceDate)
-
-            try applyUpdateEventArguments(arguments, to: event)
-            try store.saveEvent(event, span: arguments.span, commit: true)
+            let dictionary = try parseJSONObject(from: Data(payloadJson.utf8))
+            let span = try eventMutationSpan(in: dictionary)
+            let event = try eventReadyToMutate(
+                identifier: SchemaTrustedPayload.requiredString(dictionary, "event_identifier"),
+                occurrenceDate: optionalOccurrenceDate(dictionary)
+            )
+            try apply(event, dictionary)
+            try store.saveEvent(event, span: span, commit: true)
 
             let payload = try EventKitSerialization.jsonString(
                 from: serializedEventJSONObject(from: event)
@@ -51,7 +54,9 @@ extension EventKitProvider {
     }
 
     private func applyUpdateEventArguments(_ arguments: UpdateEventArguments, to event: EKEvent) throws {
-        try applyOptionalEventCalendarIdentifier(from: arguments, to: event)
+        if case let .present(identifier?) = arguments.calendarIdentifier {
+            try moveEvent(event, toCalendar: identifier)
+        }
         try applyOptionalEventTitle(from: arguments, to: event)
         applyOptionalEventStringFields(from: arguments, to: event)
         try applyOptionalEventStartEndDates(from: arguments, to: event)
@@ -60,25 +65,6 @@ extension EventKitProvider {
         applyOptionalEventStructuredLocation(from: arguments, to: event)
         applyOptionalEventCollectionFields(from: arguments, to: event)
         try validateEventDateRange(for: event)
-    }
-
-    private func applyOptionalEventCalendarIdentifier(
-        from arguments: UpdateEventArguments,
-        to event: EKEvent
-    ) throws {
-        switch arguments.calendarIdentifier {
-        case .absent:
-            return
-        case let .present(calendarIdentifier):
-            guard let calendarIdentifier else { return }
-            let calendars = try eventCalendars(calendarIdentifier: calendarIdentifier)
-            guard let calendar = calendars.first else {
-                throw EventKitProviderError.invalidArguments(
-                    "Unknown calendar_identifier: \(calendarIdentifier)"
-                )
-            }
-            event.calendar = calendar
-        }
     }
 
     private func applyOptionalEventTitle(from arguments: UpdateEventArguments, to event: EKEvent) throws {
@@ -199,14 +185,7 @@ extension EventKitProvider {
         }
     }
 
-    private func parseUpdateEventArguments(_ payloadJson: String) throws -> UpdateEventArguments {
-        guard let data = payloadJson.data(using: .utf8) else {
-            throw EventKitProviderError.invalidArguments("Arguments must be valid UTF-8")
-        }
-
-        let dictionary = try parseJSONObject(from: data)
-        let eventIdentifier = try parseEventIdentifierArguments(payloadJson)
-
+    private func parseUpdateEventArguments(_ dictionary: [String: Any]) throws -> UpdateEventArguments {
         let timeZone: OptionalField<TimeZone>
         switch try EventKitDeserialization.optionalPresentString(dictionary, key: "time_zone") {
         case .absent:
@@ -223,7 +202,6 @@ extension EventKitProvider {
         }
 
         return try UpdateEventArguments(
-            eventIdentifier: eventIdentifier,
             calendarIdentifier: EventKitDeserialization.optionalPresentString(dictionary, key: "calendar_identifier"),
             title: EventKitDeserialization.optionalPresentString(dictionary, key: "title"),
             notes: EventKitDeserialization.optionalPresentString(dictionary, key: "notes"),
@@ -242,9 +220,7 @@ extension EventKitProvider {
             recurrenceRules: EventKitDeserialization.optionalPresentRecurrenceRules(
                 dictionary,
                 key: "recurrence_rules"
-            ),
-            occurrenceDate: optionalOccurrenceDate(dictionary),
-            span: eventMutationSpan(in: dictionary)
+            )
         )
     }
 }

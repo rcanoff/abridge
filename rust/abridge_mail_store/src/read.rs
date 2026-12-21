@@ -124,23 +124,7 @@ impl Store {
     let Some((last_date, message_count, unread_count)) = totals else {
       return Ok(None);
     };
-    // Drafts left only in Trash are skipped, unless the thread has nothing else (it was opened from Trash).
-    let rows = tx
-      .prepare_cached(concat!(
-        "SELECT m.id, ",
-        crate::threading::not_trashed_draft!(),
-        " FROM messages m WHERE m.thread_id = ?1 AND m.orphaned_at IS NULL ORDER BY m.date, m.id"
-      ))?
-      .query_map(params![thread_id], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
-      })?
-      .collect::<rusqlite::Result<Vec<_>>>()?;
-    let any_kept = rows.iter().any(|(_, keep)| *keep);
-    let ids: Vec<i64> = rows
-      .into_iter()
-      .filter(|(_, keep)| *keep || !any_kept)
-      .map(|(id, _)| id)
-      .collect();
+    let ids = thread_message_ids(&tx, thread_id)?;
     let mut messages = Vec::with_capacity(ids.len());
     for id in ids {
       messages.extend(load_message(&tx, id)?);
@@ -360,6 +344,28 @@ impl Store {
     )?;
     Ok(stats)
   }
+}
+
+/// Drafts left only in Trash are skipped, unless the thread has nothing else (it was opened from Trash).
+pub(crate) fn thread_message_ids(conn: &Connection, thread_id: i64) -> StoreResult<Vec<i64>> {
+  let rows = conn
+    .prepare_cached(concat!(
+      "SELECT m.id, ",
+      crate::threading::not_trashed_draft!(),
+      " FROM messages m WHERE m.thread_id = ?1 AND m.orphaned_at IS NULL ORDER BY m.date, m.id"
+    ))?
+    .query_map(params![thread_id], |row| {
+      Ok((row.get::<_, i64>(0)?, row.get::<_, bool>(1)?))
+    })?
+    .collect::<rusqlite::Result<Vec<_>>>()?;
+  let any_kept = rows.iter().any(|(_, keep)| *keep);
+  Ok(
+    rows
+      .into_iter()
+      .filter(|(_, keep)| *keep || !any_kept)
+      .map(|(id, _)| id)
+      .collect(),
+  )
 }
 
 pub(crate) fn thread_summary(conn: &Connection, row: MailboxThreadRow) -> StoreResult<Option<ThreadSummary>> {

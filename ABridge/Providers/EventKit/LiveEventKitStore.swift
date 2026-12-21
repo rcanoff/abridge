@@ -177,9 +177,13 @@ final class LiveEventKitStore: EventKitStoreing {
 @MainActor
 enum LiveEventKitEnvironment {
     private static let eventKitStore = LiveEventKitStore()
-    /// Shared with the Permissions UI so the calendar picker and MCP tools read the same selection.
+    /// Settings own the desired scope; each server handle gets a snapshot alongside its tools.
     static let calendarSharingStore = CalendarSharingStore { eventKitStore.calendars(for: $0) }
     static let sharedProvider = EventKitProvider(
         store: SharedCalendarsEventKitStore(base: eventKitStore, sharing: calendarSharingStore)
     )
+
+    static func provider(sharing: [CalendarSharingKind: Set<String>]) -> EventKitProvider {
+        EventKitProvider(store: SharedCalendarsEventKitStore(base: eventKitStore, sharing: sharing))
+    }
 }

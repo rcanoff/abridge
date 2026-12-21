@@ -99,22 +99,25 @@ struct VisionTextTilesTests {
     func liveTallStripKeepsEveryLineOnce() throws {
         let words = tallStripWords(count: 36)
         let image = try tallStrip(words: words)
-        let before = try untiledWords(in: image)
         let encoded = try pngData(image).base64EncodedString()
         let response = VisionProvider().handle(
             operation: "recognize_text",
             payloadJson: #"{"image_data":"\#(encoded)","recognition_languages":["en-US"]}"#
         )
         guard response.ok else {
-            #expect(response.errorJson?.contains("vision_error") == true)
+            try VisionTestFixtures.expectRecognitionFailure(response) {
+                _ = try untiledWords(in: image)
+            }
             return
         }
         let payload = response.payloadJson
         let lines = candidateStrings(in: payload)
         let after = uniqueWords(in: lines.joined(separator: " "))
-        print("TALL_STRIP words_before=\(before.count) words_after=\(after.count) expected=\(words.count)")
+        // The untiled comparison is diagnostic; only the tiled result must recover every line.
+        let before = (try? untiledWords(in: image).count).map(String.init) ?? "unavailable"
+        print("TALL_STRIP words_before=\(before) words_after=\(after.count) expected=\(words.count)")
         let missing = words.filter { after.contains($0) == false }
-        #expect(missing.isEmpty, "missing \(missing) before=\(before.count) after=\(after.count)")
+        #expect(missing.isEmpty, "missing \(missing) before=\(before) after=\(after.count)")
         for word in words {
             let hits = lines.filter { uniqueWords(in: $0).contains(word) }.count
             #expect(hits == 1, "\(word) appeared \(hits) times")

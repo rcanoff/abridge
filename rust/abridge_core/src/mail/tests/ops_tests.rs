@@ -32,10 +32,12 @@ fn flag_writes_reach_server_then_cache() {
         seen: Some(true),
         flagged: Some(true),
       },
+      None,
+      false,
     )
     .unwrap();
   assert_eq!(outcomes.len(), 1);
-  assert_eq!(outcomes[0].result, Ok(true));
+  assert_eq!(outcomes[0].changes.len(), 1);
   let flags = h.server.flags_of("INBOX", 1).unwrap();
   assert!(flags.contains(&"\\Seen".to_owned()) && flags.contains(&"\\Flagged".to_owned()));
   let cached = h.read(|s| s.message(row)).unwrap().flags;
@@ -49,10 +51,12 @@ fn flag_writes_reach_server_then_cache() {
         seen: Some(false),
         flagged: None,
       },
+      None,
+      false,
     )
     .unwrap();
-  assert_eq!(unread[0].result, Ok(true));
-  assert_eq!(unread[1].result.as_ref().unwrap_err().code, "message_not_found");
+  assert_eq!(unread[0].changes.len(), 1);
+  assert_eq!(unread[1].error.as_ref().unwrap().code, "message_not_found");
   assert!(!h.read(|s| s.message(row)).unwrap().flags.seen);
 }
 
@@ -60,8 +64,8 @@ fn flag_writes_reach_server_then_cache() {
 fn moves_keep_the_identifier() {
   let h = synced();
   let row = h.row(MailboxRole::Inbox, 1).unwrap();
-  let moved = h.account.move_messages(&[row], "archive").unwrap();
-  assert_eq!(moved[0].result, Ok(true));
+  let moved = h.account.move_messages(&[row], "archive", None, false, false).unwrap();
+  assert_eq!(moved[0].changes.len(), 1);
   assert!(h.server.uids("INBOX").is_empty());
   assert_eq!(h.server.uids("Archive"), vec![1]);
   let detail = h.read(|s| s.message(row)).unwrap();
@@ -69,15 +73,18 @@ fn moves_keep_the_identifier() {
   assert_eq!(detail.locations[0].mailbox_role, Some(MailboxRole::Archive));
   assert_eq!(h.row(MailboxRole::Archive, 1), Some(row));
 
-  let again = h.account.move_messages(&[row], "Archive").unwrap();
-  assert_eq!(again[0].result, Ok(false));
+  let again = h.account.move_messages(&[row], "Archive", None, false, false).unwrap();
+  assert!(again[0].changes.is_empty() && again[0].error.is_none());
 
-  let trashed = h.account.trash_messages(&[row]).unwrap();
-  assert_eq!(trashed[0].result, Ok(true));
+  let trashed = h.account.trash_messages(&[row], false).unwrap();
+  assert_eq!(trashed[0].changes.len(), 1);
   assert_eq!(h.server.uids("Trash"), vec![1]);
   assert_eq!(h.row(MailboxRole::Trash, 1), Some(row));
 
-  let missing = h.account.move_messages(&[row], "Nowhere").unwrap_err();
+  let missing = h
+    .account
+    .move_messages(&[row], "Nowhere", None, false, false)
+    .unwrap_err();
   assert_eq!(missing.code, "mailbox_not_found");
 }
 
@@ -98,7 +105,7 @@ fn drafts_are_saved_sent_and_filed() {
   assert!(cached.flags.draft);
   assert!(cached.body.unwrap().markdown.contains("Friday works"));
 
-  let sent = h.account.send_draft(draft_row).unwrap();
+  let (sent, _) = h.account.send_draft(draft_row).unwrap();
   assert_eq!(sent.accepted.len(), 2);
   assert_eq!(sent.draft_removed, Some(Ok(())));
   assert!(matches!(sent.sent_copy, Filed::Appended(_)));
@@ -129,10 +136,20 @@ fn writes_respect_account_permissions() {
     tuning(),
   ));
   assert_eq!(
-    locked.set_flags(&[1], FlagWrite::default()).unwrap_err().code,
+    locked
+      .set_flags(&[1], FlagWrite::default(), None, false)
+      .unwrap_err()
+      .code,
     "account_write_disabled"
   );
-  assert_eq!(locked.trash_messages(&[1]).unwrap_err().code, "account_write_disabled");
+  assert_eq!(
+    locked.trash_messages(&[1], false).unwrap_err().code,
+    "account_write_disabled"
+  );
+  assert_eq!(
+    locked.trash_messages(&[1], true).unwrap_err().code,
+    "account_write_disabled"
+  );
   assert_eq!(locked.save_draft(b"x").unwrap_err().code, "account_write_disabled");
   assert_eq!(
     locked.send_message(b"x", &[]).unwrap_err().code,

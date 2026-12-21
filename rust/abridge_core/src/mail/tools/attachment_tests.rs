@@ -269,9 +269,10 @@ fn text_source_rules_follow_notes() {
   let png = mail.identifier("receipt.png");
   let text = mail.identifier("totals.txt");
   let bridge = Script::new("Receipt total 42");
-
+  let allowed = crate::mcp::attachment_vision_allowed(&["mail.read".into(), "vision.text".into()], true);
+  let no_text = crate::mcp::attachment_vision_allowed(&["mail.read".into(), "vision.document".into()], true);
   let automatic = mail
-    .get(json!({ "attachment_identifier": png }), &bridge, true)
+    .get(json!({ "attachment_identifier": png }), &bridge, allowed)
     .unwrap();
   assert_eq!(automatic.payload["kind"], "photo");
   assert_eq!(automatic.payload["text_source"], "vision");
@@ -288,19 +289,18 @@ fn text_source_rules_follow_notes() {
   assert_eq!(saved.payload["content"], IMAGE_HINT);
   assert!(saved.payload.get("text_source").is_none());
   let disabled = mail
-    .get(json!({ "attachment_identifier": png }), &bridge, false)
+    .get(json!({ "attachment_identifier": png }), &bridge, no_text)
     .unwrap();
   assert_eq!(disabled.payload["content"], IMAGE_HINT);
   assert_eq!(bridge.calls(), 1);
 
-  let unavailable = mail
-    .get(
-      json!({ "attachment_identifier": png, "text_source": "vision" }),
-      &bridge,
-      false,
-    )
-    .unwrap_err();
-  assert_eq!(unavailable.code, "vision_unavailable");
+  for args in [
+    json!({ "attachment_identifier": png, "text_source": "vision" }),
+    json!({ "attachment_identifier": mail.identifier("invoice.pdf"), "page": 1 }),
+  ] {
+    assert_eq!(mail.get(args, &bridge, no_text).unwrap_err().code, "vision_unavailable");
+  }
+  assert_eq!(bridge.calls(), 1);
   let failed = mail
     .get(
       json!({ "attachment_identifier": png, "text_source": "vision" }),

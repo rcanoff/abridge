@@ -1,5 +1,5 @@
 //! Sync visibility and counting: `sync_note` phases on every list, one store counter, newest-first ordering of
-//! sender-only matches, trashed drafts left out of threads, and the search candidate cap.
+//! sender-only matches, trashed drafts left out of threads, and paging through a large inbox.
 
 use std::sync::Arc;
 
@@ -207,22 +207,134 @@ fn trashed_drafts_stay_out_of_threads() {
 }
 
 #[test]
-fn capped_totals_are_flagged() {
+fn paging_reaches_the_last_36_of_536() {
   let (h, mail) = setup(|server| {
-    for n in 0..505 {
-      server.add(
-        "INBOX",
-        &message(&format!("r{n}"), RILEY, &format!("Receipt {n}"), "Thanks.", 1 + n % 28),
-        &["\\Seen"],
-      );
+    for n in 1..=536 {
+      let raw = message(&format!("r{n}"), RILEY, &format!("Receipt {n:03}"), "Thanks.", 5)
+        .replace("10:00:00", &format!("10:{:02}:{:02}", n / 60, n % 60));
+      server.add("INBOX", &raw, &["\\Seen"]);
     }
-    server.add("INBOX", &message("one", RILEY, "Odd invoice", "Once.", 2), &[]);
   });
   let mut session = h.session();
   h.full_pass_metadata_only(&mut session);
-  let broad = call(&mail, "search_messages", json!({ "query": "receipt" }));
-  assert_eq!(broad["total_capped"], true, "{}", broad["total"]);
-  let narrow = call(&mail, "search_messages", json!({ "query": "invoice" }));
-  assert!(narrow.get("total_capped").is_none());
-  assert_eq!(narrow["total"], 1);
+  for (operation, key, mut args) in [
+    ("search_messages", "messages", json!({ "from": "rbrooks@example.com" })),
+    ("search_messages", "messages", json!({ "query": "receipt" })),
+    ("list_threads", "threads", json!({})),
+    ("list_threads", "threads", json!({ "subject": "receipt" })),
+  ] {
+    args["compact"] = json!(true);
+    args["limit"] = json!(100);
+    args["offset"] = json!(400);
+    let before = call(&mail, operation, args.clone());
+    assert_eq!(before["total"], 536, "{operation}: {args}");
+    assert_eq!(before["next_offset"], 500);
+    assert_eq!(before[key][99]["subject"], "Receipt 037");
+    args["offset"] = before["next_offset"].clone();
+    let last = call(&mail, operation, args.clone());
+    assert_eq!(last["total"], 536, "{operation}: {args}");
+    assert!(last.get("total_capped").is_none());
+    assert!(last.get("next_offset").is_none());
+    let rows = last[key].as_array().unwrap();
+    assert_eq!(rows.len(), 36);
+    for (row, n) in rows.iter().zip((1..=36).rev()) {
+      assert_eq!(row["subject"], format!("Receipt {n:03}"), "{operation}: {args}");
+    }
+    args["offset"] = json!(536);
+    let past = call(&mail, operation, args);
+    assert_eq!(past["total"], 536);
+    assert_eq!(past[key], json!([]));
+    assert!(past.get("next_offset").is_none());
+  }
+
+  let server = FakeServer::new(true);
+  server.add("INBOX", &message("other", RILEY, "Another receipt", "Newer.", 6), &[]);
+  let mut other = Harness::new(server, tuning());
+  Arc::get_mut(&mut other.account).unwrap().settings.identifier = "acct0002".into();
+  other.full_pass_metadata_only(&mut other.session());
+  let merged = MailRuntime::without_sync(vec![h.account.clone(), other.account.clone()]);
+  for (operation, key) in [("search_messages", "messages"), ("list_threads", "threads")] {
+    let tail = call(
+      &merged,
+      operation,
+      json!({ "mailbox": "inbox", "compact": true, "offset": 501, "limit": 100 }),
+    );
+    assert_eq!(tail["total"], 537);
+    assert_eq!(tail[key][0]["subject"], "Receipt 036");
+    assert_eq!(tail[key][35]["subject"], "Receipt 001");
+    assert!(tail.get("next_offset").is_none());
+  }
+}
+
+#[test]
+fn paging_counts_threads_once_and_sorts_by_the_latest_reply() {
+  let (h, mail) = setup(|server| {
+    server.add("INBOX", &message("old", RILEY, "Receipt A", "Oldest.", 1), &[]);
+    server.add("INBOX", &message("other", RILEY, "Receipt B", "Middle.", 2), &[]);
+    let reply =
+      message("reply", JORDAN, "Re: Receipt A", "Latest.", 3).replace("Date:", "In-Reply-To: <old@example.com>\nDate:");
+    server.add("INBOX", &reply, &[]);
+  });
+  h.full_pass_metadata_only(&mut h.session());
+  let first = call(
+    &mail,
+    "list_threads",
+    json!({ "from": "rbrooks@example.com", "limit": 1, "compact": true }),
+  );
+  assert_eq!(first["total"], 2);
+  assert_eq!(first["threads"][0]["subject"], "Receipt A");
+  let last = call(
+    &mail,
+    "list_threads",
+    json!({ "subject": "receipt", "limit": 1, "offset": 1, "compact": true }),
+  );
+  assert_eq!(last["total"], 2);
+  assert_eq!(last["threads"][0]["subject"], "Receipt B");
+  assert!(last.get("next_offset").is_none());
+}
+
+#[test]
+fn paging_applies_scoped_unread_before_offset() {
+  let (h, mail) = setup(|server| {
+    let duplicate = message("duplicate", JORDAN, "Self copy", "Read in Inbox.", 3);
+    server.add("INBOX", &duplicate, &["\\Seen"]);
+    server.add("Sent", &duplicate, &[]);
+    server.add("INBOX", &message("two", RILEY, "Second", "Unread.", 2), &[]);
+    server.add("INBOX", &message("one", RILEY, "First", "Unread.", 1), &[]);
+  });
+  h.full_pass_metadata_only(&mut h.session());
+  for (offset, expected) in [(0, "Second"), (1, "First")] {
+    let page = call(
+      &mail,
+      "list_threads",
+      json!({ "unread_only": true, "compact": true, "limit": 1, "offset": offset }),
+    );
+    assert_eq!(page["total"], 2);
+    assert_eq!(page["threads"][0]["subject"], expected);
+    assert_eq!(page.get("next_offset").is_some(), offset == 0);
+  }
+}
+
+#[test]
+fn unread_thread_date_includes_read_replies_in_scope() {
+  let (h, mail) = setup(|server| {
+    server.add("INBOX", &message("question", RILEY, "Travel", "When?", 2), &[]);
+    let reply = message("answer", JORDAN, "Re: Travel", "Wednesday.", 4)
+      .replace("Date:", "In-Reply-To: <question@example.com>\nDate:");
+    server.add("Sent", &reply, &["\\Seen"]);
+    server.add("INBOX", &message("middle", RILEY, "Lunch", "Where?", 3), &[]);
+  });
+  h.full_pass_metadata_only(&mut h.session());
+  let mut args = json!({
+    "mailbox": "all", "unread_only": true, "from": "rbrooks@example.com",
+    "after": "2026-11-03T00:00:00Z", "compact": true, "limit": 1,
+  });
+  let all = call(&mail, "list_threads", args.clone());
+  assert_eq!(all["total"], 2);
+  assert_eq!(all["threads"][0]["subject"], "Travel");
+  assert_eq!(all["next_offset"], 1);
+  args["mailbox"] = json!("inbox");
+  let inbox = call(&mail, "list_threads", args);
+  assert_eq!(inbox["total"], 1);
+  assert_eq!(inbox["threads"][0]["subject"], "Lunch");
 }

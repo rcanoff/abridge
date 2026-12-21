@@ -43,14 +43,15 @@ Requires **macOS 26 or later** on **Apple silicon**. [Download the latest DMG](h
 brew install --cask rcanoff/tap/abridge
 ```
 
-Both options install the same signed and notarized app. Sparkle handles updates. To check manually, choose **Check for Updates…** in the menu bar.
+Both options install the same signed and notarized app. Manage automatic updates or check manually in **Settings → General**, even if the menu bar icon is hidden.
 
 ## Connect your MCP client
 
-1. Open ABridge. From the menu bar, open **Settings → MCP**, turn on **Enable server**, and check that the status is **Running**. Keep ABridge open while you use it.
-2. In **Settings → Permissions**, grant access to **Reminders** and **Calendars & Events** and turn on **Use with MCP** for each. For a read-only start, open **Customize tools…** on both cards and turn off tools that make changes. Neither requires Full Disk Access.
-3. Go back to **Settings → MCP → Add to an agent…**. Choose **Claude Code**, **Codex**, Grok, Pi, omp, Hermes, OpenClaw, or Antigravity. For other clients, use the [manual settings](#any-other-client).
-4. Choose **Copy** and run the command in Terminal (for omp, enter it in omp). This adds `abridge` for all projects. The preview hides your token, but the copied command contains it. Keep it private. Hermes asks for the token separately; copy it from **Settings → MCP → Authentication**.
+1. Open ABridge and choose **Start server**. If you already use ABridge, open **Overview** from the menu bar. Keep the app open while using it.
+2. Choose the apps you want your agent to read. For example, grant access to Reminders and Calendars, then choose which lists and calendars to share. Neither requires Full Disk Access. You can skip setup and change these choices later in **Permissions**.
+3. Choose your agent during setup or use **Overview → Add agent**. ABridge supports OMP, Claude Code, Codex, Grok, Pi, Hermes, OpenClaw, and Antigravity. For other clients, use the [manual settings](#any-other-client).
+4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
+5. Reconnect your agent, then choose **Continue** to check for a new authenticated connection from that agent. **Overview** shows which agents have connected since the server started, not a live socket count. **Activity** lets you filter and clear recent events.
 
 Try asking your agent:
 
@@ -72,8 +73,8 @@ Try asking your agent:
 
 |Setting|Value|
 |---|---|
-|Endpoint|`http://127.0.0.1:3020/mcp` (port configurable in Settings → MCP)|
-|Auth|`Authorization: Bearer <token>` (**Copy** under Authentication in Settings → MCP copies the token)|
+|Endpoint|`http://127.0.0.1:3020/mcp` (port configurable in **MCP Server**)|
+|Auth|`Authorization: Bearer <token>` (**Copy** under **MCP Server → Authentication** copies the active key)|
 
 Clients that can't send a header can put the token in the path instead: `http://127.0.0.1:3020/mcp/<token>`. The address is then the secret, so keep it out of anything you share. The setups for Codex and Antigravity use this form.
 
@@ -87,7 +88,7 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 ## Privacy and permissions
 
 - **Local server.** ABridge listens only on `127.0.0.1` and requires a bearer token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
-- **Your choice of tools.** In **Settings → Permissions**, choose which tools your agent can use. You can limit access to specific calendars and reminder lists. Cross-app search includes only sources with search enabled.
+- **Your choice of tools.** New apps start read-only. In **Permissions**, turn off an app without losing its tool choices, or use **Use read-only** to remove changes, including from paused apps. New calendars and lists stay private if you share only a selection. Cross-app search includes only sources with search enabled.
 - **Notes and Messages.** Reading either requires Full Disk Access. Editing notes or sending messages also requires Automation permission for the respective app. [Sending messages](#messages) is off by default.
 - **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Changes and sending are separate switches, both off by default for each account.
 
@@ -159,7 +160,7 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 <summary>Sending, attachments, delivery status, and limitations</summary>
 
 - **What agents can do.** List your conversations, read one by the person's or group's name, count or filter its messages by date, sender, and attachment kind, search message text across every conversation, open an attachment as text, as an image, or as the original file, and, once you allow it, send text and files.
-- **Sending is off until you turn it on.** Turning Messages on enables reading and search only. To let agents send, check **Send** under **Customize tools…** on the Messages card.
+- **Sending is off until you turn it on.** Turning Messages on for the first time enables reading and search only. To let agents send, select **Send** under **Permissions → Messages** and grant Automation access.
 - **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
 - **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
 - **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. An attachment Messages has not downloaded from iCloud is marked in the message that carries it; open the conversation in Messages to download it.
@@ -174,7 +175,7 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 
 ABridge is its own IMAP and SMTP client. It does not use the Mail app and needs no macOS privacy permission.
 
-Open **Settings → Mail → Add Account…** and choose **iCloud**, **Gmail**, or **Other (IMAP)**. Enter your address and password, then choose **Verify and Add**. For iCloud and Gmail, use an **app password**, not your account password. Other providers also need IMAP and SMTP server details. ABridge checks both servers before saving the account. Turn on the Mail tools you want in **Settings → Permissions**.
+Open **Settings → Mail → Add Account…** and choose **iCloud**, **Gmail**, or **Other (IMAP)**. Enter your address and password, then choose **Verify account**. For iCloud and Gmail, use an **app password**, not your account password. Other providers also need IMAP and SMTP server details. Review the verified account, then choose **Save account**. Each address or alias can belong to only one account. Turn on the Mail tools you want in **Permissions**.
 
 <details>
 <summary>Sender names, aliases, and account passwords</summary>
@@ -205,7 +206,7 @@ The inbox updates as mail arrives; other mailboxes are checked every 2 minutes, 
 - **Reading and deleting.** Reading never marks mail read. `mail_delete_messages` moves messages to Trash and erases nothing.
 - **Moving mail to Spam or Junk is a report.** Your mail provider can treat a message moved there as a spam report about its sender. Have the agent list what it would move with `dry_run` first.
 - **Exports are plain files.** A message exported as `.eml`, HTML, or PDF, or an attachment saved as its original file, is written unencrypted to a private temporary folder. The next export clears files older than a day. `mail_export_messages` can instead write a new folder inside a folder you name in your home folder, such as the Desktop; ABridge never overwrites an existing folder there and never removes the export.
-- **Bulk changes are bounded.** A change selected by search must narrow by more than a mailbox, takes at most 1000 messages a call, can run as a dry run first, and returns the call that undoes it.
+- **Bulk changes are bounded.** A search must narrow by more than a mailbox or account. Preview up to 1,000 exact targets with `dry_run`. Undo uses the messages that actually changed and their previous folders or flags, not a fresh search. Check Sent before acting on an uncertain submission; ABridge never automatically resends a draft.
 
 </details>
 

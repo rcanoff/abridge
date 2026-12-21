@@ -50,7 +50,7 @@ struct MailAccountPresetTests {
         draft.preset = preset
         draft.imapHost = "imap.example.com"
         draft.smtpHost = "smtp.example.com"
-        draft.aliases = [" jordan@park.example\n", "Jpark@Example.com", "   ", "JORDAN@park.example"]
+        draft.aliases = [" jordan@park.example\n"]
 
         let account = try draft.account(identifier: "jpark001").get()
 
@@ -58,13 +58,13 @@ struct MailAccountPresetTests {
         #expect(account.config(password: "x", databaseKey: "y").aliases == ["jordan@park.example"])
     }
 
-    @Test
-    func normalizedAliasesTrimAndDropEmptyRepeatsAndOwnAddress() {
-        let aliases = MailAccount.normalizedAliases(
-            [" jordan@park.example ", "", "  \n", "JPARK@example.com", "Jordan@Park.Example", "rbrooks@example.com"],
-            address: " jpark@example.com"
-        )
-        #expect(aliases == ["jordan@park.example", "rbrooks@example.com"])
+    @Test(arguments: [
+        ["team"], ["  "], ["JPARK@example.com"], ["team@example.com", " TEAM@example.com "],
+    ])
+    func draftRejectsBadAliasesInsteadOfSilentlyDroppingThem(aliases: [String]) {
+        var draft = MailTestSupport.iCloudDraft()
+        draft.aliases = aliases
+        #expect(throws: MailAccountInputError.self) { try draft.account(identifier: "jpark001").get() }
     }
 
     @Test
@@ -81,11 +81,15 @@ struct MailAccountPresetTests {
 
     @Test
     func rejectedPasswordOnGmailPointsToTheAppPassword() {
-        let failure = MailAccountFailure(verificationCode: "auth_failed", message: nil, preset: .gmail)
+        let failure = MailAccountFailure(verificationCode: "auth_failed", preset: .gmail)
 
         #expect(failure.title == "The server rejected the password.")
         #expect(failure.detail?.contains("Google app password") == true)
         #expect(failure.detail?.contains("not your Google Account password") == true)
+    }
+
+    private var failureForGmail: MailAccountFailure {
+        MailAccountFailure(verificationCode: "auth_failed", preset: .gmail)
     }
 
     @Test
@@ -103,9 +107,9 @@ struct MailAccountPresetTests {
         var draft = MailTestSupport.iCloudDraft(address: "jpark@gmail.com")
         draft.preset = .gmail
 
-        let failure = await store.addAccount(draft, password: MailTestSupport.password)
-
-        #expect(failure?.detail == MailAccountFailure.rejectedPasswordDetail(.gmail))
+        await #expect(throws: failureForGmail) {
+            try await store.verifyAddition(draft, password: MailTestSupport.password)
+        }
         #expect(core.verifiedAccounts.first?.imapHost == "imap.gmail.com")
         #expect(settings.mailAccounts.isEmpty)
     }

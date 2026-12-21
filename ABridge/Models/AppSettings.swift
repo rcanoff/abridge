@@ -10,12 +10,20 @@ final class AppSettings {
         static let usageLoggingEnabled = "usageLoggingEnabled"
         static let launchAtLogin = "launchAtLogin"
         static let savedCapabilityIDs = "savedCapabilityIDs"
+        static let pausedCapabilityIDs = "pausedCapabilityIDs"
         static let useKeychainForAPIKey = "useKeychainForAPIKey"
         static let appIconMode = "appIconMode"
         static let mailAccounts = "mailAccounts"
     }
 
     private let defaults: UserDefaults
+
+    var hasSavedConfiguration: Bool {
+        [
+            Keys.mcpPort, Keys.mcpEnabled, Keys.usageLoggingEnabled, Keys.launchAtLogin,
+            Keys.savedCapabilityIDs, Keys.useKeychainForAPIKey, Keys.appIconMode, Keys.mailAccounts,
+        ].contains { defaults.object(forKey: $0) != nil }
+    }
 
     var mcpPort: UInt16 {
         didSet {
@@ -65,6 +73,14 @@ final class AppSettings {
         }
     }
 
+    /// Only active IDs go to the server. An empty paused selection means the user removed every tool.
+    var pausedCapabilityIDs: [String: [String]] {
+        didSet {
+            guard pausedCapabilityIDs != oldValue else { return }
+            defaults.set(pausedCapabilityIDs, forKey: Keys.pausedCapabilityIDs)
+        }
+    }
+
     /// Non-secret mail account settings. Passwords and database keys stay in the Keychain.
     var mailAccounts: [MailAccount] {
         didSet {
@@ -103,6 +119,7 @@ final class AppSettings {
         } else {
             savedCapabilityIDs = []
         }
+        pausedCapabilityIDs = defaults.dictionary(forKey: Keys.pausedCapabilityIDs) as? [String: [String]] ?? [:]
 
         mailAccounts = defaults.data(forKey: Keys.mailAccounts)
             .flatMap { try? JSONDecoder().decode([MailAccount].self, from: $0) } ?? []
@@ -185,8 +202,8 @@ final class AppSettings {
         contactsAuthorized: Bool,
         locationAuthorized: Bool,
         fullDiskAccessGranted: Bool = false,
-        notesAutomationDenied: Bool = false,
-        messagesAutomationDenied: Bool = false
+        notesAutomationDenied: Bool = true,
+        messagesAutomationDenied: Bool = true
     ) -> [String] {
         var capabilities = ["diagnostics.read"]
         if remindersAuthorized {

@@ -35,6 +35,26 @@ struct MailSettingsTests {
     }
 
     @Test
+    func accountPermissionsAndEnabledToolsMustBothAllowEachAction() {
+        let (settings, _) = MailTestSupport.isolatedSettings("MailSettingsTests.accountPermissions")
+        var account = MailTestSupport.account()
+        account.allowWrite = true
+        account.allowSend = true
+        settings.saveCapabilityIDs(["mail-read", "mail-draft"])
+        var access = MailAccountAccess(account: account, enabled: settings.enabledMailCapabilityIDs)
+        #expect(access.canChange)
+        #expect(access.canSend == false)
+
+        settings.saveCapabilityIDs(["mail-send"])
+        access = MailAccountAccess(account: account, enabled: settings.enabledMailCapabilityIDs)
+        #expect(access.canChange == false)
+        #expect(access.canSend)
+        account.allowSend = false
+        access = MailAccountAccess(account: account, enabled: settings.enabledMailCapabilityIDs)
+        #expect(access.canSend == false)
+    }
+
+    @Test
     func mailAccountsRoundTripThroughUserDefaults() {
         let (settings, defaults) = MailTestSupport.isolatedSettings("MailSettingsTests.roundTrip")
         var account = MailTestSupport.account()

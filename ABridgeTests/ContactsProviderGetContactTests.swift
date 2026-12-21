@@ -40,10 +40,11 @@ struct ContactsProviderGetContactTests {
 
     @Test
     @MainActor
-    func getContactReturnsFaithfulContactShapeMatchingListContacts() throws {
+    func getContactReturnsDetailIncludingPhoto() throws {
         let mockStore = MockContactsStore()
         mockStore.authorizationStatus = .authorized
-        let contact = ContactsTestSupport.makeRichContact()
+        let contact = try #require(ContactsTestSupport.makeRichContact().mutableCopy() as? CNMutableContact)
+        contact.imageData = Data([1, 2, 3])
         mockStore.contacts = [contact]
         let provider = ContactsProvider(store: mockStore)
 
@@ -53,19 +54,12 @@ struct ContactsProviderGetContactTests {
         )
         #expect(getResponse.ok == true)
 
-        let listResponse = provider.handle(operation: "list_contacts", payloadJson: "{}")
-        #expect(listResponse.ok == true)
-
         let getData = try #require(getResponse.payloadJson.data(using: .utf8))
         let getDecoded = try JSONSerialization.jsonObject(with: getData)
         let getContact = try #require(getDecoded as? [String: Any])
 
-        let listData = try #require(listResponse.payloadJson.data(using: .utf8))
-        let listDecoded = try JSONSerialization.jsonObject(with: listData) as? [[String: Any]]
-        let listContact = try #require(listDecoded?.first)
-
         #expect(Set(getContact.keys) == Self.contactReadKeys)
-        #expect(Set(getContact.keys) == Set(listContact.keys))
+        #expect(getContact["image_data"] as? String == "AQID")
         #expect(getContact["identifier"] as? String == contact.identifier)
         #expect(getContact["given_name"] as? String == "Jane")
     }

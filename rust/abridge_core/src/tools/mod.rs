@@ -104,6 +104,13 @@ macro_rules! event_time_offset {
   };
 }
 
+macro_rules! event_mutation_scope {
+  () => {
+    " For a series, pass the selected row's start_date as occurrence_date or get occurrence_required. \
+     span defaults to this_event; future_events includes that occurrence and all following ones."
+  };
+}
+
 macro_rules! client_resolves_relative_date {
   () => {
     "for example 2026-10-26T09:00:00-04:00, or wall time 2026-10-26T09:00:00 with time_zone \
@@ -181,8 +188,8 @@ const BASE_TOOLS: [ToolDefinition; 70] = [
     description: concat!(
       "List events in a date window. To find one title, call eventkit_events_search_events. ",
       event_time_offset!(),
-      " Rows of a series share event_identifier. Pass that row's start_date as occurrence_date to get, update, \
-       or delete that occurrence. limit defaults to 50 (max 200); offset pages."
+      " Rows of a series share event_identifier. Pass that row's start_date as occurrence_date to read or \
+       change that occurrence. limit defaults to 50 (max 200); offset pages."
     ),
   },
   ToolDefinition {
@@ -224,30 +231,34 @@ const BASE_TOOLS: [ToolDefinition; 70] = [
     capability: capabilities::EVENTKIT_EVENTS_EDIT,
     provider: "eventkit",
     operation: "update_event",
-    description: "Update an event by event_identifier. A recurring event needs occurrence_date and span \
-                  this_event (default) or future_events; otherwise the call returns occurrence_required and changes \
-                  nothing. Omitted fields stay unchanged. alarms, recurrence_rules, and structured_location replace \
-                  the whole value when sent; [] clears alarms or recurrence.",
+    description: concat!(
+      "Update an event by event_identifier. Omitted fields stay unchanged. alarms, recurrence_rules, and \
+       structured_location replace the whole value when sent; [] clears alarms or recurrence.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_MOVE_EVENT,
     capability: capabilities::EVENTKIT_EVENTS_EDIT,
     provider: "eventkit",
     operation: "move_event",
-    description: "Move an event to another calendar. Requires event_identifier and calendar_identifier. Other \
-                  fields stay unchanged.",
+    description: concat!(
+      "Move an event by event_identifier to calendar_identifier. Both calendars must be shared.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_DELETE_EVENT,
     capability: capabilities::EVENTKIT_EVENTS_DELETE,
     provider: "eventkit",
     operation: "delete_event",
-    description: "Delete an event permanently. Pass exactly one of event_identifier or event_title (exact, \
-                  case-insensitive). calendar_identifier limits a title to one calendar. A title uses the same date \
-                  window as eventkit_events_search_events. Occurrences of one series count as one event. Several \
-                  events return event_title_ambiguous and delete nothing. A recurring event needs occurrence_date \
-                  and span this_event (default) or future_events; otherwise the call returns occurrence_required \
-                  and deletes nothing.",
+    description: concat!(
+      "Delete an event permanently. Pass exactly one of event_identifier or event_title (exact, case-insensitive). \
+       calendar_identifier limits a title to one calendar. A title uses the same date window as \
+       eventkit_events_search_events. Occurrences of one series count as one event. Several events return \
+       event_title_ambiguous and delete nothing.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_LIST_LISTS,
@@ -375,8 +386,10 @@ const BASE_TOOLS: [ToolDefinition; 70] = [
     capability: capabilities::EVENTKIT_EVENTS_ALARMS,
     provider: "eventkit",
     operation: "set_event_alarms",
-    description: "Set an event's alarms by event_identifier. alarms replaces the list; [] removes all. Other \
-                  fields stay unchanged. Alarm fields are on alarms.",
+    description: concat!(
+      "Set an event's alarms by event_identifier. alarms replaces the list; [] removes all. Other fields stay unchanged.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_SET_REMINDER_RECURRENCE,
@@ -392,29 +405,41 @@ const BASE_TOOLS: [ToolDefinition; 70] = [
     capability: capabilities::EVENTKIT_EVENTS_RECURRENCE,
     provider: "eventkit",
     operation: "set_event_recurrence",
-    description: "Set recurrence on one event by event_identifier. recurrence_rules replaces the list; [] \
-                  clears it. day_of_the_week is sunday through saturday. Does not return later occurrences.",
+    description: concat!(
+      "Set recurrence by event_identifier. recurrence_rules replaces the list; [] clears it. day_of_the_week \
+       is sunday through saturday. Does not return later occurrences.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_ACCEPT_INVITATION,
     capability: capabilities::EVENTKIT_EVENTS_INVITATIONS,
     provider: "eventkit",
     operation: "accept_invitation",
-    description: "Set an event invitation to accepted by event_identifier.",
+    description: concat!(
+      "Accept an invitation by event_identifier. Public EventKit on macOS does not support RSVP.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_DECLINE_INVITATION,
     capability: capabilities::EVENTKIT_EVENTS_INVITATIONS,
     provider: "eventkit",
     operation: "decline_invitation",
-    description: "Set an event invitation to declined by event_identifier.",
+    description: concat!(
+      "Decline an invitation by event_identifier. Public EventKit on macOS does not support RSVP.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_TENTATIVE_INVITATION,
     capability: capabilities::EVENTKIT_EVENTS_INVITATIONS,
     provider: "eventkit",
     operation: "tentative_invitation",
-    description: "Set an event invitation to tentative by event_identifier.",
+    description: concat!(
+      "Mark an invitation tentative by event_identifier. Public EventKit on macOS does not support RSVP.",
+      event_mutation_scope!()
+    ),
   },
   ToolDefinition {
     name: TOOL_LIST_CONTACTS,
@@ -1043,7 +1068,7 @@ fn offset_date_time_schema() -> serde_json::Value {
 fn occurrence_date_schema() -> serde_json::Value {
   serde_json::json!({
     "type": "string",
-    "description": "start_date of one occurrence. Offset form, or YYYY-MM-DD when all-day."
+    "description": "Original start_date from the selected occurrence, with an offset (Z or ±HH:MM) or YYYY-MM-DD for all-day."
   })
 }
 
@@ -1573,18 +1598,22 @@ pub fn input_schema(tool: &ToolDefinition) -> serde_json::Value {
     TOOL_ACCEPT_INVITATION | TOOL_DECLINE_INVITATION | TOOL_TENTATIVE_INVITATION => {
       serde_json::json!({
         "type": "object",
+        "additionalProperties": false,
         "properties": {
-          "event_identifier": { "type": "string" }
+          "event_identifier": non_whitespace_string(),
+          "occurrence_date": occurrence_date_schema(),
+          "span": event_span_schema()
         },
         "required": ["event_identifier"]
       })
     }
     TOOL_DELETE_EVENT => serde_json::json!({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
         "event_identifier": non_whitespace_string(),
         "event_title": non_whitespace_string(),
-        "calendar_identifier": { "type": "string" },
+        "calendar_identifier": non_whitespace_string(),
         "start_date": offset_date_time_schema(),
         "end_date": offset_date_time_schema(),
         "occurrence_date": occurrence_date_schema(),
@@ -1593,17 +1622,21 @@ pub fn input_schema(tool: &ToolDefinition) -> serde_json::Value {
     }),
     TOOL_MOVE_EVENT => serde_json::json!({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "event_identifier": { "type": "string" },
-        "calendar_identifier": { "type": "string" }
+        "event_identifier": non_whitespace_string(),
+        "calendar_identifier": non_whitespace_string(),
+        "occurrence_date": occurrence_date_schema(),
+        "span": event_span_schema()
       },
       "required": ["event_identifier", "calendar_identifier"]
     }),
     TOOL_UPDATE_EVENT => serde_json::json!({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "event_identifier": { "type": "string" },
-        "calendar_identifier": { "type": "string" },
+        "event_identifier": non_whitespace_string(),
+        "calendar_identifier": non_whitespace_string(),
         "title": { "type": "string" },
         "notes": { "type": ["string", "null"] },
         "location": { "type": ["string", "null"] },
@@ -2256,8 +2289,11 @@ pub fn input_schema(tool: &ToolDefinition) -> serde_json::Value {
     }),
     TOOL_SET_EVENT_ALARMS => serde_json::json!({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "event_identifier": { "type": "string" },
+        "event_identifier": non_whitespace_string(),
+        "occurrence_date": occurrence_date_schema(),
+        "span": event_span_schema(),
         "alarms": with_description(
           alarms_array_schema(false),
           "Replaces the list. [] removes all."
@@ -2278,8 +2314,11 @@ pub fn input_schema(tool: &ToolDefinition) -> serde_json::Value {
     }),
     TOOL_SET_EVENT_RECURRENCE => serde_json::json!({
       "type": "object",
+      "additionalProperties": false,
       "properties": {
-        "event_identifier": { "type": "string" },
+        "event_identifier": non_whitespace_string(),
+        "occurrence_date": occurrence_date_schema(),
+        "span": event_span_schema(),
         "recurrence_rules": with_description(
           recurrence_rules_array_schema(false),
           "Replaces the list. [] clears."
@@ -2731,6 +2770,54 @@ mod tests {
 
     assert_eq!(array_items_type(&schema, "alarms").as_deref(), Some("object"));
     assert_eq!(array_items_type(&schema, "recurrence_rules").as_deref(), Some("object"));
+  }
+
+  #[test]
+  fn event_mutations_preserve_occurrence_and_span() {
+    use crate::typed_args::prepare_tool_arguments;
+    use serde_json::json;
+
+    for (name, mut args) in [
+      (TOOL_UPDATE_EVENT, json!({"title": "Later"})),
+      (TOOL_MOVE_EVENT, json!({"calendar_identifier": "work"})),
+      (TOOL_DELETE_EVENT, json!({})),
+      (TOOL_SET_EVENT_ALARMS, json!({"alarms": []})),
+      (TOOL_SET_EVENT_RECURRENCE, json!({"recurrence_rules": []})),
+      (TOOL_ACCEPT_INVITATION, json!({})),
+      (TOOL_DECLINE_INVITATION, json!({})),
+      (TOOL_TENTATIVE_INVITATION, json!({})),
+    ] {
+      let tool = resolve_tool(name).expect(name);
+      args["event_identifier"] = json!("series");
+      args["occurrence_date"] = json!("2026-06-08T09:00:00-04:00");
+      args["span"] = json!("future_events");
+      assert_eq!(prepare_tool_arguments(tool, args.clone()).expect(name), args);
+      args["span"] = json!("all");
+      let err = prepare_tool_arguments(tool, args).expect_err(name);
+      assert!(err.contains("span"), "{name}: {err}");
+    }
+  }
+
+  #[test]
+  fn event_mutations_reject_invalid_occurrences_and_misspelled_scope() {
+    use crate::arg_validation::validate_tool_arguments;
+    use serde_json::json;
+
+    let tool = resolve_tool(TOOL_SET_EVENT_ALARMS).expect("alarms");
+    let mut args = json!({"event_identifier": "series", "alarms": [], "occurrence_date": "2028-02-29"});
+    validate_tool_arguments(tool, &args).expect("all-day occurrence, default span");
+    args["spaan"] = json!("future_events");
+    assert!(validate_tool_arguments(tool, &args).is_err());
+    for date in [
+      "2026-02-29",
+      "2026-02-29T10:00:00Z",
+      "2026-06-08T09:00:00",
+      "2026-06-08T09:00:00Zjunk",
+    ] {
+      let args = json!({"event_identifier": "series", "alarms": [], "occurrence_date": date});
+      let err = validate_tool_arguments(tool, &args).expect_err(date);
+      assert!(err.contains("occurrence_date"), "{err}");
+    }
   }
 
   #[test]

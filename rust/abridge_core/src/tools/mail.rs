@@ -57,12 +57,15 @@ macro_rules! bulk_selection {
     "Select with message_identifiers and/or thread_identifiers (a thread is all its messages), or with search: \
      an object of mail_search_messages arguments meaning every message that matches (for example \
      {\"from\": \"verizon\"}, or {\"mailbox\": \"trash\", \"from\": \"verizon\"}), never both; a search must \
-     narrow by more than mailbox or account. At most 1000 messages per call, newest first: selection_capped and \
-     remaining say how many are left, and the same call takes the next ones. dry_run changes nothing and \
-     answers what would be affected. With identifiers the answer lists them per outcome; with search it \
-     answers matched, the count per outcome, by_sender (top senders), date_range, and sample (up to 10 \
-     cards); failures are always listed one by one as failed [{identifier, code, message}]. undo gives the \
-     call that reverses it. Changes need \"Allow drafts and changes\" for the account in ABridge's Settings > \
+     narrow by more than mailbox or account. Include a letter or number in each query, subject, from or to. \
+     At most 1000 messages per call, newest first; selection_capped and remaining say how many are left. \
+     Preview with dry_run: no writes, and message_identifiers lists only messages that would change. To apply \
+     exactly that selection, use those identifiers instead of search or thread_identifiers. With identifiers \
+     the answer lists them per outcome; with search it answers matched, counts, by_sender, date_range, and \
+     sample (up to 10 cards). A message can also be in failed if only some copies or flags changed. \
+     Unconfirmed writes may have taken effect. undo gives a tool and arguments, or calls to run in order, \
+     for confirmed changes only. Pass undo arguments intact to target just those copies. Changes and \
+     previews need \"Allow drafts and changes\" for the account in ABridge's Settings > \
      Mail."
   };
 }
@@ -306,8 +309,7 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
        mail needs a reply; pass a small limit) adds a compact body (link targets, URLs, and images removed, \
        about 1200 characters cut at a paragraph or line, body_truncated when cut; omitted_bodies and \
        omitted_hint past about 8000 characters); mail_get_thread and mail_get_message return the full Markdown \
-       with links. total counts every hit; with total_capped true the search stopped at its 500-candidate cap \
-       and total is a lower bound (narrow with filters or after/before). When a search with from or to matches \
+       with links. total counts every hit. When a search with from or to matches \
        nothing, senders_in_scope lists the scope's most frequent senders (not matches; counts are among the \
        newest 2000 messages in scope, not totals) to correct the sender. compact gives small hits (about 0.3 KB, \
        no matches or snippet, limit \
@@ -390,8 +392,8 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     operation: "move_messages",
     description: concat!(
       "Move messages to a mailbox: a path from mail_list_mailboxes or a role word (inbox, archive, junk, trash, \
-       …) in the messages' own account; create_mailbox creates a missing path. Identifiers stay the same after a \
-       move. archive depends on the account: with an archive mailbox it moves there; on Gmail it removes the \
+       …) in the messages' own account; create_mailbox creates a missing path. Use undo to return confirmed \
+       moves to their source folders. archive depends on the account: with an archive mailbox it moves there; on Gmail it removes the \
        INBOX label and the message stays in [Gmail]/All Mail with its other labels (mail already out of INBOX \
        is unchanged, and archive_meaning says so). Spam review: list inbox or junk with mail_list_threads \
        (default cards show from, list_unsubscribe, and reply_to), then one call with the chosen \
@@ -487,7 +489,7 @@ fn targets() -> Value {
     "message_identifiers": string_list("message_identifier values (<account>.m<n>)."),
     "thread_identifiers": string_list("thread_identifier values (<account>.t<n>); each stands for all its messages."),
     "search": crate::mail::tools::selection::search_schema(),
-    "dry_run": { "type": "boolean", "description": "Change nothing; answer what would be affected." }
+    "dry_run": { "type": "boolean", "description": "Change nothing. Return counts and exact message_identifiers with at least one change. A message with only some eligible copies also appears in failed." }
   })
 }
 
@@ -625,6 +627,8 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
     TOOL_MAIL_UPDATE_MESSAGES => object(
       with_targets(json!({
         "read": { "type": "boolean", "description": "true marks read, false unread." },
+        "source_mailbox": mailbox("Exact mailbox path of the copy to update. By default update every copy. Gmail flags are shared across labels."),
+        "source_copies": string_list("Opaque copy identifiers from undo; return unchanged with message_identifiers and source_mailbox. A replaced copy is never updated."),
         "flagged": { "type": "boolean" }
       })),
       &[],
@@ -632,6 +636,8 @@ pub(super) fn input_schema(tool: &ToolDefinition) -> Option<Value> {
     TOOL_MAIL_MOVE_MESSAGES => object(
       with_targets(json!({
         "mailbox": mailbox("Destination mailbox path or role word (inbox, archive, junk, trash, …)."),
+        "source_mailbox": mailbox("Exact path of the mailbox to move from. A message no longer there is not moved."),
+        "source_copies": string_list("Opaque copy identifiers from undo; return unchanged with message_identifiers and source_mailbox. A replaced copy is never moved."),
         "create_mailbox": { "type": "boolean", "description": "Create the destination path when it does not exist (default false: mailbox_not_found with the closest paths)." }
       })),
       &["mailbox"],

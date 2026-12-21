@@ -9,8 +9,8 @@ use sha2::{Digest, Sha256};
 use crate::error::{StoreError, StoreResult};
 use crate::fts;
 use crate::model::{
-  AttachmentInput, BodyState, DeltaOutcome, FlagChange, FlagEdit, Flags, KnownLocation, Mailbox, MailboxInput,
-  NewMessage, SyncDelta,
+  AttachmentInput, BodyState, DeltaOutcome, FlagChange, FlagEdit, Flags, KnownLocation, Location, Mailbox,
+  MailboxInput, NewMessage, SyncDelta,
 };
 use crate::rows::{self, load_mailbox, to_db_u64};
 use crate::store::{Store, now_utc};
@@ -69,6 +69,26 @@ pub struct LocationMove {
   /// UID in the destination, when known. Without it the message keeps its row (orphaned until the destination's
   /// next sync finds it by identity).
   pub new_uid: Option<u32>,
+}
+
+/// Result of reserving a live draft before attempting SMTP submission.
+pub enum DraftClaim {
+  /// Restore the previous value only on a definite SMTP rejection.
+  Reserved {
+    key: String,
+    previous: Option<String>,
+  },
+  Changed,
+  Sent,
+  Unconfirmed,
+}
+
+fn draft_digest(bytes: &[u8]) -> String {
+  let mut digest = String::with_capacity(64);
+  for byte in Sha256::digest(bytes) {
+    let _ = write!(digest, "{byte:02x}");
+  }
+  digest
 }
 
 impl Store {
@@ -130,11 +150,13 @@ impl Store {
   pub fn apply_delta(&mut self, mailbox_id: i64, delta: &SyncDelta) -> StoreResult<DeltaOutcome> {
     let tx = self.conn.transaction()?;
     let mut dirty = Dirty::default();
-    let stored: Option<Option<i64>> = tx
-      .prepare_cached("SELECT uidvalidity FROM mailboxes WHERE id = ?1")?
-      .query_row(params![mailbox_id], |row| row.get(0))
+    let stored = tx
+      .prepare_cached("SELECT uidvalidity, role IS 'drafts' FROM mailboxes WHERE id = ?1")?
+      .query_row(params![mailbox_id], |row| {
+        Ok((row.get::<_, Option<i64>>(0)?, row.get::<_, bool>(1)?))
+      })
       .optional()?;
-    let Some(stored_validity) = stored else {
+    let Some((stored_validity, drafts)) = stored else {
       return Err(StoreError::NotFound {
         kind: "mailbox",
         id: mailbox_id,
@@ -165,6 +187,22 @@ impl Store {
     outcome.flags_updated += set_flags_in(&tx, &mut dirty, mailbox_id, &delta.flag_changes)?;
     for message in &delta.new_messages {
       let (id, created) = add_location(&tx, &mut dirty, mailbox_id, message)?;
+      if drafts {
+        // An IMAP edit is a new UID, even if the client kept the same Message-ID and byte count.
+        // Keep the first version bound to the cached review; never refresh it on a replacement.
+        // A pre-guard cache row reused for a different UID has no trustworthy review of this copy.
+        // Gmail's immutable X-GM-MSGID, unlike a Message-ID header, identifies the same bytes across labels.
+        let version = if created || message.gm_msgid.is_some() {
+          format!("uid:{mailbox_id}:{}:{}", delta.uidvalidity, message.uid)
+        } else {
+          "changed".to_owned()
+        };
+        tx.prepare_cached(
+          "INSERT INTO sync_state (key, value) SELECT 'draft:' || identity, ?2 FROM messages WHERE id = ?1 \
+           ON CONFLICT(key) DO NOTHING",
+        )?
+        .execute(params![id, version])?;
+      }
       outcome.created += usize::from(created);
       outcome.messages.push((message.uid, id));
     }
@@ -494,6 +532,74 @@ impl Store {
     threading::set_owner_addresses(&tx, addresses)?;
     tx.commit()?;
     Ok(())
+  }
+
+  /// Bind a newly saved draft to its reviewed bytes. An IMAP replacement can reuse the Message-ID.
+  ///
+  /// # Errors
+  /// Database errors.
+  pub fn remember_draft(&mut self, message_id: i64, bytes: &[u8]) -> StoreResult<()> {
+    self.conn.execute(
+      "INSERT INTO sync_state (key, value) SELECT 'draft:' || identity, ?2 FROM messages WHERE id = ?1 \
+       ON CONFLICT(key) DO UPDATE SET value = excluded.value WHERE sync_state.value LIKE 'uid:%'",
+      params![message_id, draft_digest(bytes)],
+    )?;
+    Ok(())
+  }
+
+  /// Check the exact cached location and durably reserve the message's identity, not its reusable row ID.
+  /// A crash or cancellation after this commit must look like an uncertain submission on restart.
+  ///
+  /// # Errors
+  /// Database errors.
+  pub fn claim_draft(&mut self, message_id: i64, location: &Location, bytes: &[u8]) -> StoreResult<DraftClaim> {
+    let tx = self
+      .conn
+      .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let found = tx
+      .query_row(
+        "SELECT 'draft:' || m.identity, s.value FROM messages m \
+       JOIN locations l ON l.message_id = m.id JOIN mailboxes b ON b.id = l.mailbox_id \
+       LEFT JOIN sync_state s ON s.key = 'draft:' || m.identity \
+       WHERE m.id = ?1 AND b.id = ?2 AND b.path = ?3 AND b.uidvalidity = ?4 AND l.uid = ?5 \
+         AND b.role = 'drafts' AND l.deleted = 0",
+        params![
+          message_id,
+          location.mailbox_id,
+          location.mailbox_path,
+          location.uidvalidity,
+          location.uid
+        ],
+        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+      )
+      .optional()?;
+    let Some((key, previous)) = found else {
+      return Ok(DraftClaim::Changed);
+    };
+    match previous.as_deref() {
+      Some("sent") => return Ok(DraftClaim::Sent),
+      Some("unconfirmed") => return Ok(DraftClaim::Unconfirmed),
+      Some("changed") => return Ok(DraftClaim::Changed),
+      Some(version) if version.starts_with("uid:") => {
+        let current = format!(
+          "uid:{}:{}:{}",
+          location.mailbox_id,
+          location.uidvalidity.unwrap_or_default(),
+          location.uid
+        );
+        if current != version {
+          return Ok(DraftClaim::Changed);
+        }
+      }
+      Some(digest) if digest != draft_digest(bytes) => return Ok(DraftClaim::Changed),
+      _ => {}
+    }
+    tx.execute(
+      "INSERT OR REPLACE INTO sync_state (key, value) VALUES (?1, 'unconfirmed')",
+      params![key],
+    )?;
+    tx.commit()?;
+    Ok(DraftClaim::Reserved { key, previous })
   }
 
   /// Stores a sync-state value under `key`.

@@ -21,6 +21,26 @@ struct VisionProviderRecognizeTextTests {
 
     @Test
     @MainActor
+    func recognizeTextPreservesTheNativeFailureWithoutReturningResults() throws {
+        let store = MockVisionStore()
+        let failure = NSError(domain: VNErrorDomain, code: VNErrorCode.operationFailed.rawValue)
+        store.error = failure
+        let encoded = try VisionTestFixtures.sampleTextImageData().base64EncodedString()
+        let response = VisionProvider(store: store).handle(
+            operation: "recognize_text",
+            payloadJson: #"{"image_data":"\#(encoded)"}"#
+        )
+
+        #expect(!response.ok)
+        let json = try #require(response.errorJson)
+        let details = try JSONDecoder().decode([String: String].self, from: Data(json.utf8))
+        #expect(details["code"] == "vision_error")
+        #expect(details["message"] == failure.localizedDescription)
+        #expect(response.payloadJson == "{}")
+    }
+
+    @Test
+    @MainActor
     func recognizeTextReturnsSerializedResults() throws {
         let observations = try VisionTestFixtures.sampleRecognizedTextObservations()
         let store = MockVisionStore()

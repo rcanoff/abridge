@@ -540,8 +540,8 @@ pub fn compose(outgoing: &Outgoing, limits: &Limits) -> Result<Composed, Compose
 pub struct SendableMessage {
   /// The draft bytes with every `Bcc` header field removed; nothing else changed.
   pub bytes: Vec<u8>,
-  /// `From` of the draft.
-  pub from: Option<Address>,
+  /// The exact headers used to build the envelope, including Bcc before it is stripped.
+  pub headers: Headers,
   /// Envelope recipients: every distinct To, Cc and Bcc address.
   pub recipients: Vec<String>,
 }
@@ -562,7 +562,7 @@ pub fn prepare_draft_for_sending(raw: &[u8], limits: &Limits) -> Result<Sendable
   }
   Ok(SendableMessage {
     bytes: remove_header_field(raw, "bcc"),
-    from: headers.from.into_iter().next(),
+    headers,
     recipients,
   })
 }

@@ -9,10 +9,9 @@ enum ContactsSerialization {
         ]
     }
 
-    static func contactJSONObject(from contact: CNContact) -> [String: Any] {
+    private static func commonFields(from contact: CNContact) -> [String: Any] {
         [
             "identifier": contact.identifier,
-            "contact_type": contactTypeString(contact.contactType),
             "given_name": contact.givenName,
             "family_name": contact.familyName,
             "middle_name": contact.middleName,
@@ -20,47 +19,56 @@ enum ContactsSerialization {
             "name_suffix": contact.nameSuffix,
             "nickname": contact.nickname,
             "organization_name": contact.organizationName,
-            "department_name": contact.departmentName,
             "job_title": contact.jobTitle,
-            "phonetic_given_name": contact.phoneticGivenName,
-            "phonetic_middle_name": contact.phoneticMiddleName,
-            "phonetic_family_name": contact.phoneticFamilyName,
-            "phonetic_organization_name": contact.phoneticOrganizationName,
-            "previous_family_name": contact.previousFamilyName,
             // `CNContact.note` raises without the Contacts Notes entitlement; never call it raw.
             "note": ABContactSafeNote(contact) as Any? ?? NSNull(),
             "image_data_available": contact.imageDataAvailable,
-            "image_data": base64String(from: contact.imageData),
-            "thumbnail_image_data": base64String(from: contact.thumbnailImageData),
-            "birthday": dateComponentsJSONObject(from: contact.birthday),
-            "non_gregorian_birthday": dateComponentsJSONObject(from: contact.nonGregorianBirthday),
-            "phone_numbers": labeledValueArrayJSONObject(from: contact.phoneNumbers, map: phoneNumberJSONObject),
-            "email_addresses": labeledValueArrayJSONObject(
-                from: contact.emailAddresses,
-                map: { jsonValueString($0 as String) }
-            ),
-            "postal_addresses": labeledValueArrayJSONObject(
-                from: contact.postalAddresses,
-                map: postalAddressJSONObject
-            ),
-            "url_addresses": labeledValueArrayJSONObject(
-                from: contact.urlAddresses,
-                map: { jsonValueString($0 as String) }
-            ),
-            "contact_relations": labeledValueArrayJSONObject(
-                from: contact.contactRelations,
-                map: contactRelationJSONObject
-            ),
-            "social_profiles": labeledValueArrayJSONObject(from: contact.socialProfiles, map: socialProfileJSONObject),
-            "instant_message_addresses": labeledValueArrayJSONObject(
-                from: contact.instantMessageAddresses,
-                map: instantMessageAddressJSONObject
-            ),
-            "dates": labeledValueArrayJSONObject(
-                from: contact.dates,
-                map: { dateComponentsJSONObject(from: $0 as DateComponents) }
-            ),
         ]
+    }
+
+    static func listContactJSONObject(from contact: CNContact) -> [String: Any] {
+        var object = commonFields(from: contact)
+        object["phone_numbers"] = contact.phoneNumbers.map { ["value": phoneNumberJSONObject(from: $0.value)] }
+        object["email_addresses"] = contact.emailAddresses.map { ["value": $0.value as String] }
+        return object
+    }
+
+    static func contactJSONObject(from contact: CNContact) -> [String: Any] {
+        var object = commonFields(from: contact)
+        object["contact_type"] = contactTypeString(contact.contactType)
+        object["department_name"] = contact.departmentName
+        object["phonetic_given_name"] = contact.phoneticGivenName
+        object["phonetic_middle_name"] = contact.phoneticMiddleName
+        object["phonetic_family_name"] = contact.phoneticFamilyName
+        object["phonetic_organization_name"] = contact.phoneticOrganizationName
+        object["previous_family_name"] = contact.previousFamilyName
+        object["image_data"] = base64String(from: contact.imageData)
+        object["thumbnail_image_data"] = base64String(from: contact.thumbnailImageData)
+        object["birthday"] = dateComponentsJSONObject(from: contact.birthday)
+        object["non_gregorian_birthday"] = dateComponentsJSONObject(from: contact.nonGregorianBirthday)
+        object["phone_numbers"] = labeledValueArrayJSONObject(from: contact.phoneNumbers, map: phoneNumberJSONObject)
+        object["email_addresses"] = labeledValueArrayJSONObject(from: contact.emailAddresses) { $0 as String }
+        object["postal_addresses"] = labeledValueArrayJSONObject(
+            from: contact.postalAddresses,
+            map: postalAddressJSONObject
+        )
+        object["url_addresses"] = labeledValueArrayJSONObject(from: contact.urlAddresses) { $0 as String }
+        object["contact_relations"] = labeledValueArrayJSONObject(
+            from: contact.contactRelations,
+            map: contactRelationJSONObject
+        )
+        object["social_profiles"] = labeledValueArrayJSONObject(
+            from: contact.socialProfiles,
+            map: socialProfileJSONObject
+        )
+        object["instant_message_addresses"] = labeledValueArrayJSONObject(
+            from: contact.instantMessageAddresses,
+            map: instantMessageAddressJSONObject
+        )
+        object["dates"] = labeledValueArrayJSONObject(from: contact.dates) {
+            dateComponentsJSONObject(from: $0 as DateComponents)
+        }
+        return object
     }
 
     static func jsonString(from object: Any) throws -> String {
@@ -177,10 +185,6 @@ enum ContactsSerialization {
 
     private static func jsonValue(_ string: String?) -> Any {
         string ?? NSNull()
-    }
-
-    private static func jsonValueString(_ string: String) -> Any {
-        string
     }
 
     private static func jsonValue(_ number: Int?) -> Any {

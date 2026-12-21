@@ -42,15 +42,22 @@ pub(crate) fn primary_location(detail: &MessageDetail) -> MailResult<&Location> 
     .ok_or_else(MailError::not_on_server)
 }
 
-/// The location in a mailbox with `role`, else the primary one.
-pub(crate) fn location_with_role(detail: &MessageDetail, role: MailboxRole) -> MailResult<&Location> {
-  match detail
+/// A draft flag can outlive a move to Trash. Never fall back to another mailbox or guess between versions.
+pub(super) fn draft_location(detail: &MessageDetail) -> MailResult<&Location> {
+  let mut drafts = detail
     .locations
     .iter()
-    .find(|location| location.mailbox_role == Some(role))
-  {
-    Some(location) => Ok(location),
-    None => primary_location(detail),
+    .filter(|location| location.mailbox_role == Some(MailboxRole::Drafts) && !location.flags.deleted);
+  match (drafts.next(), drafts.next()) {
+    (Some(location), None) if location.uidvalidity.is_some() => Ok(location),
+    (None, _) => Err(MailError::new(
+      "not_a_draft",
+      "that message is not in Drafts; pass a current draft identifier. Nothing was changed or sent",
+    )),
+    _ => Err(MailError::new(
+      "draft_changed",
+      "the draft version is unclear; check Drafts and review the current message. Nothing was changed or sent",
+    )),
   }
 }
 

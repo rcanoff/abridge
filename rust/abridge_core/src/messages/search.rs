@@ -72,8 +72,9 @@ pub(crate) fn search_messages(path: &Path, arguments: &Value, ctx: &Context<'_>)
   let after = args::date_bound(arguments, "after")?;
   let before = args::date_bound(arguments, "before")?;
   let (limit, offset) = args::page(arguments, DEFAULT_LIMIT, MAX_LIMIT)?;
-  let names = ctx.names();
+  let mut names = ctx.names();
   let (chat, available) = store::with_snapshot(path, |conn| {
+    names.bind_handles(conn, arguments)?;
     let chat = if arguments.get("chat_identifier").is_some() || arguments.get("chat_name").is_some() {
       resolve_chat(conn, arguments, &names, false)?
     } else {

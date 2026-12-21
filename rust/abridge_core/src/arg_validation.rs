@@ -19,6 +19,15 @@ pub fn validate_tool_arguments(tool: &ToolDefinition, arguments: &Value) -> Resu
 }
 
 fn validate_cross_field_rules(tool: &ToolDefinition, arguments: &Value) -> Result<(), String> {
+  if tool.capability.starts_with("eventkit.events.")
+    && let Some(date) = arguments.get("occurrence_date").and_then(Value::as_str)
+    && !matches!(
+      crate::datetime::classify_event_date(date),
+      Ok(crate::datetime::EventDateInput::DateOnly(_) | crate::datetime::EventDateInput::Offset)
+    )
+  {
+    return Err("$.occurrence_date: pass the original start_date with an offset, or YYYY-MM-DD for all-day".into());
+  }
   match tool.name {
     tools::TOOL_SEARCH_CONTACTS => require_any(
       arguments,

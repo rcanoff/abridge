@@ -204,6 +204,26 @@ struct ScriptedAppCapabilityGateTests {
         #expect(Set(sent).isDisjoint(with: ScriptedAppCapabilityGate.messages.writeCapabilityIDs))
         #expect(Set(sent).isSuperset(of: ScriptedAppCapabilityGate.messages.readCapabilityIDs))
     }
+
+    @Test
+    @MainActor
+    func approvalAppliesTheLatestSelectionInsteadOfRestoringPausedTools() async throws {
+        let harness = try await makeGrantLossHarness(app: .messages, label: "pausedDuringApproval")
+        let disk = MockFullDiskAccessService()
+        disk.status = .granted
+        let messages = MockAutomationService()
+        messages.status = .notDetermined
+        let app = TestStores.appStore(fullDiskAccessService: disk, messagesAutomationService: messages)
+        app.refreshMessagesStatus()
+        await harness.permissions.applyLatest(to: harness.settingsStore, appStore: app)
+        #expect(try await capabilityIDs(of: .messages, sentBy: harness.mock) == ["messages.read", "messages.search"])
+        harness.permissions.setProviderEnabled(false, for: .messages)
+        harness.permissions.setProviderEnabled(true, for: .vision)
+        await app.requestMessagesAutomationAccess()
+        await harness.permissions.applyLatest(to: harness.settingsStore, appStore: app)
+        let sent = try #require(await harness.mock.lastEnabledCapabilities)
+        #expect(Set(sent) == ["diagnostics.read", "vision.barcodes"])
+    }
 }
 
 /// Which scripted app a grant-loss scenario exercises.
@@ -246,13 +266,11 @@ private func assertLosingGrantsRemovesCapabilities(
 
     await apply(allowed, for: app, to: harness.settingsStore)
     let advertised = try await capabilityIDs(of: app, sentBy: harness.mock)
-    #expect(advertised.isSuperset(of: reads.union(writes)), "\(label) advertises writes")
+    #expect(advertised == (priorAutomation == .granted ? reads.union(writes) : reads))
 
     let automationDenied = accessGrant(fullDiskAccess: .granted, automation: .denied)
-    try #require(
-        grantShouldReapply(app: app, from: allowed, to: automationDenied, permissions: harness.permissions),
-        "\(label) -> denied"
-    )
+    #expect(grantShouldReapply(app: app, from: allowed, to: automationDenied, permissions: harness.permissions)
+        == (priorAutomation == .granted))
     await apply(automationDenied, for: app, to: harness.settingsStore)
     let afterAutomationLoss = try await capabilityIDs(of: app, sentBy: harness.mock)
     #expect(afterAutomationLoss.isSuperset(of: reads), "\(label) keeps reads")
@@ -318,7 +336,7 @@ private func accessGrant(
 ) -> ScriptedAppAccessGrant {
     ScriptedAppAccessGrant(
         fullDiskAccessGranted: fullDiskAccess.grantsAccess,
-        automationAllowsWrite: !automation.isDenied
+        automationAllowsWrite: automation == .granted
     )
 }
 

@@ -357,7 +357,13 @@ fn render_paragraph(line: &Line<'_>, numbers: &mut HashMap<i32, i32>) -> String 
   } else {
     "  ".repeat(clamped(line.indent))
   };
-  let body = render_spans(&line.spans, !from_font.is_empty());
+  let mut body = render_spans(&line.spans, !from_font.is_empty());
+  // Keep literal indentation out of Markdown's block syntax. Monospaced runs use fenced() instead.
+  if body.starts_with(' ') {
+    body.replace_range(..1, "&#32;");
+  } else if body.starts_with('\t') {
+    body.replace_range(..1, "&#9;");
+  }
   prefix_quote(&format!("{indent}{marker}{heading}{body}"), line.quote)
 }
 
@@ -682,44 +688,35 @@ fn attachment_link(label: &str, identifier: &str) -> String {
   format!("[{label}](attachment:{identifier})")
 }
 
+// Stored runs are text, not Markdown, even when they spell HTML or a character reference.
 fn escape_text(text: &str) -> String {
-  let mut out = String::with_capacity(text.len());
-  for character in text.chars() {
-    if matches!(character, '\\' | '*' | '_' | '`' | '[' | ']') {
-      out.push('\\');
-    }
-    if character != '\u{FFFC}' {
-      out.push(character);
-    }
-  }
-  out
+  escape_inline(text, false)
 }
 
 fn escape_label(text: &str) -> String {
-  let mut out = String::with_capacity(text.len());
-  for character in text.chars() {
-    match character {
-      '\n' | '\r' | '\u{FFFC}' => out.push(' '),
-      '\\' | '[' | ']' => {
-        out.push('\\');
-        out.push(character);
-      }
-      _ => out.push(character),
-    }
-  }
-  out
+  escape_inline(text, true)
 }
 
 fn escape_cell(text: &str) -> String {
+  escape_inline(text, true)
+}
+
+fn escape_inline(text: &str, single_line: bool) -> String {
   let mut out = String::with_capacity(text.len());
-  for character in text.chars() {
+  for (index, character) in text.char_indices() {
     match character {
-      '\n' | '\r' | '\u{FFFC}' => out.push(' '),
-      '\\' | '|' => {
-        out.push('\\');
+      '\n' | '\r' | '\u{FFFC}' if single_line => out.push(' '),
+      '\u{FFFC}' => {}
+      _ => {
+        let entity = character == '&' && text[index + 1..].starts_with(|c: char| c == '#' || c.is_ascii_alphabetic());
+        if matches!(character, '\\' | '*' | '_' | '`' | '[' | ']' | '~' | '<' | '>')
+          || (single_line && character == '|')
+          || entity
+        {
+          out.push('\\');
+        }
         out.push(character);
       }
-      _ => out.push(character),
     }
   }
   out
@@ -811,6 +808,63 @@ mod tests {
       map.insert((*column).to_string(), SqlValue::Int(*value));
     }
     EntityRow { pk, values: map }
+  }
+
+  #[test]
+  fn editing_markdown_preserves_literal_markup_from_notes() {
+    let (_db, path) = sample_store();
+    let mut snap = store::load(&path).expect("store");
+    let note = store::row_by_identifier(&snap.notes, "note-a").expect("note");
+    let data_pk = store::foreign_key(note, "noteData").expect("note data");
+    let row = snap.note_data.iter_mut().find(|row| row.pk == data_pk).expect("data");
+    row.data = Some(document(
+      "Dear <name>, <b>text</b> &amp; <script>example</script>\n> 3 & 2 < 5, ~~literal~~",
+      vec![],
+    ));
+
+    let mut body = note_markdown(&snap, note).expect("markdown");
+    body.push_str(" **edited**");
+    let saved = super::super::markdown_html::notes_html(&body).expect("html");
+    assert_eq!(
+      saved.html,
+      "<div>Dear &lt;name&gt;, &lt;b&gt;text&lt;/b&gt; &amp;amp; &lt;script&gt;example&lt;/script&gt;\
+       <br>&gt; 3 &amp; 2 &lt; 5, ~~literal~~ <b>edited</b></div>\n"
+    );
+    assert!(saved.warnings.is_empty());
+  }
+
+  #[test]
+  fn table_cells_preserve_literal_tags_and_entities() {
+    let cell = super::escape_cell("<b>A | B</b> &lt;");
+    let markdown = super::render_table(&[vec![cell]]).expect("table");
+    let saved = super::super::markdown_html::notes_html(&markdown).expect("html");
+    assert_eq!(
+      saved.html,
+      "<table>\n<tr><th>&lt;b&gt;A | B&lt;/b&gt; &amp;lt;</th></tr>\n</table>\n"
+    );
+    assert!(saved.warnings.is_empty());
+  }
+
+  #[test]
+  fn editing_indented_text_keeps_spaces_without_turning_it_into_code() {
+    let (_db, path) = sample_store();
+    let snap = store::load(&path).expect("store");
+    let (plain, plain_run) = paragraph("    Dear <name> &amp;", -1, 0, 0, None);
+    let (tabbed, tabbed_run) = paragraph("\t<next>", -1, 0, 0, None);
+    let (code, code_run) = paragraph("    Dear <name> &amp;", 4, 0, 0, None);
+    let mut body = super::render(
+      &snap,
+      &format!("{plain}{tabbed}{code}"),
+      &[plain_run, tabbed_run, code_run],
+    );
+    body.push_str("\n**edited**");
+    let saved = super::super::markdown_html::notes_html(&body).expect("html");
+    assert!(saved.html.contains("white-space: pre-wrap"), "{}", saved.html);
+    assert!(saved.html.ends_with(
+      ">    Dear &lt;name&gt; &amp;amp;<br>\t&lt;next&gt;</div>\n\
+       <pre>    Dear &lt;name&gt; &amp;amp;\n</pre>\n<div><b>edited</b></div>\n"
+    ));
+    assert!(saved.warnings.is_empty());
   }
 
   #[test]

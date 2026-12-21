@@ -1,7 +1,7 @@
 //! `mail_search_messages`: store candidates (FTS5 over every indexed field, plus structured filters), ranked with
 //! `search_rank` (shared fuzzy syntax and `«»` excerpts, stricter short terms), merged across accounts. When the
-//! full-text pass finds nothing, a fuzzy pass over subjects and participants of the newest filtered mail catches
-//! longer terms full-text prefix matching cannot. `sort` is `relevance` (score with a mild recency lift, ties by
+//! full-text pass finds nothing, a fuzzy pass over subjects and participants of filtered mail catches longer
+//! terms full-text prefix matching cannot. `sort` is `relevance` (score with a mild recency lift, ties by
 //! date) or `newest`. Before answering, the page's messages whose body is not cached are fetched (bounded).
 
 use std::sync::Arc;
@@ -52,6 +52,7 @@ struct Hit {
   account: Arc<MailAccount>,
   boxes: Arc<Vec<Mailbox>>,
   candidate: SearchCandidate,
+  body_cached: bool,
   /// Score with the recency lift, and match evidence; `None` for filter-only hits.
   ranking: Option<(u32, Vec<Value>)>,
 }
@@ -75,25 +76,31 @@ pub(crate) fn search_messages(runtime: &MailRuntime, arguments: &Value) -> MailR
   let max = if compact { MAX_COMPACT_LIMIT } else { MAX_LIMIT };
   let limit = args::count(arguments, "limit", DEFAULT_LIMIT, max).max(1);
   let offset = args::count(arguments, "offset", 0, usize::MAX);
+  let accounts = args::accounts(runtime, arguments)?;
+  // Only a single unranked stream can skip its prefix before the cross-account merge.
+  let skip = if accounts.len() == 1 && query.is_none() {
+    offset
+  } else {
+    0
+  };
   let base = SearchQuery {
     newest_first: sort == Sort::Newest,
+    offset: skip,
+    limit: (offset - skip).saturating_add(limit),
     ..base_query(arguments, kind)?
   };
-  let accounts = args::accounts(runtime, arguments)?;
   let mailbox = args::string(arguments, "mailbox");
   let now = crate::mail::status::now_utc();
 
   let mut hits = Vec::new();
   let mut total = 0_u64;
-  let mut total_capped = false;
   let mut errors = Vec::new();
   let mut mailbox_found = mailbox.is_none();
   for account in &accounts {
     match search_account(account, &base, mailbox, query, kind, now) {
-      Ok(Some((found, count, capped))) => {
+      Ok(Some((found, count))) => {
         mailbox_found = true;
         total += count;
-        total_capped |= capped;
         hits.extend(found);
       }
       Ok(None) => {}
@@ -108,18 +115,8 @@ pub(crate) fn search_messages(runtime: &MailRuntime, arguments: &Value) -> MailR
   {
     return Err(mailbox_not_found(&accounts, mailbox));
   }
-  let score = |hit: &Hit| hit.ranking.as_ref().map_or(0, |(score, _)| *score);
-  match sort {
-    Sort::Relevance => hits.sort_by(|left, right| {
-      score(right)
-        .cmp(&score(left))
-        .then(right.candidate.date.cmp(&left.candidate.date))
-    }),
-    // Newest first among hits that match in the subject, body, or an attachment; hits whose only match is a sender
-    // or recipient name or address follow, also newest first.
-    Sort::Newest => hits.sort_by_key(|hit| (participant_only(hit), std::cmp::Reverse(hit.candidate.date))),
-  }
-  let page: Vec<Hit> = hits.into_iter().skip(offset).take(limit).collect();
+  sort_hits(&mut hits, base.newest_first);
+  let page: Vec<Hit> = hits.into_iter().skip(offset - skip).take(limit).collect();
   if !compact {
     prefetch(&page, include_body);
   }
@@ -138,7 +135,6 @@ pub(crate) fn search_messages(runtime: &MailRuntime, arguments: &Value) -> MailR
   let mut object = Map::new();
   object.insert("messages".into(), Value::Array(messages));
   object.insert("total".into(), json!(total));
-  shape::put(&mut object, "total_capped", json!(total_capped));
   let next = offset.saturating_add(limit);
   if u64::try_from(next).is_ok_and(|next| next < total) {
     object.insert("next_offset".into(), json!(next));
@@ -157,6 +153,20 @@ pub(crate) fn search_messages(runtime: &MailRuntime, arguments: &Value) -> MailR
   shape::put(&mut object, "sync_note", json!(sync_note(&accounts, kind)));
   shape::put(&mut object, "account_errors", Value::Array(errors));
   Ok(Value::Object(object))
+}
+
+fn sort_hits(hits: &mut [Hit], newest_first: bool) {
+  if newest_first {
+    // Sender/recipient-only matches follow the content matches, also newest first.
+    hits.sort_by_key(|hit| (participant_only(hit), std::cmp::Reverse(hit.candidate.date)));
+  } else {
+    let score = |hit: &Hit| hit.ranking.as_ref().map_or(0, |(score, _)| *score);
+    hits.sort_by(|left, right| {
+      score(right)
+        .cmp(&score(left))
+        .then(right.candidate.date.cmp(&left.candidate.date))
+    });
+  }
 }
 
 /// A ranked hit whose every match is in a sender or recipient name or address.
@@ -255,8 +265,7 @@ pub(crate) fn has_kind(candidate: &SearchCandidate, kind: &str) -> bool {
     .any(|file| kinds::is(kind, &file.mime_type, file.filename.as_deref(), file.inline))
 }
 
-/// One account's hits, how many it has in all, and whether that count stopped at the candidate cap (then it is a
-/// lower bound); `None` when it has no such mailbox.
+/// One account's merge window and full count; `None` when it has no such mailbox.
 fn search_account(
   account: &Arc<MailAccount>,
   base: &SearchQuery,
@@ -264,74 +273,80 @@ fn search_account(
   query: Option<&str>,
   kind: Option<&str>,
   now: i64,
-) -> MailResult<Option<(Vec<Hit>, u64, bool)>> {
+) -> MailResult<Option<(Vec<Hit>, u64)>> {
   scope::freshen(account, mailbox);
   let boxes = Arc::new(account.read(|store| store.mailboxes())?);
-  let Some(filtered) = scoped(account, base, mailbox, &boxes)? else {
+  let Some(mut filtered) = scoped(account, base, mailbox, &boxes)? else {
     return Ok(None);
   };
-  let capped = std::cell::Cell::new(false);
-  let of_kind = |candidates: Vec<SearchCandidate>| -> Vec<SearchCandidate> {
-    if candidates.len() >= MAX_PAGE_LIMIT {
-      capped.set(true);
+  let hit = |mut candidate: SearchCandidate, ranking: Option<(u32, Vec<Value>)>| {
+    // Only the final page needs bodies. Don't retain a mailbox's worth of indexed text while sorting.
+    let body_cached = candidate.body_markdown.take().is_some();
+    for file in &mut candidate.attachments {
+      file.extracted_text = None;
     }
-    match kind {
-      Some(kind) => candidates
-        .into_iter()
-        .filter(|candidate| has_kind(candidate, kind))
-        .collect(),
-      None => candidates,
+    Hit {
+      account: account.clone(),
+      boxes: boxes.clone(),
+      candidate,
+      ranking,
+      body_cached,
     }
-  };
-  let hit = |candidate: SearchCandidate, ranking: Option<(u32, Vec<Value>)>| Hit {
-    account: account.clone(),
-    boxes: boxes.clone(),
-    candidate,
-    ranking,
   };
 
-  let Some(query) = query else {
-    let candidates = of_kind(account.read(|store| store.search(&filtered))?);
-    let total = if kind.is_some() {
-      u64::try_from(candidates.len()).unwrap_or(u64::MAX)
-    } else {
-      capped.set(false);
-      account.read(|store| store.search_count(&filtered))?
-    };
-    return Ok(Some((
-      candidates.into_iter().map(|candidate| hit(candidate, None)).collect(),
-      total,
-      capped.get(),
-    )));
-  };
-  let strict = strict_query(query);
-  let words = fts_words(query);
-  let candidates = if words.is_empty() {
-    Vec::new()
-  } else {
-    let text_query = SearchQuery {
-      text: words.clone(),
-      term_match: TermMatch::Any,
-      ..filtered.clone()
-    };
-    of_kind(account.read(|store| store.search(&text_query))?)
-  };
-  let mut scored = rank(account, candidates, &strict, true, now);
-  if scored.is_empty() {
-    // Nothing found by full-text prefix match: try the newest filtered mail's subjects and participants.
-    capped.set(false);
-    let candidates = of_kind(account.read(|store| store.search(&filtered))?);
-    scored = rank(account, candidates, &strict, words.is_empty(), now);
+  let mut hits = Vec::new();
+  if query.is_none() && kind.is_none() {
+    let total = account.read(|store| store.search_window(&filtered, |candidate| hits.push(hit(candidate, None))))?;
+    return Ok(Some((hits, total)));
   }
-  let total = u64::try_from(scored.len()).unwrap_or(u64::MAX);
-  Ok(Some((
-    scored
-      .into_iter()
-      .map(|(candidate, ranking)| hit(candidate, Some(ranking)))
-      .collect(),
-    total,
-    capped.get(),
-  )))
+
+  // Re-ranking and exact attachment classification can both reject SQL matches. Count only survivors.
+  let strict = query.map(strict_query);
+  let words = query.map(fts_words).unwrap_or_default();
+  filtered.limit = 64;
+  filtered.offset = 0;
+  let mut total = 0_u64;
+  let mut scan = |search: &SearchQuery, full: bool, hits: &mut Vec<Hit>| {
+    account.read(|store| {
+      store.search_batches(search, |mut batch| {
+        if let Some(kind) = kind {
+          batch.retain(|candidate| has_kind(candidate, kind));
+        }
+        if let Some(strict) = &strict {
+          let scored = rank(account, batch, strict, full, now);
+          total += scored.len() as u64;
+          hits.extend(
+            scored
+              .into_iter()
+              .map(|(candidate, ranking)| hit(candidate, Some(ranking))),
+          );
+          if hits.len() > base.limit.saturating_mul(2) {
+            sort_hits(hits, base.newest_first);
+            hits.truncate(base.limit);
+          }
+        } else {
+          for candidate in batch {
+            if total >= base.offset as u64 && hits.len() < base.limit {
+              hits.push(hit(candidate, None));
+            }
+            total += 1;
+          }
+        }
+      })
+    })
+  };
+  if !words.is_empty() {
+    filtered.text = words;
+    filtered.term_match = TermMatch::Any;
+    scan(&filtered, true, &mut hits)?;
+  }
+  if hits.is_empty() {
+    // Fall back only if no full-text candidate anywhere in the account survived ranking.
+    let full = filtered.text.is_empty();
+    filtered.text.clear();
+    scan(&filtered, full, &mut hits)?;
+  }
+  Ok(Some((hits, total)))
 }
 
 fn rank(
@@ -366,11 +381,7 @@ fn prefetch(page: &[Hit], include_body: bool) {
   for account in accounts {
     let ids: Vec<i64> = page
       .iter()
-      .filter(|hit| {
-        Arc::ptr_eq(&hit.account, account)
-          && hit.candidate.body_markdown.is_none()
-          && (include_body || hit.ranking.is_none())
-      })
+      .filter(|hit| Arc::ptr_eq(&hit.account, account) && !hit.body_cached && (include_body || hit.ranking.is_none()))
       .map(|hit| hit.candidate.message_id)
       .collect();
     let left = deadline.saturating_duration_since(Instant::now());
@@ -407,6 +418,7 @@ fn shape_hit(hit: Hit, include_body: bool, view: HitView<'_>, bodies: &mut Bodie
     boxes,
     candidate,
     ranking,
+    ..
   } = hit;
   let id = account.identifier();
   // The message row as it is after this page's bodies were fetched: its text and its attachment sizes.

@@ -1,12 +1,14 @@
 //! Candidate search for a fuzzy re-ranker: FTS5 match (bm25 rank, then date) or structured filters alone (date).
 
+use std::collections::HashSet;
+
 use rusqlite::types::Value;
 use rusqlite::{Connection, params, params_from_iter};
 
 use crate::error::StoreResult;
 use crate::fts::{Party, match_expression, query_terms};
 use crate::model::{CandidateAttachment, SearchCandidate, SearchQuery, TermMatch};
-use crate::rows::{flags_at, load_addresses, merge_flags, part_order, u64_from_db};
+use crate::rows::{flags_at, load_addresses, load_attachment_infos, merge_flags, part_order, u64_from_db};
 use crate::store::{Store, sql_limit};
 
 impl Store {
@@ -33,6 +35,53 @@ impl Store {
     Ok(candidates)
   }
 
+  /// Stream the rows of one account's merge window and count all matches in the same snapshot. The window
+  /// can span several store pages, but only one candidate's indexed text needs to be loaded at a time.
+  ///
+  /// # Errors
+  /// Database errors.
+  pub fn search_window(&self, query: &SearchQuery, mut visit: impl FnMut(SearchCandidate)) -> StoreResult<u64> {
+    let tx = self.conn.unchecked_transaction()?;
+    let total = self.search_count(query)?;
+    if (query.offset as u64) < total {
+      let (sql, values) = page_sql(query, i64::try_from(query.limit).unwrap_or(i64::MAX));
+      let mut statement = tx.prepare(&sql)?;
+      let mut rows = statement.query(params_from_iter(values))?;
+      while let Some(row) = rows.next()? {
+        visit(load_candidate(&tx, row.get(0)?, row.get(1)?)?);
+      }
+    }
+    tx.finish()?;
+    Ok(total)
+  }
+
+  /// Walk every match in one snapshot for a re-ranker. `limit` bounds each batch, not the result set;
+  /// `offset` is ignored because a ranked page can depend on the very last candidate.
+  ///
+  /// # Errors
+  /// Database errors.
+  pub fn search_batches(&self, query: &SearchQuery, mut visit: impl FnMut(Vec<SearchCandidate>)) -> StoreResult<()> {
+    let size = query.limit.clamp(1, crate::MAX_PAGE_LIMIT);
+    let tx = self.conn.unchecked_transaction()?;
+    let (sql, values) = ordered_sql(query);
+    {
+      let mut statement = tx.prepare(&sql)?;
+      let mut rows = statement.query(params_from_iter(values))?;
+      let mut batch = Vec::new();
+      while let Some(row) = rows.next()? {
+        batch.push(load_candidate(&tx, row.get(0)?, row.get(1)?)?);
+        if batch.len() == size {
+          visit(std::mem::take(&mut batch));
+        }
+      }
+      if !batch.is_empty() {
+        visit(batch);
+      }
+    }
+    tx.finish()?;
+    Ok(())
+  }
+
   /// How many messages match `query` in all (`limit` is ignored).
   ///
   /// # Errors
@@ -47,7 +96,32 @@ impl Store {
   }
 }
 
-pub(crate) fn build_sql(query: &SearchQuery, count_only: bool) -> (String, Vec<Value>) {
+/// Match a thread once, without loading bodies or restricting the search to one page of messages.
+pub(crate) fn matching_thread_ids(
+  conn: &Connection,
+  query: &SearchQuery,
+  keep_attachment: impl Fn(&str, Option<&str>) -> bool,
+) -> StoreResult<HashSet<i64>> {
+  let (sql, values, _) = selection_sql(query, "m.thread_id, m.id");
+  let mut statement = conn.prepare(&sql)?;
+  let mut rows = statement.query(params_from_iter(values))?;
+  let mut ids = HashSet::new();
+  while let Some(row) = rows.next()? {
+    let thread_id = row.get(0)?;
+    if query.attachment_like.is_some()
+      && !ids.contains(&thread_id)
+      && !load_attachment_infos(conn, row.get(1)?)?
+        .iter()
+        .any(|file| !file.inline && keep_attachment(&file.mime_type, file.filename.as_deref()))
+    {
+      continue;
+    }
+    ids.insert(thread_id);
+  }
+  Ok(ids)
+}
+
+fn selection_sql(query: &SearchQuery, columns: &str) -> (String, Vec<Value>, bool) {
   let mut values = Vec::new();
   let from = query.from.as_deref().and_then(Party::parse);
   let to = query.to.as_deref().and_then(Party::parse);
@@ -62,12 +136,12 @@ pub(crate) fn build_sql(query: &SearchQuery, count_only: bool) -> (String, Vec<V
   let ranked = expression.is_some() && !query_terms(&query.text).is_empty();
   let mut sql = if let Some(expression) = expression {
     values.push(Value::Text(expression));
-    String::from(
-      "SELECT m.id, f.rank FROM message_fts f JOIN messages m ON m.id = f.rowid \
+    format!(
+      "SELECT {columns}, f.rank FROM message_fts f JOIN messages m ON m.id = f.rowid \
        WHERE message_fts MATCH ?1 AND m.orphaned_at IS NULL",
     )
   } else {
-    String::from("SELECT m.id, NULL FROM messages m WHERE m.orphaned_at IS NULL")
+    format!("SELECT {columns}, NULL FROM messages m WHERE m.orphaned_at IS NULL")
   };
   let mut push = |sql: &mut String, clause: &str, value: Value| {
     values.push(value);
@@ -174,20 +248,32 @@ pub(crate) fn build_sql(query: &SearchQuery, count_only: bool) -> (String, Vec<V
     }
     sql.push_str("))");
   }
-  if count_only {
-    return (format!("SELECT COUNT(*) FROM ({sql})"), values);
-  }
+  (sql, values, ranked)
+}
+
+fn ordered_sql(query: &SearchQuery) -> (String, Vec<Value>) {
+  let (mut sql, values, ranked) = selection_sql(query, "m.id");
   sql.push_str(if ranked && !query.newest_first {
     " ORDER BY f.rank, m.date DESC, m.id DESC"
   } else {
     " ORDER BY m.date DESC, m.id DESC"
   });
-  push(&mut sql, " LIMIT ?", Value::Integer(sql_limit(query.limit)));
-  push(
-    &mut sql,
-    " OFFSET ?",
-    Value::Integer(crate::store::sql_offset(query.offset)),
-  );
+  (sql, values)
+}
+
+pub(crate) fn build_sql(query: &SearchQuery, count_only: bool) -> (String, Vec<Value>) {
+  if count_only {
+    let (sql, values, _) = selection_sql(query, "m.id");
+    return (format!("SELECT COUNT(*) FROM ({sql})"), values);
+  }
+  page_sql(query, sql_limit(query.limit))
+}
+
+fn page_sql(query: &SearchQuery, limit: i64) -> (String, Vec<Value>) {
+  let (mut sql, mut values) = ordered_sql(query);
+  values.push(Value::Integer(limit));
+  values.push(Value::Integer(crate::store::sql_offset(query.offset)));
+  sql.push_str(&format!(" LIMIT ?{} OFFSET ?{}", values.len() - 1, values.len()));
   (sql, values)
 }
 

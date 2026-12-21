@@ -151,6 +151,23 @@ fn cards_leave_out_all_mail_beside_other_labels() {
 }
 
 #[test]
+fn all_mail_path_and_role_both_archive_inbox() {
+  for destination in ["all_mail", "[Gmail]/All Mail"] {
+    let env = env();
+    let lunch = env.id_of("Lunch on Friday");
+    let moved = env.ok(
+      "move_messages",
+      json!({"message_identifiers":[lunch], "mailbox":destination}),
+    );
+    assert_eq!(moved["moved"], json!([lunch]), "{moved}");
+    assert!(moved["archive_meaning"].is_string());
+    assert!(env.h.server.uids("INBOX").is_empty());
+    env.ok("move_messages", moved["undo"]["arguments"].clone());
+    assert_eq!(env.h.server.uids("INBOX").len(), 1);
+  }
+}
+
+#[test]
 fn archiving_removes_inbox_and_says_so() {
   let env = env();
   let lunch = env.id_of("Lunch on Friday");

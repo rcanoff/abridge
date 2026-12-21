@@ -4,11 +4,28 @@ import CoreGraphics
 import CoreText
 import Foundation
 import ImageIO
+import Testing
 import UniformTypeIdentifiers
 import Vision
 
 enum VisionTestFixtures {
     static let sampleText = "TEST"
+
+    /// An unavailable OCR engine must fail independently on the same input. A provider-only
+    /// failure, a different error, or a successful native request is a regression.
+    static func expectRecognitionFailure(_ response: ProviderResponse, nativeRequest: () throws -> Void) throws {
+        do {
+            try nativeRequest()
+            Issue.record("Vision succeeded but ABridge failed: \(response.errorJson ?? "nil")")
+        } catch {
+            let json = try #require(response.errorJson)
+            let details = try JSONDecoder().decode([String: String].self, from: Data(json.utf8))
+            #expect(details["code"] == "vision_error")
+            #expect(details["message"] == error.localizedDescription)
+            #expect(response.payloadJson == "{}")
+            print("Native Vision failed on the same fixture: \(error)")
+        }
+    }
 
     static func sampleTextImageData() throws -> Data {
         let width = 240

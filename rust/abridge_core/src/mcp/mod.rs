@@ -21,7 +21,7 @@ use crate::{
   config::{ProviderConfig, ProviderRequest},
   providers::ProviderBridge,
   tools::{self, ToolDefinition},
-  usage_audit::{EVENT_MCP_INITIALIZE, EVENT_TOOL_CALL, UsageAuditStore},
+  usage_audit::{EVENT_TOOL_CALL, UsageAuditStore},
 };
 
 #[derive(Clone)]
@@ -53,7 +53,6 @@ pub async fn handle_mcp(State(state): State<McpState>, body: axum::body::Bytes) 
 
   let method = parsed.get("method").and_then(Value::as_str);
   let id = parsed.get("id").cloned();
-  let params = parsed.get("params").cloned().unwrap_or(Value::Null);
 
   let Some(method) = method else {
     return json_response(StatusCode::OK, json_rpc_error(id, INVALID_REQUEST, "missing method"));
@@ -67,11 +66,12 @@ pub async fn handle_mcp(State(state): State<McpState>, body: axum::body::Bytes) 
   }
 
   match method {
-    "initialize" => handle_initialize(id, params, &state),
+    "initialize" => handle_initialize(id, &parsed["params"], &state),
     "tools/list" => handle_tools_list(id, &state),
     // Provider calls block for as long as Apple frameworks take; run them on the blocking pool so
     // they never hold a runtime worker that other requests (`/health`, `initialize`) need.
     "tools/call" => {
+      let params = parsed.get("params").cloned().unwrap_or(Value::Null);
       let state = state.clone();
       let call_id = id.clone();
       tokio::task::spawn_blocking(move || handle_tools_call(call_id, params, &state))
@@ -86,10 +86,22 @@ pub async fn handle_mcp(State(state): State<McpState>, body: axum::body::Bytes) 
   }
 }
 
-fn handle_initialize(id: Option<Value>, _params: Value, state: &McpState) -> Response {
+fn handle_initialize(id: Option<Value>, params: &Value, state: &McpState) -> Response {
   let Some(id) = id else {
     return StatusCode::NO_CONTENT.into_response();
   };
+  if !(id.is_string() || id.is_i64() || id.is_u64()) {
+    return json_response(
+      StatusCode::OK,
+      json_rpc_error(None, INVALID_REQUEST, "invalid request id"),
+    );
+  }
+  if !params.is_null() && !params.is_object() {
+    return json_response(
+      StatusCode::OK,
+      json_rpc_error(Some(id), INVALID_REQUEST, "invalid initialize params"),
+    );
+  }
 
   let listed = listed_tool_names(state);
   let result = serde_json::json!({
@@ -104,7 +116,9 @@ fn handle_initialize(id: Option<Value>, _params: Value, state: &McpState) -> Res
     "instructions": instructions::server_instructions(&listed)
   });
 
-  state.audit_store.record(EVENT_MCP_INITIALIZE, None, true, None);
+  state
+    .audit_store
+    .record_initialize(params["clientInfo"]["name"].as_str().unwrap_or_default());
 
   json_response(StatusCode::OK, json_rpc_result(id, result))
 }
@@ -144,7 +158,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     return StatusCode::NO_CONTENT.into_response();
   };
 
-  let record_tool_call = |tool_name: &str, success: bool| {
+  let record_tool_call = |tool_name: &'static str, success: bool| {
     state.audit_store.record(
       EVENT_TOOL_CALL,
       Some(tool_name),
@@ -159,7 +173,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
   };
 
   let Some(tool) = tools::resolve_tool(name) else {
-    record_tool_call(name, false);
+    record_tool_call("<unknown>", false);
     return tool_error_response(id, "unknown_tool", &format!("unknown tool: {name}"));
   };
 
@@ -173,7 +187,9 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
          messages.search",
       );
     }
-  } else if tool.name != tools::TOOL_GET_SKILL_GUIDE && !capability_enabled(state, tool.capability) {
+  } else if tool.name != tools::TOOL_GET_SKILL_GUIDE
+    && !capability_enabled(&state.enabled_capabilities, tool.capability)
+  {
     record_tool_call(tool.name, false);
     return tool_error_response(
       id,
@@ -278,9 +294,12 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     );
   }
 
+  let attachment_vision = tool.operation == "get_attachment"
+    && attachment_vision_allowed(&state.enabled_capabilities, provider_enabled(state, "vision"));
+
   if tool.provider == "notes" {
     let outcome = if tool.operation == "get_attachment" {
-      crate::notes::get_attachment(&arguments, state.provider.as_ref(), provider_enabled(state, "vision"))
+      crate::notes::get_attachment(&arguments, state.provider.as_ref(), attachment_vision)
     } else {
       crate::notes::call(tool.operation, &arguments)
     };
@@ -306,7 +325,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
         &state.enabled_capabilities,
         provider_enabled(state, "contacts"),
       ),
-      vision: provider_enabled(state, "vision"),
+      vision: attachment_vision,
     };
     let outcome = crate::messages::call(tool.operation, &arguments, &ctx);
     record_tool_call(tool.name, outcome.is_ok());
@@ -330,7 +349,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
         tool.operation,
         &arguments,
         state.provider.as_ref(),
-        provider_enabled(state, "vision"),
+        attachment_vision,
       )
       .map_err(|error| error.json_text()),
       None => Err(crate::mail::MailError::no_accounts().json_text()),
@@ -442,8 +461,13 @@ fn parse_usage_log_limit(arguments: &Value) -> Option<usize> {
   })
 }
 
-fn capability_enabled(state: &McpState, capability: &str) -> bool {
-  state.enabled_capabilities.iter().any(|enabled| enabled == capability)
+fn capability_enabled(capabilities: &[String], capability: &str) -> bool {
+  capabilities.iter().any(|enabled| enabled == capability)
+}
+
+/// Every attachment path, including automatic fallback and page reads, uses `recognize_text`.
+pub(crate) fn attachment_vision_allowed(capabilities: &[String], vision_provider_enabled: bool) -> bool {
+  vision_provider_enabled && capability_enabled(capabilities, crate::capabilities::VISION_TEXT)
 }
 
 fn provider_enabled(state: &McpState, provider: &str) -> bool {
@@ -469,4 +493,39 @@ fn tool_error_response(id: Value, code: &str, message: &str) -> Response {
 
 fn json_response(status: StatusCode, body: Value) -> Response {
   (status, Json(body)).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+  use super::*;
+  use crate::messages::{Context, call_with_store, test_sample_store};
+  use serde_json::json;
+
+  #[test]
+  fn messages_attachment_ocr_needs_both_provider_and_text() {
+    struct NoVision;
+    impl ProviderBridge for NoVision {
+      fn call_provider(&self, _: ProviderRequest) -> crate::ProviderResponse {
+        panic!("no OCR without both grants")
+      }
+    }
+
+    let store = test_sample_store();
+    for (capability, provider) in [("vision.text", false), ("vision.barcodes", true)] {
+      let ctx = Context {
+        provider: Some(&NoVision),
+        contacts: false,
+        vision: attachment_vision_allowed(&["messages.read".into(), capability.into()], provider),
+      };
+      let read = |args: Value| call_with_store(&store.path, "get_attachment", &args, &ctx);
+      for args in [
+        json!({ "attachment_identifier": "A-PHOTO", "text_source": "vision" }),
+        json!({ "attachment_identifier": "A-PHOTO", "page": 1 }),
+      ] {
+        assert_eq!(read(args).unwrap_err().code, "vision_unavailable");
+      }
+      let automatic = read(json!({ "attachment_identifier": "A-PHOTO" })).unwrap();
+      assert!(automatic.payload.get("text_source").is_none());
+    }
+  }
 }

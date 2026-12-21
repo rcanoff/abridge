@@ -2,43 +2,38 @@ import Foundation
 import Observation
 
 enum SettingsTab: String, CaseIterable, Identifiable {
-    case mcp
-    case permissions
-    case mail
-    case diagnostics
-    case developer
+    case overview = "Overview"
+    case permissions = "Permissions"
+    case mail = "Mail"
+    case activity = "Activity"
+    case mcp = "MCP Server"
+    case general = "General"
 
     var id: String {
         rawValue
     }
 
     var title: String {
-        switch self {
-        case .mcp:
-            "MCP"
-        case .permissions:
-            "Permissions"
-        case .mail:
-            "Mail"
-        case .diagnostics:
-            "Diagnostics"
-        case .developer:
-            "Developer"
-        }
+        rawValue
     }
 }
 
 @Observable
 @MainActor
 final class SettingsStore {
-    var selectedTab: SettingsTab = .mcp
+    var selectedTab: SettingsTab = .overview {
+        didSet { if selectedTab != .permissions { focusedProvider = nil } }
+    }
+
+    private(set) var focusedProvider: ProviderPermissionKind?
+    private(set) var isPaused = false
     private(set) var tokenResetNotice: String?
     private(set) var launchAtLoginError: String?
     private(set) var usageAuditEntries: [UsageAuditEntry] = []
 
     let appSettings: AppSettings
 
-    private let serverStore: ServerStore
+    let serverStore: ServerStore
     private let permissionService: any RemindersPermissionChecking
     private let eventsPermissionService: any EventsPermissionChecking
     private let contactsPermissionService: any ContactsPermissionChecking
@@ -82,7 +77,40 @@ final class SettingsStore {
     }
 
     var endpointURL: String {
-        "http://127.0.0.1:\(appSettings.mcpPort)/mcp"
+        MenuBarEndpointFormatting.endpointURL(port: appSettings.mcpPort)
+    }
+
+    var canConfigureAgent: Bool {
+        shouldRun && serverStore.runState == .running && serverStore.activePort == appSettings.mcpPort
+            && !serverStore.isStarting && serverStore.bearerToken != nil
+    }
+
+    private var shouldRun: Bool {
+        appSettings.mcpEnabled && !isPaused
+    }
+
+    var serverActionTitle: String {
+        if isPaused { return "Resume" }
+        return switch serverStore.runState {
+        case .running: "Pause"
+        case .starting: "Starting…"
+        case .error: "Retry"
+        case .stopped: "Start"
+        }
+    }
+
+    func toggleServer() async {
+        if serverStore.runState == .running {
+            isPaused = true
+            await serverStore.stopServer()
+        } else {
+            await applyMCPEnabledChange(true)
+        }
+    }
+
+    func reviewPermissions(for kind: ProviderPermissionKind? = nil) {
+        focusedProvider = kind
+        selectedTab = .permissions
     }
 
     func applyUsageLoggingChange(_ enabled: Bool) async {
@@ -91,10 +119,8 @@ final class SettingsStore {
     }
 
     func applyKeychainStorageChange(_ useKeychain: Bool) async {
-        guard useKeychain != appSettings.useKeychainForAPIKey else { return }
-
+        guard useKeychain != appSettings.useKeychainForAPIKey, !serverStore.isStarting else { return }
         let previousUseKeychain = appSettings.useKeychainForAPIKey
-        let wasRunning = serverStore.runState == .running
 
         do {
             try migrateTokenStorage(useKeychain, previousUseKeychain)
@@ -102,68 +128,45 @@ final class SettingsStore {
             return
         }
 
-        if wasRunning {
-            await serverStore.stopServer()
-        }
-
         appSettings.useKeychainForAPIKey = useKeychain
         await serverStore.reconfigureTokenStore(useKeychain: useKeychain)
-
-        if appSettings.mcpEnabled, wasRunning {
-            await serverStore.startServer(
-                port: appSettings.mcpPort,
-                enabledCapabilities: serverEnabledCapabilities,
-                mailAccounts: appSettings.mailAccounts,
-                usageLoggingEnabled: appSettings.usageLoggingEnabled
-            )
-        } else {
-            await serverStore.refreshBearerToken()
-        }
+        if serverStore.runState == .stopped { await serverStore.refreshBearerToken() }
     }
 
     func refreshUsageAuditEntries() async {
         let entries = await serverStore.usageAuditEntries()
-        usageAuditEntries = Array(entries.reversed())
+        if !entries.reversed().elementsEqual(usageAuditEntries) { usageAuditEntries = entries.reversed() }
     }
 
-    func usageAuditExportJSON() -> String {
-        UsageAuditExport.jsonString(from: Array(usageAuditEntries.reversed()))
+    func clearActivity() async {
+        await serverStore.clearUsageAuditEntries()
+        usageAuditEntries.removeAll()
+    }
+
+    func usageAuditExportJSON(filter: ActivityFilter = .all) -> String {
+        UsageAuditExport.jsonString(from: filter.entries(in: usageAuditEntries).reversed())
     }
 
     func applyMCPEnabledChange(_ enabled: Bool) async {
         appSettings.mcpEnabled = enabled
+        isPaused = false
         tokenResetNotice = nil
-
         if enabled {
-            await serverStore.startServer(
-                port: appSettings.mcpPort,
-                enabledCapabilities: serverEnabledCapabilities,
-                mailAccounts: appSettings.mailAccounts,
-                usageLoggingEnabled: appSettings.usageLoggingEnabled
-            )
+            await startWithCurrentAccess()
         } else {
             await serverStore.stopServer()
         }
     }
 
     func applyPortChange(_ port: UInt16) async {
-        guard port != appSettings.mcpPort else { return }
-
+        guard port > 0, port != appSettings.mcpPort else { return }
         appSettings.mcpPort = port
         tokenResetNotice = nil
-
-        guard appSettings.mcpEnabled else { return }
-
-        await serverStore.restartServer(
-            port: port,
-            enabledCapabilities: serverEnabledCapabilities,
-            mailAccounts: appSettings.mailAccounts,
-            usageLoggingEnabled: appSettings.usageLoggingEnabled
-        )
+        if shouldRun { await startWithCurrentAccess() }
     }
 
     func copyBearerToken() -> String? {
-        serverStore.bearerToken
+        canConfigureAgent ? serverStore.bearerToken : nil
     }
 
     func resetBearerToken() async {
@@ -173,7 +176,7 @@ final class SettingsStore {
             port: appSettings.mcpPort,
             enabledCapabilities: serverEnabledCapabilities,
             mailAccounts: appSettings.mailAccounts,
-            restartIfRunning: appSettings.mcpEnabled,
+            restartIfRunning: shouldRun,
             usageLoggingEnabled: appSettings.usageLoggingEnabled
         )
         guard serverStore.lastError == nil else { return }
@@ -193,9 +196,9 @@ final class SettingsStore {
         messagesAutomationDenied: Bool = false
     ) async {
         tokenResetNotice = nil
-        guard appSettings.mcpEnabled else { return }
+        guard shouldRun else { return }
 
-        await serverStore.restartServer(
+        await serverStore.startServer(
             port: appSettings.mcpPort,
             enabledCapabilities: appSettings.serverEnabledMCPCapabilityIDs(
                 remindersAuthorized: remindersAuthorized,
@@ -215,7 +218,11 @@ final class SettingsStore {
     /// Does nothing while MCP is off: the next start reads the current accounts.
     func applyMailAccountsChange() async {
         tokenResetNotice = nil
-        guard appSettings.mcpEnabled else { return }
+        await restartServer()
+    }
+
+    func restartServer() async {
+        guard shouldRun else { return }
 
         await serverStore.restartServer(
             port: appSettings.mcpPort,
@@ -232,8 +239,8 @@ final class SettingsStore {
             contactsAuthorized: contactsPermissionService.currentStatus().grantsReadAccess,
             locationAuthorized: locationPermissionService.currentStatus().grantsReadAccess,
             fullDiskAccessGranted: fullDiskAccessService.currentStatus().grantsAccess,
-            notesAutomationDenied: notesAutomationService.currentStatus().isDenied,
-            messagesAutomationDenied: messagesAutomationService.currentStatus().isDenied
+            notesAutomationDenied: notesAutomationService.currentStatus() != .granted,
+            messagesAutomationDenied: messagesAutomationService.currentStatus() != .granted
         )
     }
 
@@ -279,8 +286,11 @@ final class SettingsStore {
         guard !didPerformLaunchRestore else { return }
         didPerformLaunchRestore = true
 
-        guard appSettings.mcpEnabled else { return }
+        guard shouldRun else { return }
+        await startWithCurrentAccess()
+    }
 
+    private func startWithCurrentAccess() async {
         await serverStore.startServer(
             port: appSettings.mcpPort,
             enabledCapabilities: serverEnabledCapabilities,

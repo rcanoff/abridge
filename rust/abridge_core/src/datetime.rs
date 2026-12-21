@@ -277,6 +277,18 @@ fn disambiguate(wall: DateTime, tz: &TimeZone, text: &str, zone: &str) -> Result
 }
 
 fn named_zone(name: &str) -> Result<TimeZone, DateError> {
+  // Foundation serializes fixed offsets as GMT±HHMM, not IANA names.
+  if let [b'G', b'M', b'T', sign @ (b'+' | b'-'), digits @ ..] = name.as_bytes()
+    && digits.len() == 4
+  {
+    let hhmm = ascii_int(digits).ok_or(DateError::UnknownZone)?;
+    if hhmm > 1800 || hhmm % 100 >= 60 {
+      return Err(DateError::UnknownZone);
+    }
+    let seconds = (hhmm / 100 * 60 + hhmm % 100) * 60;
+    let offset = Offset::from_seconds(if *sign == b'-' { -seconds } else { seconds });
+    return offset.map(TimeZone::fixed).map_err(|_| DateError::UnknownZone);
+  }
   let name = match name {
     "GMT" | "Etc/UTC" | "Etc/GMT" | "Etc/GMT0" => "UTC",
     other => other,
@@ -564,6 +576,22 @@ mod tests {
         "{zone}"
       );
       assert_eq!(format_all_day_end(end, Some(zone)).as_deref(), Some(end_day), "{zone}");
+    }
+  }
+
+  #[test]
+  fn foundation_offsets_anchor_wall_times_within_eighteen_hours() {
+    let wall = "2026-10-19T09:00:00";
+    assert_eq!(
+      anchor_wall_time(wall, "GMT-0330").expect("west"),
+      "2026-10-19T09:00:00-03:30"
+    );
+    assert_eq!(
+      anchor_wall_time(wall, "GMT+1800").expect("limit"),
+      "2026-10-19T09:00:00+18:00"
+    );
+    for zone in ["GMT+1801", "GMT-1900", "GMT+0060", "GMT-01x0", "GMT+1€"] {
+      assert!(anchor_wall_time(wall, zone).is_err(), "{zone}");
     }
   }
 

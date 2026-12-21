@@ -14,14 +14,13 @@ struct MailAccountFailure: Error, Equatable {
         self.init(title: input.message)
     }
 
-    /// Maps a `verifyMailAccount` failure code to plain words. The message comes from Rust, which
-    /// never puts credentials in it. `preset` picks which kind of password a rejection points to.
-    init(verificationCode code: String?, message: String?, preset: MailAccountPreset = .custom) {
+    /// Never display a server response or an unknown failure code alongside credential fields.
+    init(verificationCode code: String?, preset: MailAccountPreset = .custom) {
         switch code {
         case "auth_failed":
             self.init(title: "The server rejected the password.", detail: Self.rejectedPasswordDetail(preset))
         case "auth_unsupported":
-            self.init(title: "The server doesn't offer a sign-in method ABridge supports.", detail: message)
+            self.init(title: "The server doesn't offer a sign-in method ABridge supports.")
         case "network_unreachable", "connect_timeout", "connection_closed", "command_timeout":
             self.init(
                 title: "Can't reach the mail server.",
@@ -33,9 +32,9 @@ struct MailAccountFailure: Error, Equatable {
                 detail: "Check the server names, ports, and SMTP security."
             )
         case "invalid_config":
-            self.init(title: "These account settings aren't valid.", detail: message)
+            self.init(title: "Check your email address, aliases, and server settings.")
         default:
-            self.init(title: "Couldn't verify the account.", detail: message ?? code)
+            self.init(title: "Couldn't verify the account.", detail: "Check your mail settings and try again.")
         }
     }
 

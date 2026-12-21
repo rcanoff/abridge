@@ -60,13 +60,47 @@ struct EventKitProviderEventRecurrenceTests {
 
         let response = provider.handle(
             operation: "set_event_recurrence",
-            payloadJson: #"{"event_identifier":"evt-evt-clear-recurrence-1","recurrence_rules":[]}"#
+            payloadJson: """
+            {"event_identifier":"evt-evt-clear-recurrence-1","recurrence_rules":[],\
+            "occurrence_date":"2023-11-14T22:13:20Z","span":"future_events"}
+            """
         )
 
         #expect(response.ok == true)
         #expect(response.payloadJson.contains("Clear recurrence"))
         #expect(mockStore.events.count == 1)
         #expect((mockStore.events[0].recurrenceRules ?? []).isEmpty)
+        #expect(mockStore.lastEventSpan == .futureEvents)
+    }
+
+    @Test
+    @MainActor
+    func allDayOccurrenceUsesFloatingCalendarDayAndDefaultsToJustThatDay() throws {
+        let store = MockEventKitStore()
+        store.eventCalendarsList = [store.makeTestEventCalendar(calendarIdentifier: "work")]
+        let calendar = Calendar(identifier: .gregorian)
+        let start = try #require(calendar.date(from: DateComponents(year: 2023, month: 11, day: 14)))
+        let nextDay = try #require(calendar.date(byAdding: .day, value: 1, to: start))
+        let event = store.makeTestEvent(
+            calendarItemIdentifier: "all-day",
+            calendarIdentifier: "work",
+            startDate: start,
+            endDate: nextDay.addingTimeInterval(-1)
+        )
+        event.isAllDay = true
+        // EventKit turns an all-day event back into a timed event if a time zone is assigned afterward.
+        try #require(event.isAllDay)
+        event.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil)]
+        store.events = [event]
+        let response = EventKitProvider(store: store).handle(
+            operation: "set_event_alarms",
+            payloadJson: """
+            {"event_identifier":"evt-all-day","occurrence_date":"2023-11-14","alarms":[{"relative_offset":-600}]}
+            """
+        )
+        #expect(response.ok, "\(response.errorJson ?? "")")
+        #expect(store.lastEventSpan == .thisEvent)
+        #expect(event.alarms?.first?.relativeOffset == -600)
     }
 
     @Test

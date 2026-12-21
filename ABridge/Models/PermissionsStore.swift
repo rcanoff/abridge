@@ -4,13 +4,20 @@ import Observation
 @Observable
 @MainActor
 final class PermissionsStore {
-    private(set) var checkedCapabilityIDs: Set<String>
+    let appSettings: AppSettings
+    private let serverStore: ServerStore?
 
-    private let appSettings: AppSettings
-
-    init(appSettings: AppSettings) {
+    init(appSettings: AppSettings, serverStore: ServerStore? = nil) {
+        self.serverStore = serverStore
         self.appSettings = appSettings
-        checkedCapabilityIDs = appSettings.savedCapabilityIDs
+    }
+
+    var unavailableMailIDs: Set<String> {
+        serverStore?.unavailableMailIDs ?? []
+    }
+
+    var checkedCapabilityIDs: Set<String> {
+        appSettings.savedCapabilityIDs
     }
 
     var savedCapabilityIDs: Set<String> {
@@ -18,21 +25,15 @@ final class PermissionsStore {
     }
 
     var requiresAppleRemindersAccess: Bool {
-        checkedCapabilityIDs.contains { id in
-            CapabilityCatalog.remindersCapabilities.contains { $0.id == id && $0.shipped }
-        }
+        requiresAccess(to: CapabilityCatalog.remindersCapabilities)
     }
 
     var requiresAppleContactsAccess: Bool {
-        checkedCapabilityIDs.contains { id in
-            CapabilityCatalog.contactsCapabilities.contains { $0.id == id && $0.shipped }
-        }
+        requiresAccess(to: CapabilityCatalog.contactsCapabilities)
     }
 
     var requiresAppleLocationAccess: Bool {
-        checkedCapabilityIDs.contains { id in
-            CapabilityCatalog.corelocationCapabilities.contains { $0.id == id && $0.shipped }
-        }
+        requiresAccess(to: CapabilityCatalog.corelocationCapabilities)
     }
 
     var requiresAppleNotesAccess: Bool {
@@ -52,37 +53,26 @@ final class PermissionsStore {
     }
 
     private func requiresAccess(to capabilities: [CapabilityDefinition]) -> Bool {
-        checkedCapabilityIDs.contains { id in
-            capabilities.contains { $0.id == id && $0.shipped }
-        }
+        capabilities.contains { $0.shipped && checkedCapabilityIDs.contains($0.id) }
     }
 
     private func requiresWriteAccess(
         to capabilities: [CapabilityDefinition],
         gate: ScriptedAppCapabilityGate
     ) -> Bool {
-        checkedCapabilityIDs.contains { id in
-            capabilities.contains { capability in
-                capability.id == id && capability.shipped && gate.isWrite(capability.capabilityID)
-            }
+        capabilities.contains {
+            $0.shipped && checkedCapabilityIDs.contains($0.id) && gate.isWrite($0.capabilityID)
         }
     }
 
     func setChecked(_ checked: Bool, for capabilityID: String) {
+        var updated = checkedCapabilityIDs
         if checked {
-            checkedCapabilityIDs.insert(capabilityID)
+            updated.insert(capabilityID)
         } else {
-            checkedCapabilityIDs.remove(capabilityID)
+            updated.remove(capabilityID)
         }
-        persistCapabilities()
-    }
-
-    func persistCapabilities() {
-        appSettings.saveCapabilityIDs(checkedCapabilityIDs)
-    }
-
-    func reloadFromSettings() {
-        checkedCapabilityIDs = appSettings.savedCapabilityIDs
+        appSettings.saveCapabilityIDs(updated)
     }
 
     func shouldApplySavedCapabilitiesAfterToggle(
@@ -162,38 +152,19 @@ final class PermissionsStore {
     }
 
     var requiresCalendarAccess: Bool {
-        checkedCapabilityIDs.contains { id in
-            CapabilityCatalog.calendarsCapabilities.contains { $0.id == id && $0.shipped }
-                || CapabilityCatalog.eventsCapabilities.contains { $0.id == id && $0.shipped }
-        }
+        checkedShippedCount(for: .calendarsAndEvents) > 0
     }
 
     func shippedCapabilityIDs(for kind: ProviderPermissionKind) -> [String] {
-        shippedCapabilities(for: kind).map(\.id)
+        kind.shippedCapabilities.map(\.id)
     }
 
-    /// What turning the provider on checks: every shipped capability except the opt-in ones.
     func defaultOnCapabilityIDs(for kind: ProviderPermissionKind) -> [String] {
-        shippedCapabilities(for: kind).filter { !$0.isOptIn }.map(\.id)
-    }
-
-    private func shippedCapabilities(for kind: ProviderPermissionKind) -> [CapabilityDefinition] {
-        let capabilities = switch kind {
-        case .reminders: CapabilityCatalog.remindersCapabilities
-        case .calendarsAndEvents: CapabilityCatalog.calendarsCapabilities + CapabilityCatalog.eventsCapabilities
-        case .contacts: CapabilityCatalog.contactsCapabilities
-        case .notes: CapabilityCatalog.notesCapabilities
-        case .messages: CapabilityCatalog.messagesCapabilities
-        case .mapkit: CapabilityCatalog.mapkitCapabilities
-        case .corelocation: CapabilityCatalog.corelocationCapabilities
-        case .vision: CapabilityCatalog.visionCapabilities
-        case .mail: CapabilityCatalog.mailCapabilities
-        }
-        return capabilities.filter(\.shipped)
+        kind.shippedCapabilities.filter(\.isReadOnly).map(\.id)
     }
 
     func checkedShippedCount(for kind: ProviderPermissionKind) -> Int {
-        shippedCapabilityIDs(for: kind).count(where: { checkedCapabilityIDs.contains($0) })
+        kind.shippedCapabilities.count { checkedCapabilityIDs.contains($0.id) }
     }
 
     func enableState(for kind: ProviderPermissionKind) -> ProviderEnableState {
@@ -205,31 +176,95 @@ final class PermissionsStore {
         )
     }
 
-    func enableAllShipped(for kind: ProviderPermissionKind) {
-        for id in shippedCapabilityIDs(for: kind) {
-            checkedCapabilityIDs.insert(id)
-        }
-        persistCapabilities()
-    }
-
-    func disableAllShipped(for kind: ProviderPermissionKind) {
-        for id in shippedCapabilityIDs(for: kind) {
-            checkedCapabilityIDs.remove(id)
-        }
-        persistCapabilities()
-    }
-
-    /// Turning a provider on checks its default-on capabilities and leaves opt-in ones as they are;
-    /// turning it off clears every shipped capability.
     func setProviderEnabled(_ enabled: Bool, for kind: ProviderPermissionKind) {
-        if enabled {
-            for id in defaultOnCapabilityIDs(for: kind) {
-                checkedCapabilityIDs.insert(id)
-            }
-            persistCapabilities()
-        } else {
-            disableAllShipped(for: kind)
+        let current = checkedCapabilityIDs.intersection(shippedCapabilityIDs(for: kind))
+        guard current.isEmpty == enabled else { return }
+        let selection = enabled ? restoredSelection(for: kind) : current
+        guard !selection.isEmpty else { return }
+        saveSelection(selection, enabled: enabled, for: kind)
+    }
+
+    func optionalTools(for kind: ProviderPermissionKind) -> [CapabilityDefinition] {
+        let paused = appSettings.pausedCapabilityIDs[kind.id]
+        return kind.shippedCapabilities.filter {
+            !$0.isReadOnly && (checkedCapabilityIDs.contains($0.id) || paused?.contains($0.id) == true)
         }
+    }
+
+    func applyReadOnlyPreset() {
+        var paused = appSettings.pausedCapabilityIDs
+        var allowed = Set<String>()
+        for kind in ProviderPermissionKind.allCases {
+            let safe = defaultOnCapabilityIDs(for: kind)
+            allowed.formUnion(safe)
+            if let choices = paused[kind.id] {
+                paused[kind.id] = choices.filter(safe.contains)
+            } else if checkedShippedCount(for: kind) > 0, checkedCapabilityIDs.isDisjoint(with: safe) {
+                // Removing someone's last action must not substitute a different set of read tools later.
+                paused[kind.id] = []
+            }
+        }
+        appSettings.pausedCapabilityIDs = paused
+        appSettings.saveCapabilityIDs(checkedCapabilityIDs.intersection(allowed))
+    }
+
+    private func restoredSelection(for kind: ProviderPermissionKind) -> Set<String> {
+        guard let paused = appSettings.pausedCapabilityIDs[kind.id] else {
+            return Set(defaultOnCapabilityIDs(for: kind))
+        }
+        return Set(paused).intersection(shippedCapabilityIDs(for: kind))
+    }
+
+    private func saveSelection(_ selected: Set<String>, enabled: Bool, for kind: ProviderPermissionKind) {
+        var updated = checkedCapabilityIDs.subtracting(shippedCapabilityIDs(for: kind))
+        if enabled {
+            updated.formUnion(selected)
+        }
+        appSettings.pausedCapabilityIDs[kind.id] = enabled ? nil : selected.sorted()
+        appSettings.saveCapabilityIDs(updated)
+    }
+
+    func draft(
+        for kind: ProviderPermissionKind,
+        calendarSharingStore: CalendarSharingStore,
+        enabling: Bool = false,
+        readOnlySetup: Bool = false
+    ) -> ProviderPermissionDraft {
+        let active = checkedCapabilityIDs.intersection(shippedCapabilityIDs(for: kind))
+        var selection = active.isEmpty ? restoredSelection(for: kind) : active
+        if readOnlySetup {
+            selection.formIntersection(defaultOnCapabilityIDs(for: kind))
+        }
+        let scope = kind.calendarSharingKind.flatMap { calendarSharingStore.sharedIdentifiers(for: $0) }
+        let configured = !active.isEmpty || appSettings.pausedCapabilityIDs[kind.id] != nil
+        return ProviderPermissionDraft(
+            kind: kind,
+            enabled: enabling || !active.isEmpty,
+            selectedIDs: selection,
+            sharesAll: configured && scope == nil,
+            calendarIDs: scope ?? []
+        )
+    }
+
+    func save(_ draft: ProviderPermissionDraft, calendarSharingStore: CalendarSharingStore) {
+        guard draft.canSave else { return }
+        if let scope = draft.kind.calendarSharingKind {
+            calendarSharingStore.setSharedIdentifiers(draft.sharesAll ? nil : draft.calendarIDs, for: scope)
+        }
+        saveSelection(draft.selectedIDs, enabled: draft.enabled, for: draft.kind)
+    }
+
+    func applyLatest(to settingsStore: SettingsStore, appStore: AppStore) async {
+        let grants = OSAccessGrantSnapshot(from: appStore)
+        await settingsStore.applySavedCapabilities(
+            remindersAuthorized: grants.reminders,
+            eventsAuthorized: grants.events,
+            contactsAuthorized: grants.contacts,
+            locationAuthorized: grants.location,
+            fullDiskAccessGranted: grants.fullDiskAccess,
+            notesAutomationDenied: !grants.notesAutomationAllowsWrite,
+            messagesAutomationDenied: !grants.messagesAutomationAllowsWrite
+        )
     }
 }
 
@@ -250,8 +285,8 @@ struct OSAccessGrantSnapshot: Equatable {
         contacts = appStore.contactsPermissionStatus.grantsReadAccess
         location = appStore.locationPermissionStatus.grantsReadAccess
         fullDiskAccess = appStore.fullDiskAccessStatus.grantsAccess
-        notesAutomationAllowsWrite = !appStore.notesAutomationStatus.isDenied
-        messagesAutomationAllowsWrite = !appStore.messagesAutomationStatus.isDenied
+        notesAutomationAllowsWrite = appStore.notesAutomationStatus == .granted
+        messagesAutomationAllowsWrite = appStore.messagesAutomationStatus == .granted
     }
 
     var notesGrant: ScriptedAppAccessGrant {

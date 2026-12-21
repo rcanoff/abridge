@@ -66,10 +66,14 @@ pub(crate) struct Harness {
   pub(crate) dir: tempfile::TempDir,
   pub(crate) server: Arc<FakeServer>,
   pub(crate) account: Arc<MailAccount>,
-  _cancel: watch::Sender<bool>,
+  cancel: watch::Sender<bool>,
 }
 
 impl Harness {
+  pub(crate) fn cancel_signal(&self) -> watch::Sender<bool> {
+    self.cancel.clone()
+  }
+
   pub(crate) fn new(server: Arc<FakeServer>, tuning: SyncTuning) -> Self {
     Self::with_key(server, tuning, KEY_HEX)
   }
@@ -98,7 +102,7 @@ impl Harness {
       dir,
       server,
       account,
-      _cancel: cancel,
+      cancel,
     }
   }
 

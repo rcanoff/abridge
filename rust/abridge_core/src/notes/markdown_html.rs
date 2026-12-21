@@ -4,8 +4,8 @@
 //! it: headings become bold (24pt, 18pt, or plain bold), checklists become bullets, quotes become
 //! paragraphs, and a whole-paragraph Courier or Menlo font becomes monospaced text. This module
 //! emits only markup that setter keeps. Raw HTML is tokenized and rebuilt from that subset.
-//! `script`, `style`, and `head` are removed with their contents. Other unknown tags are removed
-//! and their text is kept. Tags inside `code` and `pre` stay literal text.
+//! `script`, `style`, and `head` are removed with their contents. Bare placeholders like `<name>`
+//! are text. Unsupported markup loses the tags but keeps its text. Tags in `code` and `pre` stay literal.
 
 use std::collections::BTreeSet;
 
@@ -39,7 +39,10 @@ pub(crate) fn notes_html(markdown: &str) -> Result<RenderedBody, NotesError> {
   options.insert(Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS);
   let (source, inserted) = separate_list_followers(markdown);
   let mut warnings = Warnings::default();
-  let mut html_scan = HtmlScan::default();
+  let mut html_scan = HtmlScan {
+    source: &source,
+    ..HtmlScan::default()
+  };
   let mut stack = vec![Frame::root()];
   let mut seen_block = false;
   let mut after_table = false;
@@ -245,7 +248,12 @@ impl Frame {
       Kind::Paragraph | Kind::Group => {
         let inner = self.html.replace('\n', "<br>");
         if matches!(parent.kind, Kind::Root | Kind::Quote) {
-          parent.html.push_str("<div>");
+          // HTML otherwise collapses literal indentation, even when Markdown preserved it.
+          if inner.split("<br>").any(|line| line.starts_with([' ', '\t'])) {
+            parent.html.push_str("<div style=\"white-space: pre-wrap\">");
+          } else {
+            parent.html.push_str("<div>");
+          }
           if inner.is_empty() {
             parent.html.push_str("<br>");
           } else {
@@ -604,11 +612,40 @@ fn join_tags(tags: BTreeSet<String>) -> String {
 }
 
 #[derive(Default)]
-struct HtmlScan {
+struct HtmlScan<'a> {
+  source: &'a str,
+  closing_tags: Option<BTreeSet<String>>,
   skip: Option<String>,
   literal: Vec<&'static str>,
   /// Whether each open `<a>` was emitted. A dropped link keeps its text and skips the close tag.
   anchors: Vec<bool>,
+}
+
+impl HtmlScan<'_> {
+  fn is_placeholder(&mut self, tag: &RawTag<'_>) -> bool {
+    if tag.self_closing
+      || !tag.raw_attrs.is_empty()
+      || matches!(
+        tag.name.as_str(),
+        "area" | "base" | "col" | "embed" | "hr" | "img" | "link" | "meta" | "param" | "source" | "track" | "wbr"
+      )
+    {
+      return false;
+    }
+    // CommonMark can split an opening and closing tag across events. Index once, only on ambiguity.
+    let closing_tags = self.closing_tags.get_or_insert_with(|| {
+      self
+        .source
+        .split("</")
+        .skip(1)
+        .filter_map(|tail| {
+          let (name, rest) = tail.split_at(ascii_name_len(tail));
+          (!name.is_empty() && rest.trim_start().starts_with('>')).then(|| name.to_ascii_lowercase())
+        })
+        .collect()
+    });
+    !closing_tags.contains(&tag.name)
+  }
 }
 
 struct RawTag<'a> {
@@ -619,7 +656,7 @@ struct RawTag<'a> {
   self_closing: bool,
 }
 
-fn scan_html(scan: &mut HtmlScan, warnings: &mut Warnings, raw: &str) -> String {
+fn scan_html(scan: &mut HtmlScan<'_>, warnings: &mut Warnings, raw: &str) -> String {
   let mut out = String::new();
   let mut rest = raw;
   while !rest.is_empty() {
@@ -662,7 +699,7 @@ fn skip_until<'a>(text: &'a str, marker: &str) -> Option<&'a str> {
   text.find(marker).map(|index| &text[index + marker.len()..])
 }
 
-fn emit_tag(out: &mut String, scan: &mut HtmlScan, warnings: &mut Warnings, tag: &RawTag<'_>) {
+fn emit_tag(out: &mut String, scan: &mut HtmlScan<'_>, warnings: &mut Warnings, tag: &RawTag<'_>) {
   if !scan.literal.is_empty() {
     emit_literal(out, scan, warnings, tag);
     return;
@@ -691,7 +728,11 @@ fn emit_tag(out: &mut String, scan: &mut HtmlScan, warnings: &mut Warnings, tag:
     return;
   }
   let Some(emitted) = mapped(&tag.name) else {
-    warnings.removed.insert(tag.name.clone());
+    if scan.is_placeholder(tag) {
+      push_escaped_into(out, tag.source);
+    } else {
+      warnings.removed.insert(tag.name.clone());
+    }
     return;
   };
   if emitted == "a" {
@@ -731,7 +772,7 @@ fn emit_tag(out: &mut String, scan: &mut HtmlScan, warnings: &mut Warnings, tag:
   }
 }
 
-fn emit_literal(out: &mut String, scan: &mut HtmlScan, warnings: &mut Warnings, tag: &RawTag<'_>) {
+fn emit_literal(out: &mut String, scan: &mut HtmlScan<'_>, warnings: &mut Warnings, tag: &RawTag<'_>) {
   let top = scan.literal.last().copied();
   if tag.close && top == Some(tag.name.as_str()) {
     scan.literal.pop();
@@ -1096,6 +1137,26 @@ mod tests {
     assert!(rendered("plain\n").warnings.is_empty());
     let err = notes_html(&"a".repeat(super::MAX_MARKDOWN_BYTES + 1)).expect_err("size");
     assert_eq!(err.code, "body_too_large");
+  }
+
+  #[test]
+  fn bare_placeholders_survive_markdown_and_html() {
+    let body = rendered("Dear <name>,\nBring A & B to **<meeting-room>**.\nBudget: < $500");
+    assert_eq!(
+      body.html,
+      "<div>Dear &lt;name&gt;,<br>Bring A &amp; B to <b>&lt;meeting-room&gt;</b>.<br>Budget: &lt; $500</div>\n"
+    );
+    assert!(body.warnings.is_empty());
+    assert_eq!(html("<Name>"), "<div>&lt;Name&gt;</div>\n");
+    let mixed = rendered("<p>Dear <Name>, <strong>hi</strong> <custom>there</custom><script>no</script></p>");
+    assert_eq!(mixed.html, "<p>Dear &lt;Name&gt;, <b>hi</b> there</p>\n");
+    assert_eq!(
+      mixed.warnings,
+      [
+        "HTML tags were converted: p, strong",
+        "HTML tags were removed: custom, script"
+      ]
+    );
   }
 
   #[test]

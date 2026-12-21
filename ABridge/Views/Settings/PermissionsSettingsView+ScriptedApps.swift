@@ -1,83 +1,111 @@
 import SwiftUI
 
-/// Notes and Messages: reading opens the app's store (Full Disk Access), writing scripts the app
-/// (Automation for that app).
-extension PermissionsSettingsView {
-    func secondaryOSAccess(for kind: ProviderPermissionKind) -> ProviderSecondaryOSAccess? {
-        switch kind {
-        case .notes:
-            automationAccess(
-                status: appStore.notesAutomationStatus,
-                isRequesting: appStore.isRequestingNotesAutomation,
-                onRequest: { Task { await appStore.requestNotesAutomationAccess() } }
-            )
-        case .messages:
-            automationAccess(
-                status: appStore.messagesAutomationStatus,
-                isRequesting: appStore.isRequestingMessagesAutomation,
-                onRequest: { Task { await appStore.requestMessagesAutomationAccess() } }
-            )
-        case .reminders, .calendarsAndEvents, .contacts, .mapkit, .corelocation, .vision, .mail:
-            nil
+struct ProviderAccessSection: View {
+    let kind: ProviderPermissionKind
+    let selectedIDs: Set<String>
+    let appStore: AppStore
+    let applyLatest: () -> Void
+
+    var body: some View {
+        Section {
+            switch kind {
+            case .reminders:
+                accessRow(
+                    "Reminders", granted: appStore.permissionStatus.grantsReadAccess,
+                    status: appStore.permissionStatus.displayName,
+                    request: AppStore.isStillRequestable(appStore.permissionStatus) ? appStore.requestAccess : nil,
+                    settings: appStore.openRemindersPrivacySettings
+                )
+            case .calendarsAndEvents:
+                accessRow(
+                    "Calendars", granted: appStore.calendarPermissionStatus.grantsReadAccess,
+                    status: appStore.calendarPermissionStatus.displayName,
+                    request: AppStore.isStillRequestable(appStore.calendarPermissionStatus)
+                        ? appStore.requestCalendarAccess : nil,
+                    settings: appStore.openCalendarPrivacySettings
+                )
+            case .contacts:
+                accessRow(
+                    "Contacts", granted: appStore.contactsPermissionStatus.grantsReadAccess,
+                    status: appStore.contactsPermissionStatus.displayName,
+                    request: AppStore.isStillRequestable(appStore.contactsPermissionStatus)
+                        ? appStore.requestContactsAccess : nil,
+                    settings: appStore.openContactsPrivacySettings
+                )
+            case .corelocation:
+                accessRow(
+                    "Location Services", granted: appStore.locationPermissionStatus.grantsReadAccess,
+                    status: appStore.locationPermissionStatus.displayName,
+                    request: AppStore.isStillRequestable(appStore.locationPermissionStatus)
+                        ? appStore.requestLocationAccess : nil,
+                    settings: appStore.openLocationPrivacySettings
+                )
+            case .notes, .messages:
+                scriptedAccess
+            case .mapkit, .mail, .vision:
+                EmptyView()
+            }
+        } header: {
+            Text("macOS access")
+        } footer: {
+            if let summary = kind.accessSummary {
+                Text(summary)
+            }
         }
     }
 
-    var notesFullDiskAccessOSWiring: ProviderOSWiring {
-        fullDiskAccessOSWiring(
-            capabilities: CapabilityCatalog.notesCapabilities,
-            gate: .notes,
-            automationStatus: appStore.notesAutomationStatus
-        )
+    @ViewBuilder private var scriptedAccess: some View {
+        let disk = appStore.fullDiskAccessStatus
+        accessRow("Full Disk Access", granted: disk.grantsAccess, status: disk.displayName,
+                  settings: appStore.openFullDiskAccessSettings)
+        let gate: ScriptedAppCapabilityGate = kind == .notes ? .notes : .messages
+        let selected = kind.shippedCapabilities.filter { selectedIDs.contains($0.id) }.map(\.capabilityID)
+        if selected.contains(where: gate.isWrite) {
+            let automation = kind == .notes ? appStore.notesAutomationStatus : appStore.messagesAutomationStatus
+            let request = kind == .notes ? appStore.requestNotesAutomationAccess : appStore
+                .requestMessagesAutomationAccess
+            accessRow(
+                "Automation for \(kind.title)", granted: automation == .granted,
+                status: automation.displayName, request: AppStore.isStillRequestable(automation) ? request : nil,
+                settings: appStore.openAutomationPrivacySettings
+            )
+            let access = gate.access(
+                for: selected, fullDiskAccessGranted: disk.grantsAccess, automationDenied: automation != .granted
+            )
+            if access.blocksWrites, !gate.readCapabilityIDs.isDisjoint(with: selected) {
+                Text(kind == .notes ? "Reading still works. Allow Automation to make changes."
+                    : "Reading still works. Allow Automation to send.")
+                    .foregroundStyle(.secondary)
+            }
+        }
     }
 
-    var messagesFullDiskAccessOSWiring: ProviderOSWiring {
-        fullDiskAccessOSWiring(
-            capabilities: CapabilityCatalog.messagesCapabilities,
-            gate: .messages,
-            automationStatus: appStore.messagesAutomationStatus
-        )
-    }
-
-    private func automationAccess(
-        status: AutomationStatus,
-        isRequesting: Bool,
-        onRequest: @escaping () -> Void
-    ) -> ProviderSecondaryOSAccess {
-        ProviderSecondaryOSAccess(
-            title: "Automation",
-            statusLabel: osAccessLabel(granted: status == .granted, displayName: status.displayName),
-            granted: status == .granted,
-            isDeniedOrRestricted: status.isDenied,
-            isRequesting: isRequesting,
-            onRequest: onRequest,
-            onOpenSystemSettings: { appStore.openAutomationPrivacySettings() }
-        )
-    }
-
-    private func fullDiskAccessOSWiring(
-        capabilities: [CapabilityDefinition],
-        gate: ScriptedAppCapabilityGate,
-        automationStatus: AutomationStatus
-    ) -> ProviderOSWiring {
-        let status = appStore.fullDiskAccessStatus
-        let checkedCapabilityIDs = capabilities
-            .filter { $0.shipped && permissionsStore.checkedCapabilityIDs.contains($0.id) }
-            .map(\.capabilityID)
-        let access = gate.access(
-            for: checkedCapabilityIDs,
-            fullDiskAccessGranted: status.grantsAccess,
-            automationDenied: automationStatus.isDenied
-        )
-        return ProviderOSWiring(
-            title: "Full Disk Access",
-            statusLabel: osAccessLabel(granted: status.grantsAccess, displayName: status.displayName),
-            grantsReadAccess: access.sendsAll,
-            isDeniedOrRestricted: access.blocksWrites,
-            isRequesting: false,
-            onRequest: {},
-            onOpenSettings: { appStore.openFullDiskAccessSettings() },
-            requestsAccess: false,
-            accessRowGranted: status.grantsAccess
-        )
+    private func accessRow(
+        _ title: String,
+        granted: Bool,
+        status: String,
+        request: (@MainActor () async -> Void)? = nil,
+        settings: @escaping @MainActor () -> Void
+    ) -> some View {
+        LabeledContent {
+            if granted {
+                Label(status, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+            } else if let request {
+                Button("Allow \(title)…") {
+                    Task {
+                        let previous = OSAccessGrantSnapshot(from: appStore)
+                        await request()
+                        if previous != OSAccessGrantSnapshot(from: appStore) { applyLatest() }
+                    }
+                }
+                .disabled(appStore.isRequestingAnyOSAccess)
+            } else {
+                Button("Open System Settings", action: settings)
+                    .accessibilityLabel("Open \(title) in System Settings")
+            }
+        } label: {
+            Text(title)
+            if !granted { Text(status) }
+        }
     }
 }

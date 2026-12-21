@@ -1,6 +1,8 @@
 //! The mail write tools end to end against the fake IMAP/SMTP server: drafts, replies, forwards, sending, batch
 //! writes, argument rules, and account permissions.
 
+mod draft;
+
 use std::sync::Arc;
 use std::time::Duration;
 

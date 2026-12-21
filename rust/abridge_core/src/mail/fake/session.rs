@@ -144,6 +144,28 @@ impl Conn {
       }
     }
     self.server.state().commands.push(command.to_owned());
+    if upper.starts_with("UID STORE ") || upper.starts_with("UID MOVE ") {
+      let failure = {
+        let mut state = self.server.state();
+        if let Some((remaining, _)) = &mut state.fail_write {
+          *remaining -= 1;
+        }
+        state
+          .fail_write
+          .take_if(|(remaining, _)| *remaining == 0)
+          .map(|(_, failure)| failure)
+      };
+      match failure {
+        Some(super::WriteFailure::Reject) => return Some(format!("{tag} NO Write refused\r\n").into_bytes()),
+        Some(super::WriteFailure::Stop(cancel)) => {
+          cancel.send_replace(true);
+          // Withhold the in-flight response until the cancelled session closes.
+          let _ = self.read_line().await;
+          return None;
+        }
+        None => {}
+      }
+    }
     self.seen_version = self.server.state().version;
     let condstore = self.condstore(qresync);
     let reply = if upper.starts_with("ENABLE") {

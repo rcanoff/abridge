@@ -35,30 +35,27 @@ extension EventKitProvider {
     }
 
     private func eventForDelete(_ arguments: DeleteEventArguments) throws -> EKEvent {
-        let event: EKEvent
         if let title = arguments.title {
-            event = try eventMatchingTitle(
+            let series = try eventsMatchingTitle(
                 title,
                 calendarIdentifier: arguments.calendarIdentifier,
                 start: arguments.startDate,
                 end: arguments.endDate
             )
-        } else {
-            let identifier = arguments.identifier ?? ""
-            guard let found = try store.fetchEvent(withIdentifier: identifier) else {
-                throw EventKitProviderError.invalidArguments("Unknown event_identifier: \(identifier)")
-            }
-            event = found
+            return try eventReadyToMutate(in: series, occurrenceDate: arguments.occurrenceDate)
         }
-        return try eventReadyToMutate(event, occurrenceDate: arguments.occurrenceDate)
+        return try eventReadyToMutate(
+            identifier: arguments.identifier ?? "",
+            occurrenceDate: arguments.occurrenceDate
+        )
     }
 
-    private func eventMatchingTitle(
+    private func eventsMatchingTitle(
         _ title: String,
         calendarIdentifier: String?,
         start: Date?,
         end: Date?
-    ) throws -> EKEvent {
+    ) throws -> [EKEvent] {
         let calendars = try eventCalendars(calendarIdentifier: calendarIdentifier)
         let bounds = titleSearchBounds(explicitStart: start, explicitEnd: end)
         if bounds.start > bounds.end {
@@ -71,16 +68,13 @@ extension EventKitProvider {
         for event in matches {
             groups[eventIdentifier(of: event), default: []].append(event)
         }
-        if groups.isEmpty {
-            throw EventKitProviderError.coded(code: "not_found", message: "no event titled \"\(title)\"")
-        }
         if groups.count > 1 {
             throw eventTitleAmbiguous(title, groups: groups)
         }
         guard let series = groups.values.first else {
             throw EventKitProviderError.coded(code: "not_found", message: "no event titled \"\(title)\"")
         }
-        return series.min { $0.startDate < $1.startDate } ?? series[0]
+        return series
     }
 
     private func eventTitleAmbiguous(_ title: String, groups: [String: [EKEvent]]) -> EventKitProviderError {

@@ -102,6 +102,13 @@ pub(crate) fn is_account_identifier(value: &str) -> bool {
   value.len() == IDENTIFIER_LEN && value.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
+/// Comparison key for an account address or alias in Settings, using the server's validation rules.
+#[uniffi::export]
+pub fn mail_address_key(address: String) -> Option<String> {
+  let trimmed = address.trim();
+  is_plausible_address(trimmed).then(|| trimmed.to_ascii_lowercase())
+}
+
 fn is_plausible_address(address: &str) -> bool {
   let Some((local, domain)) = address.rsplit_once('@') else {
     return false;
@@ -122,4 +129,21 @@ fn is_plausible_host(host: &str) -> bool {
 
 fn invalid(message: String) -> CoreError {
   CoreError::InvalidConfig { message }
+}
+
+#[cfg(test)]
+mod tests {
+  use super::mail_address_key;
+
+  #[test]
+  fn settings_use_the_server_address_key() {
+    assert_eq!(
+      mail_address_key("  JPark+Tag@Example.COM\n".into()).as_deref(),
+      Some("jpark+tag@example.com")
+    );
+    for invalid in ["team", "a@b..com", "a@@b.com", "<a@b.com>", "a@b.com;other"] {
+      assert_eq!(mail_address_key(invalid.into()), None);
+    }
+    assert_eq!(mail_address_key(format!("{}@a.b", "é".repeat(126))), None);
+  }
 }

@@ -1,365 +1,178 @@
 import SwiftUI
 
 struct PermissionsSettingsView: View {
-    @Bindable var permissionsStore: PermissionsStore
-    @Bindable var settingsStore: SettingsStore
-    @Bindable var appStore: AppStore
+    let permissionsStore: PermissionsStore
+    let settingsStore: SettingsStore
+    let appStore: AppStore
     let calendarSharingStore: CalendarSharingStore
-    /// Previous OS grant flags for external System Settings reconciliation after refresh.
-    @State private var previousOSGrants: OSAccessGrantSnapshot
+    let focusedProvider: ProviderPermissionKind?
+    let readOnlySetup: Bool
+    let openMail: (() -> Void)?
+
+    @State private var editor: ProviderPermissionDraft?
+    @State private var showingPreset = false
 
     init(
         permissionsStore: PermissionsStore,
         settingsStore: SettingsStore,
         appStore: AppStore,
-        calendarSharingStore: CalendarSharingStore
+        calendarSharingStore: CalendarSharingStore,
+        focusedProvider: ProviderPermissionKind? = nil,
+        readOnlySetup: Bool = false,
+        openMail: (() -> Void)? = nil
     ) {
         self.permissionsStore = permissionsStore
         self.settingsStore = settingsStore
         self.appStore = appStore
         self.calendarSharingStore = calendarSharingStore
-        _previousOSGrants = State(initialValue: OSAccessGrantSnapshot(from: appStore))
+        self.focusedProvider = focusedProvider
+        self.readOnlySetup = readOnlySetup
+        self.openMail = openMail
+    }
+
+    private var providers: [ProviderPermissionKind] {
+        readOnlySetup ? ProviderPermissionKind.allCases.filter { $0 != .mail } : ProviderPermissionKind.allCases
+    }
+
+    private var enabledCount: Int {
+        providers.count { permissionsStore.checkedShippedCount(for: $0) > 0 }
     }
 
     var body: some View {
         Form {
-            Section {
-                Text(
-                    "macOS access gates which tools can go live. Enable a provider for a full shipped default set, "
-                        + "or customize tools for fine-grained MCP capabilities."
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
-                Button("Request all permissions") {
-                    Task { await appStore.requestAllPendingAccess() }
+            if !readOnlySetup {
+                HStack {
+                    Text("Choose what agents can use. Turning off an app keeps its settings for next time.")
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Use read-only", systemImage: "lock.shield") { showingPreset = true }
                 }
-                .disabled(!appStore.hasPendingOSAccessRequest || appStore.isRequestingAnyOSAccess)
             }
-
-            ForEach(ProviderPermissionKind.allCases) { kind in
-                Section {
-                    providerCard(for: kind)
+            Section {
+                ForEach(providers) { kind in
+                    PermissionAppRow(
+                        kind: kind,
+                        summary: permissionsStore.summary(
+                            for: kind, appStore: appStore, calendarSharingStore: calendarSharingStore
+                        ),
+                        readOnlySetup: readOnlySetup,
+                        edit: { editor = draft(for: kind) },
+                        toggle: { toggle($0, for: kind) }
+                    )
+                }
+            } header: {
+                Text("Apps · \(enabledCount) enabled")
+            } footer: {
+                if readOnlySetup {
+                    Text("Only read-only tools are available during setup. Add Mail accounts in Settings later.")
+                } else {
+                    Text("New apps start with read-only tools. Open an app to change its tools or review macOS access.")
                 }
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Permissions")
-        .onAppear {
-            permissionsStore.reloadFromSettings()
-            refreshStatusAndReapplyIfAccessGranted()
+        .onChange(of: focusedProvider, initial: true) { _, kind in
+            if let kind, providers.contains(kind) { editor = draft(for: kind) }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshStatusAndReapplyIfAccessGranted()
-        }
-        .onChange(of: appStore.permissionStatus.grantsReadAccess) { _, remindersAuthorized in
-            guard remindersAuthorized, permissionsStore.requiresAppleRemindersAccess else { return }
-            previousOSGrants.reminders = true
-            applyAfterMutation()
-        }
-        .onChange(of: appStore.calendarPermissionStatus.grantsReadAccess) { _, eventsAuthorized in
-            guard eventsAuthorized, permissionsStore.requiresCalendarAccess else { return }
-            previousOSGrants.events = true
-            applyAfterMutation()
-        }
-        .onChange(of: appStore.contactsPermissionStatus.grantsReadAccess) { _, contactsAuthorized in
-            guard contactsAuthorized, permissionsStore.requiresAppleContactsAccess else { return }
-            previousOSGrants.contacts = true
-            applyAfterMutation()
-        }
-        .onChange(of: appStore.locationPermissionStatus.grantsReadAccess) { _, locationAuthorized in
-            guard locationAuthorized, permissionsStore.requiresAppleLocationAccess else { return }
-            previousOSGrants.location = true
-            applyAfterMutation()
-        }
-        .onChange(of: appStore.fullDiskAccessStatus.grantsAccess) { _, _ in
-            reapplyIfScriptedAppGrantChanged()
-        }
-        .onChange(of: appStore.notesAutomationStatus.isDenied) { _, _ in
-            reapplyIfScriptedAppGrantChanged()
-        }
-        .onChange(of: appStore.messagesAutomationStatus.isDenied) { _, _ in
-            reapplyIfScriptedAppGrantChanged()
-        }
-        .safeAreaInset(edge: .bottom) {
-            if let lastError = appStore.lastError {
-                Text(lastError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
-        }
-    }
-
-    private func providerCard(for kind: ProviderPermissionKind) -> ProviderPermissionsCard {
-        let os = osWiring(for: kind)
-        let hint = unavailableHint(for: kind)
-        return ProviderPermissionsCard(
-            kind: kind,
-            status: hint != nil ? .notInUse : ProviderPermissionStatus.compute(
-                checkedShippedCount: permissionsStore.checkedShippedCount(for: kind),
-                needsOSAccess: kind.needsOSAccess,
-                osGrantsReadAccess: os.grantsReadAccess,
-                osIsDeniedOrRestricted: os.isDeniedOrRestricted
-            ),
-            checkedShippedCount: permissionsStore.checkedShippedCount(for: kind),
-            enableState: permissionsStore.enableState(for: kind),
-            osAccessTitle: os.title,
-            osAccessStatusLabel: os.statusLabel,
-            osGrantsReadAccess: os.grantsReadAccess,
-            osIsDeniedOrRestricted: os.isDeniedOrRestricted,
-            isRequesting: os.isRequesting,
-            capabilityGroups: capabilityGroups(for: kind),
-            capabilityBinding: binding(for:),
-            onEnableChange: { setProviderEnabled($0, for: kind) },
-            onEnableAll: { enableAll(for: kind) },
-            onDisableAll: { disableAll(for: kind) },
-            onRequestAccess: os.onRequest,
-            onOpenSystemSettings: os.onOpenSettings,
-            requestsAccess: os.requestsAccess,
-            accessRowGranted: os.accessRowGranted,
-            secondaryOSAccess: secondaryOSAccess(for: kind),
-            unavailableHint: hint,
-            calendarSharingStore: calendarSharingStore
-        )
-    }
-
-    private func capabilityGroups(
-        for kind: ProviderPermissionKind
-    ) -> [(header: String?, items: [CapabilityDefinition])] {
-        switch kind {
-        case .reminders:
-            [(header: nil, items: CapabilityCatalog.remindersCapabilities.filter(\.shipped))]
-        case .calendarsAndEvents:
-            [
-                (header: "Calendars", items: CapabilityCatalog.calendarsCapabilities.filter(\.shipped)),
-                (header: "Events", items: CapabilityCatalog.eventsCapabilities.filter(\.shipped)),
-            ]
-        case .contacts:
-            [(header: nil, items: CapabilityCatalog.contactsCapabilities.filter(\.shipped))]
-        case .notes:
-            [(header: nil, items: CapabilityCatalog.notesCapabilities.filter(\.shipped))]
-        case .messages:
-            [(header: nil, items: CapabilityCatalog.messagesCapabilities.filter(\.shipped))]
-        case .mapkit:
-            [(header: nil, items: CapabilityCatalog.mapkitCapabilities.filter(\.shipped))]
-        case .corelocation:
-            [(header: nil, items: CapabilityCatalog.corelocationCapabilities.filter(\.shipped))]
-        case .vision:
-            [(header: nil, items: CapabilityCatalog.visionCapabilities.filter(\.shipped))]
-        case .mail:
-            [(header: nil, items: CapabilityCatalog.mailCapabilities.filter(\.shipped))]
-        }
-    }
-
-    private func osWiring(for kind: ProviderPermissionKind) -> ProviderOSWiring {
-        switch kind {
-        case .reminders: remindersOSWiring
-        case .calendarsAndEvents: calendarsOSWiring
-        case .contacts: contactsOSWiring
-        case .notes: notesFullDiskAccessOSWiring
-        case .messages: messagesFullDiskAccessOSWiring
-        case .mapkit: mapkitOSWiring
-        case .corelocation: corelocationOSWiring
-        case .vision: visionOSWiring
-        case .mail: mailOSWiring
-        }
-    }
-
-    func osAccessLabel(granted: Bool, displayName: String) -> String {
-        granted ? "Granted" : displayName
-    }
-
-    private func isDeniedOrRestricted(_ status: RemindersPermissionStatus) -> Bool {
-        status == .denied || status == .restricted
-    }
-
-    private func isDeniedOrRestricted(_ status: EventsPermissionStatus) -> Bool {
-        status == .denied || status == .restricted
-    }
-
-    private func isDeniedOrRestricted(_ status: ContactsPermissionStatus) -> Bool {
-        status == .denied || status == .restricted
-    }
-
-    private func isDeniedOrRestricted(_ status: LocationPermissionStatus) -> Bool {
-        status == .denied || status == .restricted
-    }
-
-    private func setProviderEnabled(_ enabled: Bool, for kind: ProviderPermissionKind) {
-        permissionsStore.setProviderEnabled(enabled, for: kind)
-        applyAfterMutation()
-    }
-
-    private func enableAll(for kind: ProviderPermissionKind) {
-        permissionsStore.enableAllShipped(for: kind)
-        applyAfterMutation()
-    }
-
-    private func disableAll(for kind: ProviderPermissionKind) {
-        permissionsStore.disableAllShipped(for: kind)
-        applyAfterMutation()
-    }
-
-    private func binding(for capabilityID: String) -> Binding<Bool> {
-        Binding(
-            get: { permissionsStore.checkedCapabilityIDs.contains(capabilityID) },
-            set: { newValue in
-                permissionsStore.setChecked(newValue, for: capabilityID)
-                applyAfterMutation()
-            }
-        )
-    }
-
-    private func applyAfterMutation() {
-        Task {
-            await settingsStore.applySavedCapabilities(
-                remindersAuthorized: appStore.permissionStatus.grantsReadAccess,
-                eventsAuthorized: appStore.calendarPermissionStatus.grantsReadAccess,
-                contactsAuthorized: appStore.contactsPermissionStatus.grantsReadAccess,
-                locationAuthorized: appStore.locationPermissionStatus.grantsReadAccess,
-                fullDiskAccessGranted: appStore.fullDiskAccessStatus.grantsAccess,
-                notesAutomationDenied: appStore.notesAutomationStatus.isDenied,
-                messagesAutomationDenied: appStore.messagesAutomationStatus.isDenied
+        .sheet(item: $editor) { draft in
+            PermissionEditor(
+                draft: draft,
+                permissionsStore: permissionsStore,
+                appStore: appStore,
+                calendarSharingStore: calendarSharingStore,
+                readOnlySetup: readOnlySetup,
+                openMail: openMail,
+                applyLatest: applyLatest
             )
         }
+        .sheet(isPresented: $showingPreset) {
+            ReadOnlyPresetSheet(permissionsStore: permissionsStore, applyLatest: applyLatest)
+        }
     }
 
-    /// Re-send saved caps when Full Disk Access or a scripted app's Automation changes in either direction.
-    private func reapplyIfScriptedAppGrantChanged() {
-        let current = OSAccessGrantSnapshot(from: appStore)
-        let grantChanged = scriptedAppGrantChanged(from: previousOSGrants, to: current)
-        previousOSGrants.fullDiskAccess = current.fullDiskAccess
-        previousOSGrants.notesAutomationAllowsWrite = current.notesAutomationAllowsWrite
-        previousOSGrants.messagesAutomationAllowsWrite = current.messagesAutomationAllowsWrite
-        guard grantChanged else { return }
-        applyAfterMutation()
-    }
-
-    private func scriptedAppGrantChanged(
-        from previous: OSAccessGrantSnapshot,
-        to current: OSAccessGrantSnapshot
-    ) -> Bool {
-        let notesChanged = ScriptedAppAccessGrantReconciliation.shouldReapply(
-            previous: previous.notesGrant,
-            current: current.notesGrant,
-            requiresAccess: permissionsStore.requiresAppleNotesAccess,
-            requiresWriteAccess: permissionsStore.requiresAppleNotesWriteAccess
+    private func draft(for kind: ProviderPermissionKind, enabling: Bool = false) -> ProviderPermissionDraft {
+        permissionsStore.draft(
+            for: kind,
+            calendarSharingStore: calendarSharingStore,
+            enabling: enabling,
+            readOnlySetup: readOnlySetup
         )
-        let messagesChanged = ScriptedAppAccessGrantReconciliation.shouldReapply(
-            previous: previous.messagesGrant,
-            current: current.messagesGrant,
-            requiresAccess: permissionsStore.requiresAppleMessagesAccess,
-            requiresWriteAccess: permissionsStore.requiresAppleMessagesWriteAccess
-        )
-        return notesChanged || messagesChanged
     }
 
-    /// Refresh TCC status, then apply saved MCP caps when any required OS access newly became granted
-    /// (e.g. user returned from System Settings), and whenever the effective Notes or Messages grant
-    /// changes in either direction. Covers cases where SwiftUI `.onChange` may not fire.
-    private func refreshStatusAndReapplyIfAccessGranted() {
-        appStore.refreshStatus()
-        let current = OSAccessGrantSnapshot(from: appStore)
-        let becameAuthorized =
-            (!previousOSGrants.reminders && current.reminders && permissionsStore.requiresAppleRemindersAccess)
-                || (!previousOSGrants.events && current.events && permissionsStore.requiresCalendarAccess)
-                || (!previousOSGrants.contacts && current.contacts && permissionsStore.requiresAppleContactsAccess)
-                || (!previousOSGrants.location && current.location && permissionsStore.requiresAppleLocationAccess)
-        let grantChanged = scriptedAppGrantChanged(from: previousOSGrants, to: current)
-        previousOSGrants = current
-        guard becameAuthorized || grantChanged else { return }
-        applyAfterMutation()
+    private func toggle(_ enabled: Bool, for kind: ProviderPermissionKind) {
+        if enabled {
+            let selection = draft(for: kind, enabling: true)
+            let access = ProviderToolAccess(kind: kind, appStore: appStore, permissions: permissionsStore)
+            let needsAccess = kind.shippedCapabilities.contains { tool in
+                selection.selectedIDs.contains(tool.id) && access.requirement(for: tool) != nil
+            }
+            if !selection.canSave || needsAccess {
+                editor = selection
+                return
+            }
+            permissionsStore.save(selection, calendarSharingStore: calendarSharingStore)
+        } else {
+            permissionsStore.setProviderEnabled(false, for: kind)
+        }
+        applyLatest()
+    }
+
+    private func applyLatest() {
+        Task { await permissionsStore.applyLatest(to: settingsStore, appStore: appStore) }
     }
 }
 
-struct ProviderOSWiring {
-    let title: String?
-    let statusLabel: String
-    let grantsReadAccess: Bool
-    let isDeniedOrRestricted: Bool
-    let isRequesting: Bool
-    let onRequest: () -> Void
-    let onOpenSettings: () -> Void
-    var requestsAccess: Bool = true
-    var accessRowGranted: Bool?
-}
+private struct ReadOnlyPresetSheet: View {
+    @Environment(\.dismiss) private var dismiss
+    let permissionsStore: PermissionsStore
+    let applyLatest: () -> Void
 
-private extension PermissionsSettingsView {
-    var remindersOSWiring: ProviderOSWiring {
-        let granted = appStore.permissionStatus.grantsReadAccess
-        return ProviderOSWiring(
-            title: "Reminders Full Access",
-            statusLabel: osAccessLabel(granted: granted, displayName: appStore.permissionStatus.displayName),
-            grantsReadAccess: granted,
-            isDeniedOrRestricted: isDeniedOrRestricted(appStore.permissionStatus),
-            isRequesting: appStore.isRequestingPermission,
-            onRequest: { Task { await appStore.requestAccess() } },
-            onOpenSettings: { appStore.openRemindersPrivacySettings() }
-        )
+    private var affected: [ProviderPermissionKind] {
+        ProviderPermissionKind.allCases.filter { !permissionsStore.optionalTools(for: $0).isEmpty }
     }
 
-    var calendarsOSWiring: ProviderOSWiring {
-        let granted = appStore.calendarPermissionStatus.grantsReadAccess
-        return ProviderOSWiring(
-            title: "Calendars Full Access",
-            statusLabel: osAccessLabel(granted: granted, displayName: appStore.calendarPermissionStatus.displayName),
-            grantsReadAccess: granted,
-            isDeniedOrRestricted: isDeniedOrRestricted(appStore.calendarPermissionStatus),
-            isRequesting: appStore.isRequestingCalendarPermission,
-            onRequest: { Task { await appStore.requestCalendarAccess() } },
-            onOpenSettings: { appStore.openCalendarPrivacySettings() }
-        )
-    }
-
-    var contactsOSWiring: ProviderOSWiring {
-        let granted = appStore.contactsPermissionStatus.grantsReadAccess
-        return ProviderOSWiring(
-            title: "Contacts Access",
-            statusLabel: osAccessLabel(granted: granted, displayName: appStore.contactsPermissionStatus.displayName),
-            grantsReadAccess: granted,
-            isDeniedOrRestricted: isDeniedOrRestricted(appStore.contactsPermissionStatus),
-            isRequesting: appStore.isRequestingContactsPermission,
-            onRequest: { Task { await appStore.requestContactsAccess() } },
-            onOpenSettings: { appStore.openContactsPrivacySettings() }
-        )
-    }
-
-    var mapkitOSWiring: ProviderOSWiring {
-        ProviderOSWiring(
-            title: nil,
-            statusLabel: "Looks up places, routes, and Maps — no macOS privacy permission required.",
-            grantsReadAccess: true,
-            isDeniedOrRestricted: false,
-            isRequesting: false,
-            onRequest: {},
-            onOpenSettings: {}
-        )
-    }
-
-    var corelocationOSWiring: ProviderOSWiring {
-        let granted = appStore.locationPermissionStatus.grantsReadAccess
-        return ProviderOSWiring(
-            title: "Location Access",
-            statusLabel: osAccessLabel(granted: granted, displayName: appStore.locationPermissionStatus.displayName),
-            grantsReadAccess: granted,
-            isDeniedOrRestricted: isDeniedOrRestricted(appStore.locationPermissionStatus),
-            isRequesting: appStore.isRequestingLocationPermission,
-            onRequest: { Task { await appStore.requestLocationAccess() } },
-            onOpenSettings: { appStore.openLocationPrivacySettings() }
-        )
-    }
-
-    var visionOSWiring: ProviderOSWiring {
-        ProviderOSWiring(
-            title: nil,
-            statusLabel: "Analyzes image data from MCP clients — no macOS privacy permission required.",
-            grantsReadAccess: true,
-            isDeniedOrRestricted: false,
-            isRequesting: false,
-            onRequest: {},
-            onOpenSettings: {}
-        )
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Label("Use read-only access?", systemImage: "lock.shield")
+                .font(.title2.bold())
+            if affected.isEmpty {
+                Text("Already read-only. Optional tools are off for every app.")
+            } else {
+                Text(
+                    "Remove actions from enabled and paused apps. No new tools will be granted. "
+                        + "Your calendar and list selections stay the same."
+                )
+                .fixedSize(horizontal: false, vertical: true)
+                Form {
+                    Section("Actions to remove") {
+                        ForEach(affected) { kind in
+                            LabeledContent(kind.title) {
+                                let tools = permissionsStore.optionalTools(for: kind)
+                                Text(tools.map { $0.toolTitle(in: kind) }.formatted())
+                                    .multilineTextAlignment(.trailing)
+                            }
+                        }
+                    }
+                }
+                .formStyle(.grouped)
+                .frame(height: 270)
+            }
+            HStack {
+                Spacer()
+                if affected.isEmpty {
+                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                    Button("Apply read-only") {
+                        permissionsStore.applyReadOnlyPreset()
+                        applyLatest()
+                        dismiss()
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(20)
+        .frame(width: 490)
     }
 }

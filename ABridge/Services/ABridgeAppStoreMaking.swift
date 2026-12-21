@@ -13,7 +13,8 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
             serverService: ServerService(
                 tokenStore: BearerTokenStoreFactory.make(useKeychain: appSettings.useKeychainForAPIKey),
                 mailCredentials: mailCredentials
-            )
+            ),
+            calendarSharingStore: LiveEventKitEnvironment.calendarSharingStore
         )
         let permissionService = RemindersPermissionService()
         let eventsPermissionService = EventsPermissionService()
@@ -43,14 +44,13 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
             notesAutomationService: notesAutomationService,
             messagesAutomationService: messagesAutomationService
         )
-        let permissionsStore = PermissionsStore(appSettings: appSettings)
         return ABridgeAppBootstrap.Stores(
             appSettings: appSettings,
             serverStore: serverStore,
             store: store,
-            permissionsStore: permissionsStore,
+            permissionsStore: PermissionsStore(appSettings: appSettings, serverStore: serverStore),
             settingsStore: settingsStore,
-            // Shared with EventKit MCP tools so the picker and provider see one selection.
+            // Each server generation gets an immutable snapshot of the picker’s current selection.
             calendarSharingStore: LiveEventKitEnvironment.calendarSharingStore,
             mailAccountsStore: MailAccountsStore(
                 appSettings: appSettings,

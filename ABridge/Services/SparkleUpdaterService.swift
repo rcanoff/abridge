@@ -12,9 +12,16 @@ final class SparkleUpdaterService: NSObject, @preconcurrency SPUStandardUserDriv
     private(set) var canCheckForUpdates = false
     /// Display version of a scheduled update waiting for the user to open it from the menu.
     private(set) var pendingUpdateVersion: String?
+    private(set) var automaticChecks = false
+
+    var updateTitle: String {
+        if let pendingUpdateVersion { return "Update to \(pendingUpdateVersion)…" }
+        return "Check for Updates…"
+    }
 
     @ObservationIgnored private var updaterController: SPUStandardUpdaterController?
     @ObservationIgnored private var canCheckObservation: NSKeyValueObservation?
+    @ObservationIgnored private var automaticCheckObservation: NSKeyValueObservation?
 
     init(startsUpdater: Bool) {
         super.init()
@@ -32,6 +39,17 @@ final class SparkleUpdaterService: NSObject, @preconcurrency SPUStandardUserDriv
             }
         }
         updaterController = controller
+        automaticCheckObservation = controller.updater.observe(
+            \.automaticallyChecksForUpdates, options: [.initial, .new]
+        ) { [weak self] updater, _ in
+            MainActor.assumeIsolated {
+                self?.automaticChecks = updater.automaticallyChecksForUpdates
+            }
+        }
+    }
+
+    func setAutomaticChecks(_ enabled: Bool) {
+        updaterController?.updater.automaticallyChecksForUpdates = enabled
     }
 
     func checkForUpdates() {
