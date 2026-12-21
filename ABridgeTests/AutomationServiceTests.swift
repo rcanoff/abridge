@@ -84,7 +84,7 @@ struct AutomationServiceTests {
         #expect(AutomationTarget.notes.bundleIdentifier == "com.apple.Notes")
         #expect(AutomationTarget.notes.consentScript == "Application('Notes').accounts.length")
         #expect(AutomationTarget.messages.bundleIdentifier == "com.apple.MobileSMS")
-        #expect(AutomationTarget.messages.consentScript == "Application('Messages').accounts.length")
+        #expect(AutomationTarget.messages.consentScript == "Application('com.apple.MobileSMS').accounts.length")
     }
 }
 
