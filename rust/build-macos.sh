@@ -8,10 +8,12 @@ XCFRAMEWORK_DIR="$OUTPUT_DIR/abridge_core.xcframework"
 
 cd "$SCRIPT_DIR"
 
-ARM64_LIB="target/aarch64-apple-darwin/release/libabridge_core.a"
+TARGET="aarch64-apple-darwin"
+RELEASE_DIR="target/$TARGET/release"
+ARM64_LIB="$RELEASE_DIR/libabridge_core.a"
 
 echo "Building macOS arm64..."
-cargo build --release -p abridge_core --target aarch64-apple-darwin
+cargo build --release -p abridge_core --target "$TARGET" --lib --bin uniffi-bindgen
 
 mkdir -p "$OUTPUT_DIR/Sources"
 mkdir -p "$OUTPUT_DIR/Headers"
@@ -21,7 +23,8 @@ mkdir -p "$MACOS_LIB_DIR"
 cp "$ARM64_LIB" "$MACOS_LIB_DIR/libabridge_core.a"
 
 echo "Generating Swift bindings..."
-cargo run --release -p abridge_core --bin uniffi-bindgen generate \
+# The target is native on Apple Silicon. A separate cargo run would rebuild for the host.
+"$RELEASE_DIR/uniffi-bindgen" generate \
   --library "$ARM64_LIB" \
   --language swift \
   --out-dir "$OUTPUT_DIR/Sources"
