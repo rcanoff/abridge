@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 200" preserveAspectRatio="none" fill="#fffdf5">
+  <defs>
+    <linearGradient id="mist" x2="0" y2="1">
+      <stop stop-color="#fff" stop-opacity=".86"/>
+      <stop offset="1" stop-color="#fff5de" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="soft"><feGaussianBlur stdDeviation="2.5 1.1"/></filter>
+  </defs>
+  <g fill="url(#mist)" filter="url(#soft)">
+    <path d="M-30 129l51-4q15-9 24-4 22-13 48-5 12-6 28-2 17 2 24 6l41 2 21 3 55 3-112 4-124 6Z"/>
+    <path d="M39 63l48-4q15-10 34-4 11-2 33 4l82 3-39 3-110 1Z"/>
+    <path d="M1070 63l78-5 19-4 23-1q17-8 43-2 18-11 38-3 9-4 22 1l36 2 22 3 34-1 48 7-68 5-153 3Z"/>
+    <path d="M1190 147l43-3 23-4q34-5 50-2l43-4q26-7 47 0l44 3v15l-104 1Z"/>
+  </g>
+</svg>
