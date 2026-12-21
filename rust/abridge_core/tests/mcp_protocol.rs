@@ -1,13 +1,14 @@
 mod support;
 
 use abridge_core::{ProviderConfig, ServerConfig, create_server, start_server, stop_server};
-use serde_json::Value;
+use serde_json::{Value, json};
 use support::mock_provider::MockProviderBridge;
 use support::port::{allocate_test_port, http_post_json};
 
 const TEST_TOKEN: &str = "integration-test-token";
 const APP_VERSION: &str = "1.2.3-4-gabc1234";
 const PROTOCOL_VERSION: &str = "2024-11-05";
+const SKILL_GUIDE: &str = "abridge_get_skill_guide";
 
 fn tool_input_property_items_type(response: &str, tool_name: &str, property: &str) -> Option<String> {
   let envelope: Value = serde_json::from_str(response).ok()?;
@@ -158,7 +159,9 @@ fn mcp_initialize_returns_instructions() {
   assert_eq!(status, 200);
   let envelope: Value = serde_json::from_str(&resp).expect("json");
   let instructions = envelope["result"]["instructions"].as_str().expect("instructions");
-  // This server enables only eventkit.reminders.read: the instructions name only its tools.
+  assert!(instructions.contains(SKILL_GUIDE), "{instructions}");
+  assert!(instructions.contains("once per conversation"), "{instructions}");
+  // Only the Reminders read capability is on.
   assert!(
     instructions.contains("eventkit_reminders_list_reminders"),
     "{instructions}"
@@ -190,6 +193,85 @@ fn mcp_initialize_returns_server_protocol_not_client_echo() {
   assert!(!resp.contains(r#""protocolVersion":"2099-01-01""#));
 }
 
+fn assert_only_skill_guide(resp: &str) {
+  let envelope: Value = serde_json::from_str(resp).expect("json");
+  let tools = envelope["result"]["tools"].as_array().expect("tools");
+  assert_eq!(tools.len(), 1, "{tools:?}");
+  assert_eq!(tools[0]["name"], SKILL_GUIDE);
+}
+
+fn call_skill_guide(port: u16, arguments: Option<Value>) -> (bool, Value) {
+  let mut params = json!({ "name": SKILL_GUIDE });
+  if let Some(arguments) = arguments {
+    params["arguments"] = arguments;
+  }
+  let body = json!({ "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params });
+  let (status, resp) = http_post_json("/mcp", "127.0.0.1", port, &body.to_string(), TEST_TOKEN);
+  assert_eq!(status, 200);
+  let envelope: Value = serde_json::from_str(&resp).expect("json");
+  let result = &envelope["result"];
+  let content = &result["content"][0];
+  assert_eq!(content["type"], "text", "{resp}");
+  let payload = serde_json::from_str(content["text"].as_str().expect("text")).expect("JSON payload");
+  (result["isError"].as_bool().expect("isError"), payload)
+}
+
+#[test]
+fn skill_guide_scopes_topics_to_listed_tools() {
+  let port = allocate_test_port();
+  let mock = MockProviderBridge::new();
+  let config = config_on_port(
+    port,
+    vec!["eventkit.reminders.read".into(), "eventkit.events.read".into()],
+  );
+  let handle = create_server(config, Box::new(mock.clone_for_server())).expect("create_server");
+  start_server(handle.clone()).expect("start");
+  let (overview_error, overview) = call_skill_guide(port, None);
+  let (topic_error, topic) = call_skill_guide(port, Some(json!({ "topic": "reminders" })));
+  stop_server(handle).expect("stop");
+
+  assert_eq!(*mock.call_count.lock().expect("lock"), 0);
+  assert!(!overview_error, "{overview}");
+  let overview = overview["guide"].as_str().expect("overview");
+  assert!(overview.starts_with('#'), "{overview}");
+  assert!(overview.contains("reminders"), "{overview}");
+  assert!(overview.contains("events"), "{overview}");
+  assert!(!overview.contains("vision"), "{overview}");
+  assert!(!topic_error, "{topic}");
+  let guide = topic["guide"].as_str().expect("topic guide");
+  assert!(guide.starts_with('#'), "{guide}");
+  assert!(guide.contains("eventkit_reminders_list_reminders"), "{guide}");
+  assert!(!guide.contains("eventkit_reminders_create_reminder"), "{guide}");
+  assert!(!guide.contains("eventkit_events_"), "{guide}");
+}
+
+#[test]
+fn skill_guide_rejects_unavailable_topics_and_bad_arguments() {
+  let port = allocate_test_port();
+  let mock = MockProviderBridge::new();
+  let config = config_on_port(port, vec!["eventkit.reminders.read".into()]);
+  let handle = create_server(config, Box::new(mock.clone_for_server())).expect("create_server");
+  start_server(handle.clone()).expect("start");
+  let invalid_arguments = |arguments| {
+    let (is_error, payload) = call_skill_guide(port, Some(arguments));
+    assert!(is_error, "{payload}");
+    assert_eq!(payload["code"], "invalid_arguments", "{payload}");
+    payload
+  };
+  for topic in ["events", "unknown"] {
+    let payload = invalid_arguments(json!({ "topic": topic }));
+    let message = payload["message"].as_str().expect("error message");
+    assert!(message.contains("reminders"), "{message}");
+    assert!(!message.contains("events"), "{message}");
+    assert!(!message.contains("vision"), "{message}");
+  }
+  invalid_arguments(json!({ "topic": 1 }));
+  invalid_arguments(json!({ "topic": "reminders", "extra": true }));
+  invalid_arguments(json!([]));
+  stop_server(handle).expect("stop");
+  assert_eq!(*mock.call_count.lock().expect("lock"), 0);
+}
+
 #[test]
 fn mcp_tools_list_filtered_by_capability() {
   let port = allocate_test_port();
@@ -208,16 +290,31 @@ fn mcp_tools_list_filtered_by_capability() {
   assert_eq!(status, 200);
   assert!(resp.contains("eventkit_reminders_list_lists"));
   assert!(resp.contains("eventkit_reminders_list_reminders"));
+  let envelope: Value = serde_json::from_str(&resp).expect("json");
+  let guide = envelope["result"]["tools"]
+    .as_array()
+    .expect("tools")
+    .iter()
+    .find(|tool| tool["name"] == SKILL_GUIDE)
+    .expect("guide");
+  let description = guide["description"].as_str().expect("description");
+  assert!(description.to_ascii_lowercase().contains("first"), "{description}");
 
   let port_empty = allocate_test_port();
   let handle_empty =
     create_server(config_on_port(port_empty, vec![]), Box::new(mock.clone_for_server())).expect("create_server");
   start_server(handle_empty.clone()).expect("start");
   let (status_empty, resp_empty) = http_post_json("/mcp", "127.0.0.1", port_empty, body, TEST_TOKEN);
+  let (is_error, payload) = call_skill_guide(port_empty, Some(json!({})));
   stop_server(handle_empty).expect("stop");
 
   assert_eq!(status_empty, 200);
-  assert!(resp_empty.contains(r#""tools":[]"#));
+  assert_only_skill_guide(&resp_empty);
+  assert!(!is_error, "{payload}");
+  let guide = payload["guide"].as_str().expect("overview");
+  assert!(guide.starts_with('#'), "{guide}");
+  assert!(!guide.contains("reminders"), "{guide}");
+  assert_eq!(*mock.call_count.lock().expect("lock"), 0);
 }
 
 #[test]
@@ -248,9 +345,7 @@ fn mcp_tools_list_excludes_disabled_provider() {
   stop_server(handle).expect("stop");
 
   assert_eq!(status, 200);
-  assert!(resp.contains(r#""tools":[]"#));
-  assert!(!resp.contains("eventkit_reminders_list_lists"));
-  assert!(!resp.contains("eventkit_reminders_list_reminders"));
+  assert_only_skill_guide(&resp);
 }
 
 #[test]

@@ -91,7 +91,7 @@ fn handle_initialize(id: Option<Value>, _params: Value, state: &McpState) -> Res
     return StatusCode::NO_CONTENT.into_response();
   };
 
-  let listed: Vec<&str> = listed_tools(state).iter().map(|tool| tool.name).collect();
+  let listed = listed_tool_names(state);
   let result = serde_json::json!({
     "protocolVersion": PROTOCOL_VERSION,
     "capabilities": { "tools": {} },
@@ -111,11 +111,17 @@ fn handle_initialize(id: Option<Value>, _params: Value, state: &McpState) -> Res
 
 /// The tools `tools/list` advertises for this server's capabilities, providers, and mail accounts.
 fn listed_tools(state: &McpState) -> Vec<&'static ToolDefinition> {
-  tools::tools_for_capabilities(&state.enabled_capabilities)
-    .into_iter()
-    .filter(|tool| tool.name == tools::TOOL_SEARCH_ITEMS || provider_enabled(state, tool.provider))
-    .filter(|tool| tool.provider != "mail" || state.mail.is_some())
-    .collect()
+  let mut tools = tools::tools_for_capabilities(&state.enabled_capabilities);
+  tools.retain(|tool| {
+    (tool.name == tools::TOOL_SEARCH_ITEMS || provider_enabled(state, tool.provider))
+      && (tool.provider != "mail" || state.mail.is_some())
+  });
+  tools.push(&tools::SKILL_GUIDE);
+  tools
+}
+
+fn listed_tool_names(state: &McpState) -> Vec<&'static str> {
+  listed_tools(state).into_iter().map(|tool| tool.name).collect()
 }
 
 fn handle_tools_list(id: Option<Value>, state: &McpState) -> Response {
@@ -167,7 +173,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
          messages.search",
       );
     }
-  } else if !capability_enabled(state, tool.capability) {
+  } else if tool.name != tools::TOOL_GET_SKILL_GUIDE && !capability_enabled(state, tool.capability) {
     record_tool_call(tool.name, false);
     return tool_error_response(
       id,
@@ -176,7 +182,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     );
   }
 
-  if tool.name != tools::TOOL_SEARCH_ITEMS && !provider_enabled(state, tool.provider) {
+  if tool.provider != "abridge" && !provider_enabled(state, tool.provider) {
     record_tool_call(tool.name, false);
     return tool_error_response(
       id,
@@ -199,18 +205,24 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
     }
   };
 
-  if tool.name == tools::TOOL_SEARCH_ITEMS {
-    let enabled = state.enabled_capabilities.clone();
-    let providers = state.enabled_providers.clone();
-    let outcome = cross_search::search(
+  let abridge_outcome = match tool.name {
+    tools::TOOL_GET_SKILL_GUIDE => {
+      let topic = arguments.get("topic").and_then(Value::as_str);
+      let guide = instructions::skill_guide(&listed_tool_names(state), topic);
+      Some(guide.map(|guide| serde_json::json!({ "guide": guide })))
+    }
+    tools::TOOL_SEARCH_ITEMS => Some(cross_search::search(
       &arguments,
-      &enabled,
-      |name| providers.iter().any(|entry| entry.name == name && entry.enabled),
+      &state.enabled_capabilities,
+      |name| provider_enabled(state, name),
       state.provider.as_ref(),
       None,
       None,
       state.mail.as_deref(),
-    );
+    )),
+    _ => None,
+  };
+  if let Some(outcome) = abridge_outcome {
     return match outcome {
       Ok(payload) => {
         record_tool_call(tool.name, true);

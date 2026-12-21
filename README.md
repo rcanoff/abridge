@@ -93,6 +93,8 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 
 ## MCP tools
 
+ABridge asks agents to call `abridge_get_skill_guide` once per conversation before using other tools. The guide lists what's enabled and explains how to search. Pass a `topic` from the overview, such as `"mail"`, for specific workflows. Clients can still call any enabled tool directly.
+
 |Source|What your agent can do|
 |---|---|
 |**Cross-app search**|Search notes, messages, events, reminders, and email together with `abridge_search_items`. Results are ranked by relevance and include matching excerpts.|
@@ -123,7 +125,7 @@ Names follow `<provider>_<domain>_<operation>` (`eventkit_reminders_create_remin
 |Notes|`notes_list_folders`, `notes_list_notes`, `notes_get_note`, `notes_get_attachment`, `notes_search_notes`, `notes_create_note`, `notes_update_note`, `notes_move_note`, `notes_delete_note`, `notes_create_folder`, `notes_delete_folder`|
 |Messages|`messages_list_chats`, `messages_list_messages`, `messages_search_messages`, `messages_get_attachment`, `messages_send_message`|
 |Mail|`mail_list_accounts`, `mail_list_mailboxes`, `mail_list_threads`, `mail_get_thread`, `mail_get_message`, `mail_get_attachment`, `mail_export_messages`, `mail_search_messages`, `mail_create_draft`, `mail_delete_draft`, `mail_send_draft`, `mail_send_message`, `mail_update_messages`, `mail_move_messages`, `mail_delete_messages`|
-|Cross-provider|`abridge_search_items`|
+|ABridge|`abridge_get_skill_guide`, `abridge_search_items`|
 |Diagnostics|`diagnostics_get_usage_log`|
 
 </details>

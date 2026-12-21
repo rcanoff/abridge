@@ -71,6 +71,7 @@ pub const TOOL_NOTES_DELETE_NOTE: &str = "notes_delete_note";
 pub const TOOL_NOTES_CREATE_FOLDER: &str = "notes_create_folder";
 pub const TOOL_NOTES_DELETE_FOLDER: &str = "notes_delete_folder";
 pub const TOOL_SEARCH_ITEMS: &str = "abridge_search_items";
+pub(crate) const TOOL_GET_SKILL_GUIDE: &str = "abridge_get_skill_guide";
 
 macro_rules! notes_markdown {
   () => {
@@ -132,7 +133,17 @@ mod messages;
 pub use mail::*;
 pub use messages::*;
 
-const BASE_TOOLS: [ToolDefinition; 69] = [
+pub(crate) const SKILL_GUIDE: ToolDefinition = ToolDefinition {
+  name: TOOL_GET_SKILL_GUIDE,
+  capability: "",
+  provider: "abridge",
+  operation: "get_skill_guide",
+  description: "CALL THIS FIRST once per conversation, before using other ABridge tools. Call with no arguments \
+                for an overview of enabled topics and shared conventions. Pass a topic from the overview when \
+                you need provider-specific workflows.",
+};
+
+const BASE_TOOLS: [ToolDefinition; 70] = [
   ToolDefinition {
     name: TOOL_LIST_CALENDARS,
     capability: capabilities::EVENTKIT_CALENDARS_READ,
@@ -873,10 +884,11 @@ const BASE_TOOLS: [ToolDefinition; 69] = [
        Absent keys mean null, false, or empty."
     ),
   },
+  SKILL_GUIDE,
 ];
 
-const BASE_AND_MAIL_TOOLS: [ToolDefinition; 84] = concat_tools(BASE_TOOLS, MAIL_TOOLS);
-const ALL_TOOLS: [ToolDefinition; 89] = concat_tools(BASE_AND_MAIL_TOOLS, MESSAGES_TOOLS);
+const BASE_AND_MAIL_TOOLS: [ToolDefinition; 85] = concat_tools(BASE_TOOLS, MAIL_TOOLS);
+const ALL_TOOLS: [ToolDefinition; 90] = concat_tools(BASE_AND_MAIL_TOOLS, MESSAGES_TOOLS);
 
 const fn concat_tools<const A: usize, const B: usize, const C: usize>(
   first: [ToolDefinition; A],
@@ -927,12 +939,10 @@ pub fn tools_for_capabilities(enabled: &[String]) -> Vec<&'static ToolDefinition
   let cross = search_items_enabled(enabled);
   all_tools()
     .iter()
-    .filter(|tool| {
-      if tool.name == TOOL_SEARCH_ITEMS {
-        cross
-      } else {
-        enabled.iter().any(|capability| capability == tool.capability)
-      }
+    .filter(|tool| match tool.name {
+      TOOL_SEARCH_ITEMS => cross,
+      TOOL_GET_SKILL_GUIDE => false,
+      _ => enabled.iter().any(|capability| capability == tool.capability),
     })
     .collect()
 }
@@ -2430,6 +2440,16 @@ pub fn input_schema(tool: &ToolDefinition) -> serde_json::Value {
         }
       },
       "required": ["query"]
+    }),
+    TOOL_GET_SKILL_GUIDE => serde_json::json!({
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "topic": {
+          "type": "string",
+          "description": "Use a topic from the overview. Omit to get the overview."
+        }
+      }
     }),
     _ => mail::input_schema(tool)
       .or_else(|| messages::input_schema(tool))
