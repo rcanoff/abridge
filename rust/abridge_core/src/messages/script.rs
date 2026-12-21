@@ -9,7 +9,8 @@ pub(crate) const SEND_SCRIPT: &str = r#"function run(argv) {
   var sent = 0;
   try {
     var request = JSON.parse(readRequest());
-    var app = Application('Messages');
+    // The name "Messages" can resolve to Messages Assistant Extension instead.
+    var app = Application('com.apple.MobileSMS');
     var target;
     if (request.chat_guid) {
       target = app.chats.byId(request.chat_guid);

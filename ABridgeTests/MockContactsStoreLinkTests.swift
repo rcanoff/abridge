@@ -60,7 +60,7 @@ struct MockContactsStoreLinkTests {
 
     @Test
     @MainActor
-    func linkContactsRejectsSameIdentifier() throws {
+    func linkContactsRejectsSameIdentifier() {
         let store = MockContactsStore()
         let contact = ContactsTestSupport.makeRichContact()
         store.contacts = [contact]

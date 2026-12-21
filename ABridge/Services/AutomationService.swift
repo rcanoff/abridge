@@ -23,7 +23,7 @@ struct AutomationTarget: Sendable, Equatable {
 
     static let messages = AutomationTarget(
         bundleIdentifier: "com.apple.MobileSMS",
-        consentScript: "Application('Messages').accounts.length"
+        consentScript: "Application('com.apple.MobileSMS').accounts.length"
     )
 }
 
