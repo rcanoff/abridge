@@ -32,7 +32,7 @@ struct SettingsWindowView: View {
                         ForEach(SettingsTab.allCases) { tab in
                             if tab == .mcp { Divider().padding(.vertical, 4) }
                             Label(tab.title, systemImage: SettingsDesign.symbol(for: tab))
-                                .badge(tab == .permissions ? issues : 0)
+                                .badge(issues(for: tab))
                                 .tag(tab)
                         }
                     }
@@ -56,8 +56,10 @@ struct SettingsWindowView: View {
         .onDisappear { presentationStore.settingsWindowDidClose() }
     }
 
-    private var issues: Int {
-        ProviderPermissionKind.allCases.count {
+    private func issues(for tab: SettingsTab) -> Int {
+        guard tab == .permissions || tab == .experimental else { return 0 }
+        let apps = tab == .experimental ? ProviderPermissionKind.experimentalApps : ProviderPermissionKind.standardApps
+        return apps.count {
             permissionsStore.summary(for: $0, appStore: appStore, calendarSharingStore: calendarSharingStore)
                 .issue != nil
         }
@@ -82,12 +84,14 @@ struct SettingsWindowView: View {
                                  app: appStore, calendars: calendarSharingStore)
         case .mcp:
             MCPSettingsView(settingsStore: settingsStore, serverStore: serverStore)
-        case .permissions:
+        case .permissions, .experimental:
             PermissionsSettingsView(
                 permissionsStore: permissionsStore, settingsStore: settingsStore,
                 appStore: appStore, calendarSharingStore: calendarSharingStore,
+                page: settingsStore.selectedTab == .experimental ? .experimental : .permissions,
                 focusedProvider: settingsStore.focusedProvider, openMail: { settingsStore.selectedTab = .mail }
             )
+            .id(settingsStore.selectedTab)
         case .mail:
             MailSettingsView(mailAccountsStore: mailAccountsStore, settingsStore: settingsStore,
                              permissionsStore: permissionsStore, serverStore: serverStore)

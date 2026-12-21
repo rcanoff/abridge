@@ -8,6 +8,7 @@ struct AppSettingsMessagesTests {
     @MainActor
     func serverEnabledMCPCapabilityIDsFollowsMessagesGate() throws {
         let appSettings = try isolatedSettings("AppSettingsMessagesTests.messagesServerGating")
+        appSettings.experimentalFeaturesEnabled = true
         appSettings.saveCapabilityIDs(Set(CapabilityCatalog.messagesCapabilities.map(\.id)))
 
         let enabled = appSettings.enabledMessagesCapabilityIDs
@@ -34,6 +35,7 @@ struct AppSettingsMessagesTests {
     @MainActor
     func notesAndMessagesAutomationGateEachAppSeparately() throws {
         let appSettings = try isolatedSettings("AppSettingsMessagesTests.separateAutomation")
+        appSettings.experimentalFeaturesEnabled = true
         appSettings.saveCapabilityIDs(
             Set((CapabilityCatalog.notesCapabilities + CapabilityCatalog.messagesCapabilities).map(\.id))
         )

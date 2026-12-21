@@ -11,7 +11,7 @@ struct DiagnosticsSettingsView: View {
 
     var body: some View {
         let entries = filter.entries(in: settingsStore.usageAuditEntries)
-        Form {
+        SettingsForm {
             Section {
                 Toggle("Record activity", isOn: Binding(
                     get: { settingsStore.appSettings.usageLoggingEnabled },
@@ -28,6 +28,7 @@ struct DiagnosticsSettingsView: View {
                 if entries.isEmpty {
                     ContentUnavailableView("No matching activity", systemImage: "waveform.path.ecg",
                                            description: Text("Try another filter or connect an agent."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 ForEach(entries.enumerated(), id: \.offset) { _, entry in
                     Button { selected = entry } label: {
@@ -55,7 +56,6 @@ struct DiagnosticsSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .toolbar {
             Button("Refresh", systemImage: "arrow.clockwise") {
                 Task { await settingsStore.refreshUsageAuditEntries() }

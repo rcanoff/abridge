@@ -28,6 +28,7 @@ final class AppStore {
     private let fullDiskAccessService: any FullDiskAccessChecking
     private let notesAutomationService: any AutomationChecking
     private let messagesAutomationService: any AutomationChecking
+    private let experimentalFeaturesEnabled: () -> Bool
     private let urlOpener: any URLOpening
 
     /// True when any OS-backed permission can still show a system prompt (`notDetermined` / `unknown`).
@@ -36,8 +37,11 @@ final class AppStore {
             || Self.isStillRequestable(calendarPermissionStatus)
             || Self.isStillRequestable(contactsPermissionStatus)
             || Self.isStillRequestable(locationPermissionStatus)
-            || Self.isStillRequestable(notesAutomationStatus)
-            || Self.isStillRequestable(messagesAutomationStatus)
+            || (experimentalFeaturesEnabled() && hasPendingAutomation)
+    }
+
+    private var hasPendingAutomation: Bool {
+        Self.isStillRequestable(notesAutomationStatus) || Self.isStillRequestable(messagesAutomationStatus)
     }
 
     /// True while any single or batch OS access request is in flight.
@@ -61,6 +65,7 @@ final class AppStore {
         fullDiskAccessService: any FullDiskAccessChecking,
         notesAutomationService: any AutomationChecking,
         messagesAutomationService: any AutomationChecking,
+        experimentalFeaturesEnabled: @escaping () -> Bool,
         urlOpener: any URLOpening = NSWorkspace.shared
     ) {
         self.permissionService = permissionService
@@ -70,6 +75,7 @@ final class AppStore {
         self.fullDiskAccessService = fullDiskAccessService
         self.notesAutomationService = notesAutomationService
         self.messagesAutomationService = messagesAutomationService
+        self.experimentalFeaturesEnabled = experimentalFeaturesEnabled
         self.urlOpener = urlOpener
     }
 
@@ -79,9 +85,10 @@ final class AppStore {
         calendarPermissionStatus = eventsPermissionService.currentStatus()
         contactsPermissionStatus = contactsPermissionService.currentStatus()
         locationPermissionStatus = locationPermissionService.currentStatus()
-        fullDiskAccessStatus = fullDiskAccessService.currentStatus()
-        notesAutomationStatus = notesAutomationService.currentStatus()
-        messagesAutomationStatus = messagesAutomationService.currentStatus()
+        let experimental = experimentalFeaturesEnabled()
+        fullDiskAccessStatus = experimental ? fullDiskAccessService.currentStatus() : .unknown
+        notesAutomationStatus = experimental ? notesAutomationService.currentStatus() : .unknown
+        messagesAutomationStatus = experimental ? messagesAutomationService.currentStatus() : .unknown
     }
 
     func refreshCalendarStatus() {
@@ -184,6 +191,7 @@ final class AppStore {
         if await failedPendingRequest(Self.isStillRequestable(locationPermissionStatus), requestLocationAccess) {
             return
         }
+        guard experimentalFeaturesEnabled() else { return }
         if await failedPendingRequest(Self.isStillRequestable(notesAutomationStatus), requestNotesAutomationAccess) {
             return
         }
@@ -283,19 +291,21 @@ extension AppStore {
     }
 
     func refreshNotesStatus() {
+        guard experimentalFeaturesEnabled() else { return }
         lastError = nil
         fullDiskAccessStatus = fullDiskAccessService.currentStatus()
         notesAutomationStatus = notesAutomationService.currentStatus()
     }
 
     func refreshMessagesStatus() {
+        guard experimentalFeaturesEnabled() else { return }
         lastError = nil
         fullDiskAccessStatus = fullDiskAccessService.currentStatus()
         messagesAutomationStatus = messagesAutomationService.currentStatus()
     }
 
     func requestNotesAutomationAccess() async {
-        guard !isRequestingNotesAutomation else { return }
+        guard experimentalFeaturesEnabled(), !isRequestingNotesAutomation else { return }
 
         isRequestingNotesAutomation = true
         lastError = nil
@@ -311,7 +321,7 @@ extension AppStore {
     }
 
     func requestMessagesAutomationAccess() async {
-        guard !isRequestingMessagesAutomation else { return }
+        guard experimentalFeaturesEnabled(), !isRequestingMessagesAutomation else { return }
 
         isRequestingMessagesAutomation = true
         lastError = nil

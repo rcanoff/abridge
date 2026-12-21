@@ -31,11 +31,11 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
             locationPermissionService: locationPermissionService,
             fullDiskAccessService: fullDiskAccessService,
             notesAutomationService: notesAutomationService,
-            messagesAutomationService: messagesAutomationService
+            messagesAutomationService: messagesAutomationService,
+            experimentalFeaturesEnabled: { appSettings.experimentalFeaturesEnabled }
         )
         let settingsStore = SettingsStore(
-            appSettings: appSettings,
-            serverStore: serverStore,
+            appSettings: appSettings, serverStore: serverStore,
             permissionService: permissionService,
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,

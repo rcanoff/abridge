@@ -17,7 +17,7 @@ final class PermissionsStore {
     }
 
     var checkedCapabilityIDs: Set<String> {
-        appSettings.savedCapabilityIDs
+        appSettings.activeCapabilityIDs
     }
 
     var savedCapabilityIDs: Set<String> {
@@ -144,7 +144,7 @@ final class PermissionsStore {
         guard let capability = capabilities.first(where: { $0.id == capabilityID && $0.shipped }) else {
             return nil
         }
-        return gate.shouldSend(
+        return appSettings.experimentalFeaturesEnabled && gate.shouldSend(
             capabilityID: capability.capabilityID,
             fullDiskAccessGranted: grant.fullDiskAccessGranted,
             automationDenied: !grant.automationAllowsWrite
@@ -160,7 +160,7 @@ final class PermissionsStore {
     }
 
     func defaultOnCapabilityIDs(for kind: ProviderPermissionKind) -> [String] {
-        kind.shippedCapabilities.filter(\.isReadOnly).map(\.id)
+        kind.shippedCapabilities.filter { CapabilityCatalog.defaultCapabilityIDs.contains($0.capabilityID) }.map(\.id)
     }
 
     func checkedShippedCount(for kind: ProviderPermissionKind) -> Int {
@@ -191,12 +191,27 @@ final class PermissionsStore {
         }
     }
 
-    func applyReadOnlyPreset() {
+    func toolsToAdd(for kind: ProviderPermissionKind) -> [CapabilityDefinition] {
+        let selected = checkedCapabilityIDs
+        let tools = kind.shippedCapabilities
+        guard tools.contains(where: { selected.contains($0.id) }) else { return [] }
+        return tools.filter { !selected.contains($0.id) }
+    }
+
+    func applyFullAccessPreset(for providers: [ProviderPermissionKind]) {
+        var updated = checkedCapabilityIDs
+        for kind in providers {
+            updated.formUnion(toolsToAdd(for: kind).lazy.map(\.id))
+        }
+        appSettings.saveCapabilityIDs(updated)
+    }
+
+    func applyReadOnlyPreset(for providers: [ProviderPermissionKind]) {
         var paused = appSettings.pausedCapabilityIDs
-        var allowed = Set<String>()
-        for kind in ProviderPermissionKind.allCases {
-            let safe = defaultOnCapabilityIDs(for: kind)
-            allowed.formUnion(safe)
+        var updated = checkedCapabilityIDs
+        for kind in providers {
+            let safe = kind.shippedCapabilities.filter(\.isReadOnly).map(\.id)
+            updated.subtract(kind.shippedCapabilities.lazy.filter { !$0.isReadOnly }.map(\.id))
             if let choices = paused[kind.id] {
                 paused[kind.id] = choices.filter(safe.contains)
             } else if checkedShippedCount(for: kind) > 0, checkedCapabilityIDs.isDisjoint(with: safe) {
@@ -205,7 +220,7 @@ final class PermissionsStore {
             }
         }
         appSettings.pausedCapabilityIDs = paused
-        appSettings.saveCapabilityIDs(checkedCapabilityIDs.intersection(allowed))
+        appSettings.saveCapabilityIDs(updated)
     }
 
     private func restoredSelection(for kind: ProviderPermissionKind) -> Set<String> {
@@ -216,6 +231,7 @@ final class PermissionsStore {
     }
 
     private func saveSelection(_ selected: Set<String>, enabled: Bool, for kind: ProviderPermissionKind) {
+        guard !kind.isExperimental || appSettings.experimentalFeaturesEnabled else { return }
         var updated = checkedCapabilityIDs.subtracting(shippedCapabilityIDs(for: kind))
         if enabled {
             updated.formUnion(selected)
@@ -228,15 +244,17 @@ final class PermissionsStore {
         for kind: ProviderPermissionKind,
         calendarSharingStore: CalendarSharingStore,
         enabling: Bool = false,
-        readOnlySetup: Bool = false
+        fullAccessForNewApps: Bool = false
     ) -> ProviderPermissionDraft {
-        let active = checkedCapabilityIDs.intersection(shippedCapabilityIDs(for: kind))
-        var selection = active.isEmpty ? restoredSelection(for: kind) : active
-        if readOnlySetup {
-            selection.formIntersection(defaultOnCapabilityIDs(for: kind))
-        }
+        let shipped = shippedCapabilityIDs(for: kind)
+        let active = checkedCapabilityIDs.intersection(shipped)
         let scope = kind.calendarSharingKind.flatMap { calendarSharingStore.sharedIdentifiers(for: $0) }
         let configured = !active.isEmpty || appSettings.pausedCapabilityIDs[kind.id] != nil
+        let selection = if fullAccessForNewApps, !configured {
+            Set(shipped)
+        } else {
+            active.isEmpty ? restoredSelection(for: kind) : active
+        }
         return ProviderPermissionDraft(
             kind: kind,
             enabled: enabling || !active.isEmpty,

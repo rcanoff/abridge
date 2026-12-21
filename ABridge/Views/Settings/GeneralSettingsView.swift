@@ -6,17 +6,21 @@ struct GeneralSettingsView: View {
     let updater: SparkleUpdaterService
 
     var body: some View {
-        Form {
+        SettingsForm {
             Section {
                 Toggle("Launch at login", isOn: Binding(
                     get: { settingsStore.appSettings.launchAtLogin },
                     set: { enabled in Task { await settingsStore.applyLaunchAtLoginChange(enabled) } }
                 ))
-                Picker("Show ABridge in", selection: Binding(
-                    get: { presentationStore.appSettings.appIconMode },
-                    set: { presentationStore.setAppIconMode($0) }
-                )) {
-                    ForEach(AppIconMode.allCases) { mode in Text(mode.title).tag(mode) }
+                LabeledContent("Show ABridge in") {
+                    Picker("Show ABridge in", selection: Binding(
+                        get: { presentationStore.appSettings.appIconMode },
+                        set: { presentationStore.setAppIconMode($0) }
+                    )) {
+                        ForEach(AppIconMode.allCases) { mode in Text(mode.title).tag(mode) }
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 }
             } header: {
                 Text("Startup")
@@ -50,7 +54,6 @@ struct GeneralSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
     }
 
     private var version: String {

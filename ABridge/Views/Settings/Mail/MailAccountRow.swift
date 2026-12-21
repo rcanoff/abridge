@@ -79,7 +79,6 @@ struct MailAccountRow: View {
             }
         }
         .id(account.id)
-        .toggleStyle(.switch)
         .disabled(isBusy)
     }
 

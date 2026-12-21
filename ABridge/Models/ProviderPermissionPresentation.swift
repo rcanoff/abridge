@@ -11,6 +11,13 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
     case corelocation
     case vision
 
+    static let experimentalApps: [Self] = [.messages, .notes]
+    static let standardApps = allCases.filter { !$0.isExperimental }
+
+    var isExperimental: Bool {
+        Self.experimentalApps.contains(self)
+    }
+
     var id: String {
         rawValue
     }
@@ -88,6 +95,14 @@ struct ProviderPermissionDraft: Identifiable {
         !enabled || (!selectedIDs.isEmpty && (kind.calendarSharingKind == nil || sharesAll || !calendarIDs.isEmpty))
     }
 
+    mutating func allowFullAccess() {
+        selectedIDs = Set(kind.shippedCapabilities.lazy.map(\.id))
+    }
+
+    mutating func allowActions() {
+        selectedIDs.formUnion(kind.shippedCapabilities.lazy.filter { !$0.isReadOnly }.map(\.id))
+    }
+
     mutating func restrictToReadOnly() {
         selectedIDs.formIntersection(kind.shippedCapabilities.filter(\.isReadOnly).map(\.id))
         if selectedIDs.isEmpty { enabled = false }
@@ -147,11 +162,19 @@ extension PermissionsStore {
 
     private func detail(for kind: ProviderPermissionKind, available: [CapabilityDefinition], partial: Bool) -> String {
         guard !available.isEmpty else { return "No tools available" }
-        if kind == .vision { return available.map(\.label).formatted() }
+        if kind == .vision { return "Read-only · " + available.map(\.label).formatted() }
         if partial, kind == .messages || kind == .notes {
             return available.contains { $0.capabilityID.hasSuffix(".read") } ? "Reading works" : "Search works"
         }
         guard available.contains(where: { !$0.isReadOnly }) else { return "Read-only" }
+        if available.count == kind.shippedCapabilities.count {
+            switch kind {
+            case .messages: return "Read, search and send"
+            case .mapkit: return "Read and open navigation"
+            case .reminders, .calendarsAndEvents, .contacts, .notes: return "Full access"
+            case .mail, .corelocation, .vision: break
+            }
+        }
         return available.map { $0.toolTitle(in: kind) }.formatted()
     }
 }

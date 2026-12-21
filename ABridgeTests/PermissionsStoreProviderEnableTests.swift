@@ -15,6 +15,7 @@ struct PermissionsStoreProviderEnableTests {
     @MainActor
     func newProvidersPublishOnlyExplicitReadTools() throws {
         let (store, _) = try makeStore(suite: "PermissionsStoreProviderEnable.defaults")
+        store.appSettings.experimentalFeaturesEnabled = true
         for kind in ProviderPermissionKind.allCases {
             store.setProviderEnabled(true, for: kind)
         }
@@ -27,16 +28,25 @@ struct PermissionsStoreProviderEnableTests {
 
     @Test
     @MainActor
-    func pauseOnUpgradeRestoresOnlyChosenToolsAfterRelaunch() throws {
+    func upgradeRequiresOptInAndPreservesPreviousChoicesAcrossRelaunch() throws {
         let (_, defaults) = try makeStore(suite: "PermissionsStoreProviderEnable.upgrade")
-        defaults.set(["messages-send", "messages-search", "contacts-read"], forKey: "savedCapabilityIDs")
+        defaults.set(["messages-send", "messages-search", "notes-edit", "contacts-read"], forKey: "savedCapabilityIDs")
         let store = PermissionsStore(appSettings: AppSettings(defaults: defaults))
+        #expect(!store.appSettings.experimentalFeaturesEnabled)
+        #expect(store.checkedCapabilityIDs == ["contacts-read"])
+        store.applyFullAccessPreset(for: ProviderPermissionKind.standardApps)
+        #expect(!store.requiresAppleMessagesAccess)
+        #expect(!store.requiresAppleNotesAccess)
+        store.applyReadOnlyPreset(for: ProviderPermissionKind.standardApps)
+        store.appSettings.experimentalFeaturesEnabled = true
+        #expect(store.appSettings.enabledNotesCapabilityIDs == ["notes.edit"])
         #expect(store.requiresAppleMessagesWriteAccess)
         store.setProviderEnabled(false, for: .messages)
         store.setProviderEnabled(false, for: .messages)
         let settings = AppSettings(defaults: defaults)
+        #expect(settings.experimentalFeaturesEnabled)
         #expect(settings.enabledMessagesCapabilityIDs.isEmpty)
-        #expect(settings.enabledContactsCapabilityIDs == ["contacts.read"])
+        #expect(Set(settings.enabledContactsCapabilityIDs) == ["contacts.read", "contacts.search"])
         let relaunched = PermissionsStore(appSettings: settings)
         relaunched.setProviderEnabled(true, for: .messages)
         relaunched.setProviderEnabled(true, for: .messages)
@@ -48,34 +58,147 @@ struct PermissionsStoreProviderEnableTests {
     func presetNarrowsActiveAndPausedAppsWithoutAddingReads() throws {
         let (_, defaults) = try makeStore(suite: "PermissionsStoreProviderEnable.preset")
         let settings = AppSettings(defaults: defaults)
+        settings.experimentalFeaturesEnabled = true
         settings.saveCapabilityIDs([
             "events-search", "calendars-delete", "messages-send", "messages-search", "vision-text", "mail-send",
         ])
         let store = PermissionsStore(appSettings: settings)
         store.setProviderEnabled(false, for: .messages)
         store.setProviderEnabled(false, for: .vision)
-        store.applyReadOnlyPreset()
+        store.applyReadOnlyPreset(for: ProviderPermissionKind.allCases)
         #expect(store.savedCapabilityIDs == ["events-search"])
 
         let relaunched = PermissionsStore(appSettings: AppSettings(defaults: defaults))
         relaunched.setProviderEnabled(true, for: .messages)
         relaunched.setProviderEnabled(true, for: .vision)
         relaunched.setProviderEnabled(true, for: .mail)
-        #expect(relaunched.savedCapabilityIDs == ["events-search", "messages-search"])
+        #expect(relaunched.savedCapabilityIDs == ["events-search", "messages-search", "vision-text"])
     }
 
     @Test
     @MainActor
-    func editingPausedToolsAndRestrictingDuringSetupCannotPublishWrites() throws {
+    func fullAccessAddsOnlyMissingToolsForEnabledAppsAndPreservesScope() throws {
+        let suite = "PermissionsStoreProviderEnable.\(UUID().uuidString)"
+        let (store, defaults) = try makeStore(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        sharing.setSharedIdentifiers(["work"], for: .eventCalendars)
+        store.appSettings.experimentalFeaturesEnabled = true
+        store.appSettings.saveCapabilityIDs(["messages-search", "events-read", "notes-search"])
+        store.setProviderEnabled(false, for: .notes)
+
+        #expect(Set(store.toolsToAdd(for: .messages).map(\.id)) == ["messages-read", "messages-send"])
+        #expect(store.toolsToAdd(for: .notes).isEmpty)
+        #expect(store.toolsToAdd(for: .contacts).isEmpty)
+        store.applyFullAccessPreset(for: ProviderPermissionKind.standardApps)
+        #expect(!store.requiresAppleMessagesWriteAccess)
+        store.applyFullAccessPreset(for: ProviderPermissionKind.experimentalApps)
+
+        let relaunched = PermissionsStore(appSettings: AppSettings(defaults: defaults))
+        #expect(relaunched.requiresAppleMessagesWriteAccess)
+        #expect(relaunched.savedCapabilityIDs.contains("calendars-delete"))
+        #expect(relaunched.savedCapabilityIDs.contains("events-search"))
+        #expect(relaunched.toolsToAdd(for: .messages).isEmpty)
+        #expect(relaunched.checkedShippedCount(for: .notes) == 0)
+        #expect(relaunched.checkedShippedCount(for: .contacts) == 0)
+        #expect(sharing.sharedIdentifiers(for: .eventCalendars) == ["work"])
+        relaunched.setProviderEnabled(true, for: .notes)
+        #expect(relaunched.appSettings.enabledNotesCapabilityIDs == ["notes.search"])
+        relaunched.applyReadOnlyPreset(for: ProviderPermissionKind.experimentalApps)
+        #expect(relaunched.savedCapabilityIDs.contains("calendars-delete"))
+        #expect(relaunched.requiresAppleMessagesWriteAccess == false)
+        #expect(Set(relaunched.appSettings.enabledMessagesCapabilityIDs) == ["messages.read", "messages.search"])
+    }
+
+    @Test
+    @MainActor
+    func editingFullAccessDoesNotEnableAPausedAppOrPublishBeforeSave() throws {
+        let suite = "PermissionsStoreProviderEnable.\(UUID().uuidString)"
+        let (store, defaults) = try makeStore(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        store.appSettings.experimentalFeaturesEnabled = true
+        var draft = store.draft(for: .messages, calendarSharingStore: sharing)
+        draft.allowFullAccess()
+        #expect(draft.selectedIDs == ["messages-read", "messages-search", "messages-send"])
+        #expect(draft.enabled == false)
+        store.save(draft, calendarSharingStore: sharing)
+        #expect(store.savedCapabilityIDs.isEmpty)
+
+        var active = store.draft(for: .messages, calendarSharingStore: sharing, enabling: true)
+        active.restrictToReadOnly()
+        store.save(active, calendarSharingStore: sharing)
+        active.allowFullAccess()
+        #expect(store.requiresAppleMessagesWriteAccess == false)
+        store.save(active, calendarSharingStore: sharing)
+        #expect(store.requiresAppleMessagesWriteAccess)
+    }
+
+    @Test
+    @MainActor
+    func setupFullAccessRespectsScopeAndDoesNotOverwritePriorChoices() throws {
         let (store, defaults) = try makeStore(suite: "PermissionsStoreProviderEnable.setup")
         let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
-        var editor = store.draft(for: .notes, calendarSharingStore: sharing)
-        editor.selectedIDs = ["notes-edit", "notes-search"]
-        store.save(editor, calendarSharingStore: sharing)
-        #expect(store.savedCapabilityIDs.isEmpty)
-        let setup = store.draft(for: .notes, calendarSharingStore: sharing, enabling: true, readOnlySetup: true)
-        store.save(setup, calendarSharingStore: sharing)
-        #expect(store.savedCapabilityIDs == ["notes-search"])
+        let basic = store.draft(for: .calendarsAndEvents, calendarSharingStore: sharing, enabling: true)
+        #expect(basic.selectedIDs == ["calendars-read", "events-read", "events-search"])
+        var full = store.draft(
+            for: .calendarsAndEvents, calendarSharingStore: sharing, enabling: true, fullAccessForNewApps: true
+        )
+        #expect(full.selectedIDs.contains("events-delete"))
+        #expect(!full.selectedIDs.contains("events-invitations"))
+        #expect(!full.canSave)
+        store.save(full, calendarSharingStore: sharing)
+        #expect(store.checkedCapabilityIDs.isEmpty)
+        full.calendarIDs = ["work"]
+        store.save(full, calendarSharingStore: sharing)
+        #expect(store.checkedCapabilityIDs.contains("events-delete"))
+        #expect(sharing.sharedIdentifiers(for: .eventCalendars) == ["work"])
+
+        store.setChecked(true, for: "vision-text")
+        store.setProviderEnabled(false, for: .vision)
+        let restored = store.draft(
+            for: .vision, calendarSharingStore: sharing, enabling: true, fullAccessForNewApps: true
+        )
+        #expect(restored.selectedIDs == ["vision-text"])
+    }
+
+    @Test(arguments: ProviderPermissionKind.allCases)
+    @MainActor
+    func readOnlyKeepsAnalysisAndRemovesActionsWithoutAddingTools(kind: ProviderPermissionKind) throws {
+        let suite = "PermissionsStoreProviderEnable.\(UUID().uuidString)"
+        let (store, defaults) = try makeStore(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        store.appSettings.experimentalFeaturesEnabled = true
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        var draft = store.draft(for: kind, calendarSharingStore: sharing, enabling: true)
+        let initial = draft.selectedIDs
+        draft.allowFullAccess()
+        draft.restrictToReadOnly()
+        if kind == .vision {
+            #expect(initial == ["vision-barcodes"])
+            #expect(draft.selectedIDs == ["vision-text", "vision-document", "vision-faces", "vision-barcodes"])
+        } else {
+            #expect(draft.selectedIDs == initial)
+        }
+        #expect(store.checkedCapabilityIDs.isEmpty)
+    }
+
+    @Test(arguments: [ProviderPermissionKind.messages, .mapkit])
+    @MainActor
+    func actionShortcutDoesNotRestoreOtherReads(kind: ProviderPermissionKind) throws {
+        let suite = "PermissionsStoreProviderEnable.\(UUID().uuidString)"
+        let (store, defaults) = try makeStore(suite: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        store.appSettings.experimentalFeaturesEnabled = true
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        var draft = store.draft(for: kind, calendarSharingStore: sharing, enabling: true)
+        let read = kind == .messages ? "messages-search" : "mapkit-search"
+        let action = kind == .messages ? "messages-send" : "mapkit-navigation"
+        draft.selectedIDs = [read]
+        draft.allowActions()
+        #expect(draft.selectedIDs == [read, action])
+        draft.restrictToReadOnly()
+        #expect(draft.selectedIDs == [read])
     }
 
     @Test

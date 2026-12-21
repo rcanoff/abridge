@@ -15,7 +15,7 @@ struct MailSettingsView: View {
     var body: some View {
         let issues = MailAccountValidation(mailAccountsStore.accounts).issues
         let enabled = permissionsStore.appSettings.enabledMailCapabilityIDs
-        Form {
+        SettingsForm {
             Section {
                 permissionsLine
             } footer: {
@@ -28,6 +28,7 @@ struct MailSettingsView: View {
                         "No accounts yet", systemImage: "envelope",
                         description: Text("Add an iCloud, Gmail or IMAP account. New accounts start read-only.")
                     )
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
 
@@ -47,7 +48,6 @@ struct MailSettingsView: View {
                 }
             }
         }
-        .formStyle(.grouped)
         .navigationTitle("Mail")
         .toolbar {
             ToolbarItem(placement: .primaryAction) {

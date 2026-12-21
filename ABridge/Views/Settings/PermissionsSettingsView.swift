@@ -1,37 +1,33 @@
 import SwiftUI
 
 struct PermissionsSettingsView: View {
+    enum Page {
+        case permissions, experimental, setup
+    }
+
     let permissionsStore: PermissionsStore
     let settingsStore: SettingsStore
     let appStore: AppStore
     let calendarSharingStore: CalendarSharingStore
-    let focusedProvider: ProviderPermissionKind?
-    let readOnlySetup: Bool
-    let openMail: (() -> Void)?
+    let page: Page
+    var focusedProvider: ProviderPermissionKind?
+    var openMail: (() -> Void)?
 
     @State private var editor: ProviderPermissionDraft?
-    @State private var showingPreset = false
+    @State private var preset: PermissionPreset?
+    @State private var fullAccessForNewApps = false
 
-    init(
-        permissionsStore: PermissionsStore,
-        settingsStore: SettingsStore,
-        appStore: AppStore,
-        calendarSharingStore: CalendarSharingStore,
-        focusedProvider: ProviderPermissionKind? = nil,
-        readOnlySetup: Bool = false,
-        openMail: (() -> Void)? = nil
-    ) {
-        self.permissionsStore = permissionsStore
-        self.settingsStore = settingsStore
-        self.appStore = appStore
-        self.calendarSharingStore = calendarSharingStore
-        self.focusedProvider = focusedProvider
-        self.readOnlySetup = readOnlySetup
-        self.openMail = openMail
+    private var experimentalEnabled: Bool {
+        permissionsStore.appSettings.experimentalFeaturesEnabled
     }
 
     private var providers: [ProviderPermissionKind] {
-        readOnlySetup ? ProviderPermissionKind.allCases.filter { $0 != .mail } : ProviderPermissionKind.allCases
+        switch page {
+        case .permissions: ProviderPermissionKind.standardApps
+        case .experimental: experimentalEnabled ? ProviderPermissionKind.experimentalApps : []
+        case .setup:
+            ProviderPermissionKind.allCases.filter { $0 != .mail && (!$0.isExperimental || experimentalEnabled) }
+        }
     }
 
     private var enabledCount: Int {
@@ -39,38 +35,41 @@ struct PermissionsSettingsView: View {
     }
 
     var body: some View {
-        Form {
-            if !readOnlySetup {
-                HStack {
-                    Text("Choose what agents can use. Turning off an app keeps its settings for next time.")
-                        .foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Use read-only", systemImage: "lock.shield") { showingPreset = true }
+        SettingsForm {
+            if page != .permissions {
+                Section {
+                    if page == .setup { accessPicker }
+                    experimentalToggle
                 }
             }
-            Section {
-                ForEach(providers) { kind in
-                    PermissionAppRow(
-                        kind: kind,
-                        summary: permissionsStore.summary(
-                            for: kind, appStore: appStore, calendarSharingStore: calendarSharingStore
-                        ),
-                        readOnlySetup: readOnlySetup,
-                        edit: { editor = draft(for: kind) },
-                        toggle: { toggle($0, for: kind) }
-                    )
-                }
-            } header: {
-                Text("Apps · \(enabledCount) enabled")
-            } footer: {
-                if readOnlySetup {
-                    Text("Only read-only tools are available during setup. Add Mail accounts in Settings later.")
-                } else {
-                    Text("New apps start with read-only tools. Open an app to change its tools or review macOS access.")
+            if !providers.isEmpty {
+                Section {
+                    ForEach(providers) { kind in
+                        PermissionAppRow(
+                            kind: kind,
+                            summary: permissionsStore.summary(
+                                for: kind, appStore: appStore, calendarSharingStore: calendarSharingStore
+                            ),
+                            onboarding: page == .setup,
+                            edit: { editor = draft(for: kind, enabling: page == .setup) },
+                            toggle: { toggle($0, for: kind) }
+                        )
+                    }
+                } header: {
+                    HStack {
+                        Text("Apps · \(enabledCount) enabled")
+                        Spacer()
+                        if page != .setup { presetButtons }
+                    }
+                } footer: {
+                    if page == .setup {
+                        Text("Add Mail accounts in Settings after setup.")
+                    } else {
+                        Text("New apps start read-only. Turning off an app saves its tools for next time.")
+                    }
                 }
             }
         }
-        .formStyle(.grouped)
         .onChange(of: focusedProvider, initial: true) { _, kind in
             if let kind, providers.contains(kind) { editor = draft(for: kind) }
         }
@@ -80,14 +79,70 @@ struct PermissionsSettingsView: View {
                 permissionsStore: permissionsStore,
                 appStore: appStore,
                 calendarSharingStore: calendarSharingStore,
-                readOnlySetup: readOnlySetup,
                 openMail: openMail,
                 applyLatest: applyLatest
             )
         }
-        .sheet(isPresented: $showingPreset) {
-            ReadOnlyPresetSheet(permissionsStore: permissionsStore, applyLatest: applyLatest)
+        .sheet(item: $preset) { preset in
+            PermissionPresetSheet(preset: preset, providers: providers, permissionsStore: permissionsStore,
+                                  applyLatest: applyLatest)
         }
+    }
+
+    private var accessPicker: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Access for new apps").font(.headline)
+                Text("Full access includes all tools, even deleting or sending where supported.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Picker("Access for new apps", selection: $fullAccessForNewApps) {
+                Text("Read-only").tag(false)
+                Text("Full access").tag(true)
+            }
+            .labelsHidden()
+            .pickerStyle(.segmented)
+            .fixedSize()
+        }
+    }
+
+    private var experimentalToggle: some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 3) {
+                Label("Allow experimental features", systemImage: "flask").font(.headline)
+                Text("Messages and Notes require Full Disk Access. Changes and sending also need Automation.")
+                    .font(.callout).foregroundStyle(.secondary)
+                if !experimentalEnabled {
+                    ForEach(ProviderPermissionKind.experimentalApps) { kind in
+                        let tools = kind.shippedCapabilities.filter {
+                            permissionsStore.savedCapabilityIDs.contains($0.id)
+                        }
+                        if !tools.isEmpty {
+                            Text("Will resume \(kind.title): \(tools.map(\.label).formatted())")
+                                .font(.callout).foregroundStyle(.orange)
+                        }
+                    }
+                }
+            }
+            Spacer()
+            Toggle("Allow experimental features", isOn: Binding(get: { experimentalEnabled }, set: { enabled in
+                permissionsStore.appSettings.experimentalFeaturesEnabled = enabled
+                appStore.refreshStatus()
+                applyLatest()
+            }))
+            .toggleStyle(.switch)
+            .labelsHidden()
+        }
+    }
+
+    @ViewBuilder private var presetButtons: some View {
+        let additions = providers.flatMap { permissionsStore.toolsToAdd(for: $0) }
+        Button("Use read-only", systemImage: "lock.shield") { preset = .readOnly }
+            .disabled(providers.allSatisfy { permissionsStore.optionalTools(for: $0).isEmpty })
+        let action = PermissionPreset.additions(for: additions)
+        Button(action.title, systemImage: action.symbol) { preset = action }
+            .disabled(additions.isEmpty)
     }
 
     private func draft(for kind: ProviderPermissionKind, enabling: Bool = false) -> ProviderPermissionDraft {
@@ -95,7 +150,7 @@ struct PermissionsSettingsView: View {
             for: kind,
             calendarSharingStore: calendarSharingStore,
             enabling: enabling,
-            readOnlySetup: readOnlySetup
+            fullAccessForNewApps: fullAccessForNewApps
         )
     }
 
@@ -122,54 +177,96 @@ struct PermissionsSettingsView: View {
     }
 }
 
-private struct ReadOnlyPresetSheet: View {
+private enum PermissionPreset: Identifiable {
+    case readOnly, fullAccess, allTools
+
+    static func additions(for tools: [CapabilityDefinition]) -> Self {
+        let changesData = tools.contains {
+            !$0.isReadOnly && $0.capabilityID != "mapkit.navigation" && $0.capabilityID != "messages.send"
+        }
+        return changesData ? .fullAccess : .allTools
+    }
+
+    var title: String {
+        switch self {
+        case .readOnly: "Use read-only"
+        case .fullAccess: "Allow full access"
+        case .allTools: "Enable all tools"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .readOnly: "lock.shield"
+        case .fullAccess: "lock.open"
+        case .allTools: "checklist"
+        }
+    }
+
+    var id: Self {
+        self
+    }
+}
+
+private struct PermissionPresetSheet: View {
     @Environment(\.dismiss) private var dismiss
+    let preset: PermissionPreset
+    let providers: [ProviderPermissionKind]
     let permissionsStore: PermissionsStore
     let applyLatest: () -> Void
 
-    private var affected: [ProviderPermissionKind] {
-        ProviderPermissionKind.allCases.filter { !permissionsStore.optionalTools(for: $0).isEmpty }
+    private var changes: [(kind: ProviderPermissionKind, tools: [CapabilityDefinition])] {
+        providers.compactMap { kind in
+            let tools = switch preset {
+            case .readOnly: permissionsStore.optionalTools(for: kind)
+            case .fullAccess, .allTools: permissionsStore.toolsToAdd(for: kind)
+            }
+            return tools.isEmpty ? nil : (kind, tools)
+        }
+    }
+
+    private var explanation: String {
+        switch preset {
+        case .readOnly:
+            "Remove actions from enabled and paused apps. No new tools will be granted. "
+                + "Your calendar and list selections stay the same."
+        case .fullAccess, .allTools:
+            "Agents will be able to use all tools in the apps below. Paused apps and shared calendars and lists "
+                + "won’t change. macOS and Mail account permissions still apply."
+        }
     }
 
     var body: some View {
+        let adding = preset != .readOnly
         VStack(alignment: .leading, spacing: 16) {
-            Label("Use read-only access?", systemImage: "lock.shield")
+            Label("\(preset.title)?", systemImage: preset.symbol)
                 .font(.title2.bold())
-            if affected.isEmpty {
-                Text("Already read-only. Optional tools are off for every app.")
-            } else {
-                Text(
-                    "Remove actions from enabled and paused apps. No new tools will be granted. "
-                        + "Your calendar and list selections stay the same."
-                )
+            Text(explanation)
                 .fixedSize(horizontal: false, vertical: true)
-                Form {
-                    Section("Actions to remove") {
-                        ForEach(affected) { kind in
-                            LabeledContent(kind.title) {
-                                let tools = permissionsStore.optionalTools(for: kind)
-                                Text(tools.map { $0.toolTitle(in: kind) }.formatted())
-                                    .multilineTextAlignment(.trailing)
-                            }
+            Form {
+                Section(adding ? "Tools to allow" : "Actions to remove") {
+                    ForEach(changes, id: \.kind) { change in
+                        LabeledContent(change.kind.title) {
+                            Text(change.tools.map { $0.toolTitle(in: change.kind) }.formatted())
+                                .multilineTextAlignment(.trailing)
                         }
                     }
                 }
-                .formStyle(.grouped)
-                .frame(height: 270)
             }
+            .formStyle(.grouped)
+            .frame(height: 270)
             HStack {
                 Spacer()
-                if affected.isEmpty {
-                    Button("Done") { dismiss() }.keyboardShortcut(.defaultAction)
-                } else {
-                    Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
-                    Button("Apply read-only") {
-                        permissionsStore.applyReadOnlyPreset()
-                        applyLatest()
-                        dismiss()
+                Button("Cancel", role: .cancel) { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(adding ? preset.title : "Apply read-only") {
+                    switch preset {
+                    case .readOnly: permissionsStore.applyReadOnlyPreset(for: providers)
+                    case .fullAccess, .allTools: permissionsStore.applyFullAccessPreset(for: providers)
                     }
-                    .keyboardShortcut(.defaultAction)
+                    applyLatest()
+                    dismiss()
                 }
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(20)
