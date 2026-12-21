@@ -19,6 +19,7 @@
 }
 
 :root {
+  color-scheme: light;
   --ink: #122234;
   --body: #455566;
   --paper: #fcfbf7;
@@ -60,9 +61,53 @@ h2 + p { font-size: 1.08rem; margin-top: 22px; text-wrap: pretty; }
   min-height: var(--scene);
   position: relative;
   isolation: isolate;
-  background: #d8ebf3;
+  overflow: clip;
+  --bay: url(assets/golden-gate-day.webp);
+  --tall-bay: url(assets/golden-gate-tall-day.webp);
+  background: linear-gradient(#99cbed, #cce5f6 60%);
 }
-.landscape { position: absolute; inset: 0; width: 100%; height: 100%; z-index: -1; }
+.landscape { position: absolute; inset: 0; z-index: -1; background: var(--bay) center / 100% 100% no-repeat; }
+.clouds, .water, .sailboat { position: absolute; pointer-events: none; }
+.clouds {
+  inset: 6% 0 auto;
+  height: 24%;
+  background: url(assets/clouds.svg) center / 100% 100% no-repeat;
+  opacity: .68;
+}
+.water {
+  --boat: url(assets/sailboat.webp);
+  --swell: 3.8s;
+  inset: 82.6% 0 0;
+}
+/* Paint the shimmer first, then each wake and its boat, back to front. */
+.water::before {
+  content: '';
+  position: absolute;
+  inset: 2% 21% 6% 61%;
+  background: url(assets/glints.svg) center / 100% 100% no-repeat;
+  opacity: .65;
+}
+.sailboat.horizon { left: 57%; top: 0; width: 1.2%; height: 24%; --crossing: 41s; --phase: -2.6s; }
+.sailboat.offshore { left: 52%; top: -1%; width: 1.7%; height: 35%; --crossing: 34s; --phase: -1s; }
+.sailboat.west { left: 29%; top: 7%; width: 1.5%; height: 32%; --crossing: 29s; --phase: -3s; }
+.sailboat.east { left: 69.5%; top: 34%; width: 2.2%; height: 46%; --crossing: 32s; --phase: 0s; }
+.sailboat.near { left: 37.7%; top: 4%; width: 3.83%; height: 85%; --crossing: 38s; --phase: -1.7s; }
+.sailboat::before, .sailboat::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--boat) center / 100% 100% no-repeat;
+  /* The waterline is two thirds down the artwork; the rest is reflection. */
+  transform-origin: 50% 67%;
+}
+.sailboat::before {
+  inset: 63% -60% 22%;
+  background-image: url(assets/wake.svg);
+  transform-origin: 50% 25%;
+  opacity: .7;
+}
+.sailboat:nth-child(even)::after { scale: -1 1; }
+.motion { display: none; }
 /* Keep the sun and moon circular as the illustrated sky changes aspect ratio. */
 .hero::after {
   content: '';
@@ -95,8 +140,17 @@ nav a { padding-block: 10px; }
 .menu { display: none; }
 .github { gap: 8px; border: 1px solid #172c442e; background: #ffffff3b; padding: 8px 16px; border-radius: 40px; }
 .github:hover { background: #ffffff80; }
-.github span { font-size: 1.1rem; line-height: 1; }
-.intro { text-align: center; padding: calc(var(--scene) * .045) 1rem calc(var(--scene) * .39); }
+.version {
+  display: inline-block;
+  font-weight: 620;
+  margin-right: 6px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  background: #ffffff52;
+  color: var(--ink);
+}
+.version:hover { text-decoration: underline; }
+.intro { text-align: center; padding: calc(var(--scene) * .03) 1rem calc(var(--scene) * .34); }
 .fan { justify-content: center; font-size: clamp(54px, calc(var(--scene) * .075), 82px); }
 .fan img {
   width: 1em;
@@ -122,6 +176,32 @@ nav a { padding-block: 10px; }
 .spec { margin-top: 16px; font-size: .835rem; color: #48505a; letter-spacing: -.01em; }
 .spec span { margin-inline: 5px; }
 
+.agents, .privacy { border-top: 1px solid var(--rule); padding-block: var(--gap); }
+.agents, .privacy > h2, .privacy > p { text-align: center; }
+.agents ul {
+  list-style: none;
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  padding: 0;
+  margin: 46px 0 0;
+  row-gap: 32px;
+  font-size: .94rem;
+  font-weight: 560;
+}
+.agents img { display: block; width: 48px; height: 48px; margin: 0 auto 13px; }
+.mono { filter: brightness(0) opacity(.87); }
+.privacy > p { max-width: 610px; margin-inline: auto; text-wrap: pretty; }
+.privacy > p + p { margin: 14px auto 34px; }
+.guide a:has(picture) { display: block; cursor: zoom-in; }
+html:has(.viewer[open]) { overflow: hidden; }
+.viewer { padding: 0; border: 0; background: transparent; color: white; max-width: 96vw; max-height: 96dvh; }
+.viewer::backdrop { background: #040c19e6; }
+.viewer > div { display: flex; align-items: center; justify-content: center; gap: 18px; padding: 5px 0 12px; }
+.viewer strong { min-width: 110px; color: inherit; text-align: center; }
+.viewer button { width: 40px; height: 40px; border-radius: 50%; background: #ffffff26; font-size: 22px; }
+.viewer button:hover { background: #ffffff42; }
+.viewer button:last-child { position: absolute; right: 4px; }
+.viewer img { display: block; width: min(94vw, 1100px, calc((96dvh - 64px) * 1.099)); height: auto; border-radius: 2%; }
 /* The examples and screenshot switcher work without JavaScript. */
 #examples { padding-block: var(--gap); }
 #examples h2 em { display: block; }
@@ -193,6 +273,10 @@ code { font: .9em/1.45 ui-monospace, 'SFMono-Regular', Consolas, monospace; over
 .switch { display: flex; width: fit-content; padding: 4px; background: #12223412; border-radius: 30px; margin: 0 auto 26px; }
 .switch label { padding: 7px 21px; font-size: .91rem; font-weight: 550; border-radius: inherit; }
 .switch label:has(:checked) { background: white; box-shadow: 0 1px 4px #1222341a; }
+.appearance { margin: 0 14px 0 auto; padding: 3px; border: 1px solid #71869b77; }
+.appearance label { display: grid; place-items: center; width: 34px; height: 34px; padding: 0; }
+.appearance label:hover:not(:has(:checked)) { background: #ffffff38; }
+.appearance svg { width: 18px; height: 18px; }
 .screens a { display: none; cursor: zoom-in; }
 .screens:has([aria-controls=overview-screen]:checked) #overview-screen,
 .screens:has([aria-controls=permissions-screen]:checked) #permissions-screen { display: block; }
@@ -228,21 +312,36 @@ footer .brand { margin-right: auto; font-size: 1.29rem; }
   .demo { padding: 7% 6%; }
   .command { font-size: .9rem; }
   .steps li { padding-left: 40px; }
+  .agents ul { grid-template-columns: repeat(4, 1fr); }
+  .appearance { margin-right: 8px; }
+  .github { padding-inline: 10px; }
+  nav { gap: 16px; }
+}
+@media (min-width: 761px) {
+  /* Leave sky below the release badge even on narrow, short laptop screens. */
+  .landscape {
+    top: auto;
+    height: clamp(64%, calc(34% + 25vw), 81%);
+    mask-image: linear-gradient(transparent, black 17%);
+  }
 }
 @media (min-width: 761px) and (max-width: 1160px) {
-  .hero { background: linear-gradient(#99cbed, #cce5f6 60%); }
-  .landscape { top: auto; height: 78%; mask-image: linear-gradient(transparent, black 24%); }
+  nav { position: static; transform: none; margin-inline: auto; gap: clamp(14px, 2.2vw, 25px); }
+  .appearance { margin-left: 0; }
+  .guide .appearance { margin-left: auto; }
   .hero::after { top: 46%; left: 80%; }
 }
 @media (max-width: 760px) {
-  .hero picture { position: absolute; inset: 0; overflow: hidden; z-index: -1; }
-  .landscape { left: 50%; transform: translateX(-50%); width: clamp(100%, calc(var(--scene) * .54), 112%); }
+  .water { top: 91.75%; }
+  .landscape { left: 50%; transform: translateX(-50%); width: clamp(100%, calc(var(--scene) * .54), 112%); background-image: var(--tall-bay); }
+  .clouds { top: 22%; height: 16%; }
+  .water::before { inset: 3% 16% 0 57%; }
   .hero::after { top: 76.3%; left: 73%; }
   .hero { --scene: clamp(715px, 100svh, 910px); }
   .topbar { flex-wrap: wrap; min-height: 76px; }
   .topbar .brand { font-size: 1.32rem; }
   .brand img { width: 28px; height: 28px; }
-  .github { margin-left: auto; background: none; border: 0; font-size: .88rem; padding-inline: 0; gap: 6px; }
+  .github { background: none; border: 0; font-size: .88rem; padding-inline: 0; gap: 6px; }
   .github img { width: 17px; height: 17px; }
   .menu:not([hidden]) { display: block; order: 2; margin: 0 -8px 0 10px; padding: 10px; }
   nav { position: static; transform: none; width: 100%; order: 3; gap: 12px; justify-content: space-between; font-size: .89rem; }
@@ -277,12 +376,28 @@ footer .brand { margin-right: auto; font-size: 1.29rem; }
   .guide main { padding-block: 30px 70px; font-size: 1rem; }
 }
 @media (max-width: 540px) {
+  .agents ul { font-size: .76rem; margin-inline: -10px; }
+  .agents img { width: 36px; height: 36px; }
+  .agents a { display: block; }
+  .viewer > div { gap: 4px; }
+  .spec .version { padding: 1px 5px; margin-right: 2px; }
+  .appearance { margin-right: 12px; }
   .catalog { grid-template-columns: 1fr; }
   .catalog > div { position: relative; padding-left: 60px; }
   .catalog img { position: absolute; left: 0; width: 43px; }
   .catalog h3 { margin-top: 0; font-size: 1.24rem; }
 }
+@media (max-width: 430px) {
+  .github span { display: none; }
+  .github img { width: 22px; height: 22px; }
+  .github { min-height: 38px; }
+  .guide .topbar .text-link { font-size: .82rem; }
+}
 @media (max-width: 378px) {
+  .appearance label { width: 30px; }
+  .guide .topbar .brand img { display: none; }
+  .appearance { margin-right: 7px; }
+  .agents ul { grid-template-columns: repeat(2, 1fr); }
   .hero-copy { width: 100%; }
   .button { font-size: .82rem; padding-inline: 11px; }
   .secondary svg { display: none; }
@@ -291,23 +406,26 @@ footer .brand { margin-right: auto; font-size: 1.29rem; }
   .menu:not([hidden]) { margin-left: 4px; }
   nav a { padding-inline: 4px; }
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --paper: #0e1825;
-    --ink: #f4f8ff;
-    --body: #c4d2e3;
-    --rule: #34465c;
-    --link: #91d4ff;
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --paper: #0e1825;
+  --ink: #f4f8ff;
+  --body: #c4d2e3;
+  --rule: #34465c;
+  --link: #91d4ff;
+  .water { --boat: url(assets/sailboat-night.webp); }
+  .hero {
+    --bay: url(assets/golden-gate-night.webp);
+    --tall-bay: url(assets/golden-gate-tall-night.webp);
+    background: #071027;
+    @media (min-width: 761px) {
+      /* Extend the star field into the extra sky above the bridge. */
+      background: #071027 var(--bay) center top / 100% 135% no-repeat;
+    }
   }
-  .hero { background: #0c1932; }
-  .hero picture { position: absolute; inset: 0; overflow: hidden; z-index: -1; }
-  .landscape { filter: brightness(.77) saturate(.9); }
-  .hero picture::after {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(#07142bf7, #102649ed 35%, #152e55db 52%, #1c335aca 62%, #273b6366 73%, #0e18253d 86%, #0e1825);
-  }
+  .clouds { opacity: .13; }
+  .mono { filter: none; }
+  .version { background: #ffffff21; }
   .hero::after {
     background: radial-gradient(circle at 35% 30%, #fffef1 25%, #f3f6ff 67%, #cbdcff);
     box-shadow: 0 0 12px #fffde47a, 0 0 44px 12px #c5ddff57, 0 0 110px 40px #92bcff33;
@@ -329,11 +447,47 @@ footer .brand { margin-right: auto; font-size: 1.29rem; }
   .guide { background: linear-gradient(#173555, transparent 520px); }
   @media (max-width: 760px) {
     .github { background: none; }
-    .hero picture::after { background: linear-gradient(#07142bf7, #102649ed 53%, #152e55de 70%, #24375a73 83%, #0e1825); }
   }
 }
 @media (prefers-reduced-motion: no-preference) {
+  .clouds { animation: drift 48s ease-in-out infinite alternate; }
+  .water::before { animation: shimmer var(--swell) ease-in-out infinite; }
+  .sailboat { animation: sail var(--crossing) ease-in-out infinite alternate; }
+  .sailboat:nth-child(even) { animation-direction: alternate-reverse; }
+  .sailboat::before { animation: wake var(--swell) ease-out var(--phase) infinite; }
+  .sailboat::after { animation: bob var(--swell) ease-in-out var(--phase) infinite; }
+  .motion:not([hidden]) {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    bottom: 18px;
+    right: 3%;
+    height: 38px;
+    width: 38px;
+    border-radius: 50%;
+    background: #10233d99;
+    color: white;
+  }
+  .motion[aria-pressed=false] path:last-child, .motion[aria-pressed=true] path:first-child { display: none; }
+  .hero:has(.motion[aria-pressed=true]) .landscape {
+    & *, & ::before, & ::after { animation-play-state: paused; }
+  }
   html { scroll-behavior: smooth; }
   .button, .github { transition: background .2s, transform .2s; }
   .button:hover { transform: translateY(-2px); }
+}
+@keyframes drift { from { transform: translateX(-8%); } to { transform: translateX(8%); } }
+@keyframes sail { from { transform: translateX(-36%); } to { transform: translateX(44%); } }
+@keyframes shimmer {
+  0%, 100% { opacity: .24; transform: translate(-3%, -1%) scaleX(.85); }
+  50% { opacity: .8; transform: translate(2%, 3%) scaleX(1.1); }
+}
+@keyframes bob {
+  0%, 100% { transform: translateY(.4%) rotate(-.3deg); }
+  50% { transform: translateY(-.5%) rotate(.3deg); }
+}
+@keyframes wake {
+  0%, 24% { opacity: 0; transform: scale(.5, .25); }
+  48% { opacity: .5; transform: scale(.75, .55); }
+  100% { opacity: 0; transform: translateY(20%) scale(1.05, .9); }
 }

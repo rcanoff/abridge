@@ -19,7 +19,10 @@
   <meta name="twitter:card" content="summary_large_image">
   <link rel="preload" as="font" href="assets/fonts/inter.woff2" type="font/woff2" crossorigin>
   <link rel="preload" as="font" href="assets/fonts/instrument-serif-italic.woff2" type="font/woff2" crossorigin>
+  <script src="appearance.js"></script>
   <link rel="stylesheet" href="site.css">
+  <link rel="stylesheet" href="demo.css">
+  <script src="demo.js" defer></script>
   <script src="site.js" defer></script>
   <script type="application/ld+json">
   {
@@ -41,10 +44,16 @@
 <body>
   <a class="skip" href="#examples">Skip to examples</a>
   <div class="hero">
-    <picture>
-      <source media="(max-width: 760px)" srcset="assets/golden-gate-tall.webp">
-      <img class="landscape" src="assets/golden-gate.webp" alt="" width="2560" height="1504" fetchpriority="high">
-    </picture>
+    <div class="landscape" aria-hidden="true">
+      <div class="clouds"></div>
+      <div class="water">
+        <div class="sailboat horizon"></div>
+        <div class="sailboat offshore"></div>
+        <div class="sailboat west"></div>
+        <div class="sailboat east"></div>
+        <div class="sailboat near"></div>
+      </div>
+    </div>
     <header class="topbar">
       <a class="brand" href="./"><img src="assets/abridge.png" alt="" width="34" height="34">ABridge</a>
       <button class="menu" aria-label="Menu" aria-controls="navigation" aria-expanded="false" hidden>
@@ -53,11 +62,12 @@
       <nav id="navigation" aria-label="Main">
         <a href="#examples">Examples</a>
         <a href="#apps">Apps</a>
+        <a href="#privacy">Privacy</a>
         <a href="#setup">Setup</a>
         <a href="#faq">FAQ</a>
       </nav>
       <a class="github" href="https://github.com/rcanoff/abridge">
-        <img src="assets/github.svg" alt="" width="19" height="19">GitHub <span aria-hidden="true">↗</span>
+        <img src="assets/github.svg" alt="GitHub" width="19" height="19"><span aria-hidden="true">GitHub</span>
       </a>
     </header>
     <div class="intro">
@@ -85,8 +95,11 @@
         </button>
         <span role="status"></span>
       </div>
-      <p class="spec">Free &amp; open source <span>·</span> macOS 27+ <span>·</span> Apple silicon</p>
+      <p class="spec"><a class="version" aria-label="View release notes" href="https://github.com/rcanoff/abridge/releases">Latest release</a> Free &amp; open source <span>·</span> macOS 27+ <span>·</span> Apple silicon</p>
     </div>
+    <button class="motion" type="button" aria-label="Pause animation" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 6v12m6-12v12"/><path d="M8 5v14l11-7Z"/></svg>
+    </button>
   </div>
 
   <main>
@@ -143,6 +156,20 @@
         </div>
       </div>
     </section>
+    <section class="wrap agents" aria-labelledby="agents-title">
+      <h2 id="agents-title">Connect <em>your agent.</em></h2>
+      <p>Pick one of eight built-in setups, or <a class="text-link" href="https://github.com/rcanoff/abridge#any-other-client">connect another local HTTP MCP client ↗</a></p>
+      <ul>
+        <li><img src="assets/agents/ClaudeCode.webp" alt="">Claude Code</li>
+        <li><img src="assets/agents/Codex.webp" alt="">Codex</li>
+        <li><img class="mono" src="assets/agents/Grok.webp" alt="">Grok</li>
+        <li><img src="assets/agents/Antigravity.webp" alt="">Antigravity</li>
+        <li><img class="mono" src="assets/agents/OMP.webp" alt="">OMP</li>
+        <li><img class="mono" src="assets/agents/Pi.webp" alt="">Pi</li>
+        <li><img class="mono" src="assets/agents/Hermes.webp" alt="">Hermes</li>
+        <li><img src="assets/agents/OpenClaw.webp" alt="">OpenClaw</li>
+      </ul>
+    </section>
 
     <section class="wrap" id="apps" aria-labelledby="apps-title">
       <div class="section-heading">
@@ -186,11 +213,19 @@
       </div>
     </section>
 
+    <section class="wrap privacy" id="privacy" aria-labelledby="privacy-title">
+      <h2 id="privacy-title">Your Mac, <em>your rules.</em></h2>
+      <p>ABridge runs locally. No ABridge account, no ABridge cloud. Your AI client can still send tool results to its model provider.</p>
+      <p>Try giving an agent permission to read reminders without letting it change them.</p>
+      <div id="settings-demo"></div>
+      <noscript>Enable JavaScript to explore the simulated permissions. No changes are made to your Mac.</noscript>
+    </section>
+
     <section class="setup" id="setup" aria-labelledby="setup-title">
       <div class="wrap split">
         <div>
           <h2 id="setup-title">Get <em>started.</em></h2>
-          <p><a class="text-link" href="https://github.com/rcanoff/abridge/releases/latest">Download the latest DMG ↗</a> and drag ABridge to Applications, or install it with Homebrew.</p>
+          <p><a class="text-link" href="https://github.com/rcanoff/abridge/releases/latest">Download the latest DMG ↓</a> and drag ABridge to Applications, or install it with Homebrew.</p>
           <div class="command">
             <code>brew install --cask rcanoff/tap/abridge</code>
             <button type="button" class="copy" aria-label="Copy Homebrew command" hidden>
@@ -211,13 +246,13 @@
             <label><input type="radio" name="settings" aria-controls="permissions-screen">Permissions</label>
           </div>
           <a href="assets/overview.webp" id="overview-screen">
-            <picture>
+            <picture data-title="Overview">
               <source media="(prefers-color-scheme: dark)" srcset="assets/overview-dark.webp">
               <img loading="lazy" src="assets/overview.webp" width="1568" height="1426" alt="Enlarge ABridge Overview showing the running server, Add agent button and shared apps">
             </picture>
           </a>
           <a href="assets/permissions.webp" id="permissions-screen">
-            <picture>
+            <picture data-title="Permissions">
               <source media="(prefers-color-scheme: dark)" srcset="assets/permissions-dark.webp">
               <img loading="lazy" src="assets/permissions.webp" width="1568" height="1426" alt="Enlarge Permissions showing app switches and the Use read-only shortcut">
             </picture>
@@ -262,6 +297,7 @@
     <a href="https://github.com/rcanoff/abridge/releases">Releases ↗</a>
     <a href="https://github.com/rcanoff/abridge/issues">Support ↗</a>
     <a href="https://github.com/rcanoff/abridge/blob/main/LICENSE.md">Apache 2.0 ↗</a>
+    <a href="assets/agents/AgentArtworkNotices.txt">Artwork credits</a>
   </footer>
 </body>
 </html>

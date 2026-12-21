@@ -22,13 +22,11 @@ document.addEventListener('focusin', event => {
   if (!menu.contains(event.target) && !nav.contains(event.target)) closeMenu();
 });
 
-// Enlarge the same image the browser selected for the current appearance.
-for (const link of document.querySelectorAll('.screens a')) {
-  const image = link.querySelector('img');
-  const updateLink = () => { link.href = image.currentSrc; };
-  image.addEventListener('load', updateLink);
-  if (image.currentSrc) updateLink();
-}
+const motion = document.querySelector('.motion');
+motion.hidden = false;
+motion.addEventListener('click', () => {
+  motion.setAttribute('aria-pressed', motion.getAttribute('aria-pressed') !== 'true');
+});
 
 for (const block of document.querySelectorAll('.command')) {
   const copy = block.querySelector('.copy');
