@@ -203,7 +203,7 @@ struct MailCredentialStoreTests {
         let other = try store.loadOrCreateDatabaseKey(for: "rbrooks1")
 
         #expect(key.count == 64)
-        #expect(key.allSatisfy(\.isHexDigit))
+        #expect(key.allSatisfy { $0.isHexDigit })
         #expect(key == again)
         #expect(key != other)
     }
