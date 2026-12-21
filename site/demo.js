@@ -153,6 +153,8 @@ const mac = {
   ],
 };
 const ids = Object.keys(apps);
+const standardApps = ids.filter(k => apps[k].grant !== 'disk');
+const visibleApps = () => (state.os.experimental ? ids : standardApps);
 const addedTool = t => t === 'Create lists' || t === 'Create calendars';
 function requires(k, tools) {
   const a = apps[k];
@@ -204,7 +206,7 @@ function demo() {
   return {
     bots: [g, o, d],
     accounts: sampleAccounts(),
-    os: { calendar: true, reminders: true, contacts: true, experimental: true },
+    os: { calendar: true, reminders: true, contacts: true, experimental: false },
     paused: false,
   };
 }
@@ -227,6 +229,10 @@ let current = state.bots[0],
   page = 'bot',
   reveal = false,
   toastTimer;
+if (location.hash === '#experimental') {
+  state.os.experimental = true;
+  page = 'mac';
+}
 const tabs = ['Permissions', 'Access token', 'Activity'];
 const shell = $('#window'),
   side = $('#side'),
@@ -268,7 +274,7 @@ function navigation() {
  <hr><div class="navlabel">Bots</div>
  <nav class="nav-scroll" aria-label="Bots">${state.bots
    .map(b => {
-     const blocked = ids.some(k => b.permissions[k]?.on && missing(k, b.permissions[k].tools).length);
+     const blocked = visibleApps().some(k => b.permissions[k]?.on && missing(k, b.permissions[k].tools).length);
      return btn(
        'choose',
        `${avatar(b, 27)}<span class="grow ell">${esc(b.name)}</span>${!b.token ? `<span class="muted" aria-label="Revoked" title="Revoked">${icon('change', 15)}</span>` : blocked ? `<span class="warn" aria-label="Needs macOS access" title="Needs macOS access">${icon('alert', 15)}</span>` : ''}`,
@@ -327,14 +333,15 @@ function summary(k, p) {
 }
 function appList() {
   const b = current,
-    enabled = ids.filter(k => b.permissions[k]?.on);
+    visible = visibleApps(),
+    enabled = visible.filter(k => b.permissions[k]?.on);
   let notice = '';
   if (!b.token)
     notice = `<div class="note attention notice">${icon('change')}<div class="grow">Access revoked. Your choices are saved, but this bot can’t connect.</div>${btn('issue', 'Issue token…', 'link')}</div>`;
   else if (state.paused)
     notice = `<div class="note attention notice">${icon('pause')}<div class="grow">The server is paused for all bots.</div>${btn('pause', 'Resume', 'link')}</div>`;
   return `${notice}<div class="grouphead"><h2>Apps <span class="muted">· ${enabled.length} enabled</span></h2><div class="buttons">${btn('read', icon('shield', 15) + 'Read-only…')}${btn('full', icon('full', 15) + 'Full access…')}</div></div>
- <div class="group">${ids
+ <div class="group">${visible
    .map(k => {
      const a = apps[k],
        p = b.permissions[k],
@@ -367,23 +374,23 @@ function logs(bots) {
   return `<div class="grouphead"><h2>Recent activity</h2></div><div class="group">${items.map(e => `<div class="log">${page === 'logs' ? avatar(e.b, 30) : `<span class="logglyph">${icon(e.type, 16)}</span>`}<div class="grow break"><strong class="${e.type === 'change' ? 'bad' : ''}">${esc(e.text)}</strong><small>${[page === 'logs' ? e.b.name : '', e.detail].filter(Boolean).map(esc).join(' · ')}</small></div><time title="${new Date(e.time).toLocaleString()}">${ago(e.time)}</time></div>`).join('') || '<p class="empty">No activity yet.</p>'}</div>`;
 }
 function macPage() {
-  const privacy = Object.keys(mac).filter(key => key !== 'experimental');
+  const privacy = Object.keys(mac).filter(k => standardApps.includes(k));
+  const experimental = state.os.experimental ? ['disk', 'messages', 'notes'] : [];
   const granted = privacy.filter(key => state.os[key]).length;
   const row = key => {
     const [label, glyphName, description] = mac[key];
-    const gate = !state.os.experimental && ['disk', 'notes', 'messages'].includes(key) ? 'experimental' : key;
-    const allowed = state.os[gate];
-    const action = allowed
-      ? icon('check', 15) + 'Allowed' + icon('chevron', 12)
-      : gate === key
-        ? 'Request…'
-        : 'Enable…';
-    return `<div class="row osRow">${glyph(glyphName, 30)}<div class="grow"><strong>${label}</strong><small>${description}</small></div>${btn('os', action, allowed ? 'grant' : 'button', `data-grant="${gate}" aria-label="${allowed ? 'Manage' : 'Request'} ${mac[gate][0]}"`)}</div>`;
+    const allowed = state.os[key];
+    if (key === 'experimental') {
+      const hint = allowed ? description : 'Show additional apps and their access requirements in Settings.';
+      return `<div class="row osRow">${glyph(glyphName, 30)}<div class="grow"><strong>${label}</strong><small>${hint}</small></div>${btn('os', allowed ? 'Turn off…' : 'Enable…', 'button', 'data-grant="experimental"')}</div>`;
+    }
+    const action = allowed ? icon('check', 15) + 'Allowed' + icon('chevron', 12) : 'Request…';
+    return `<div class="row osRow">${glyph(glyphName, 30)}<div class="grow"><strong>${label}</strong><small>${description}</small></div>${btn('os', action, allowed ? 'grant' : 'button', `data-grant="${key}" aria-label="${allowed ? 'Manage' : 'Request'} ${label}"`)}</div>`;
   };
   return `<div class="note blue">${icon('info', 18)}<div>macOS grants access to ABridge, not individual bots. Allowing a permission here doesn’t add tools to any bot.</div></div>
  <div class="grouphead"><h2>Privacy &amp; Security <span class="muted">· ${granted} of ${privacy.length} allowed</span></h2></div><div class="group">${privacy.map(row).join('')}</div>
  <p class="hint">Connect email addresses in ${btn('mail', 'Mail Accounts', 'link')}. Maps and Vision don’t need a macOS permission.</p>
- <div class="group">${row('experimental')}</div>`;
+ <section id="experimental" class="group" aria-label="Experimental features">${row('experimental')}${experimental.map(row).join('')}</section>`;
 }
 // The two columns are rebuilt from one source of truth after each saved change.
 function render(keep = false) {
@@ -589,24 +596,30 @@ function toggleApp(k) {
 }
 function preset(full) {
   const b = current,
-    label = full ? 'Full access' : 'Read-only';
+    label = full ? 'Full access' : 'Read-only',
+    visible = visibleApps(),
+    showSending = full && visible.includes('messages');
   dialog(
     `${label} for ${b.name}`,
     '',
     tile(full ? 'full' : 'shield'),
-    `<p>${full ? 'Allow all tools in the apps you select, including deleting and sending mail. Sending in Messages is a separate choice.' : 'Allow only read and search tools in the apps you select.'} This replaces this bot’s permissions. Unchecked apps are cleared.</p>
+    `<p>${full ? 'Allow all tools in the apps you select, including deleting and sending mail.' : 'Allow only read and search tools in the apps you select.'}${showSending ? ' Sending in Messages is a separate choice.' : ''} Unchecked apps are cleared.</p>
  <div class="grouphead"><h3>Apps</h3><div class="buttons">${btn('allApps', 'Select all', 'link')}${btn('noApps', 'Clear', 'link')}</div></div>
- <div class="choices">${ids.map(k => `<label class="choice"><input type="checkbox" class="pApp" value="${k}" ${check(b.permissions[k]?.on)}>${image(k, 21)}${apps[k].name}</label>`).join('')}</div>
+ <div class="choices">${visible.map(k => `<label class="choice"><input type="checkbox" class="pApp" value="${k}" ${check(b.permissions[k]?.on)}>${image(k, 21)}${apps[k].name}</label>`).join('')}</div>
  <section id="presetMail" hidden><div class="grouphead"><h3>Mail accounts for this bot</h3></div><div class="scope mailChips">${state.accounts.map(a => `<label class="choice"><input type="checkbox" class="pMail" value="${a.id}" ${check(b.permissions.mail?.accounts[a.id])}>${esc(a.address)}</label>`).join('') || btn('mail', 'Open Mail Accounts…', 'link')}</div></section>
- <label class="choice" id="sendChoice" hidden><input type="checkbox" id="allowSend" ${check(b.permissions.messages?.on && b.permissions.messages.tools.includes('Send messages'))}>Allow Send messages</label>
+ ${showSending ? `<label class="choice" id="sendChoice" hidden><input type="checkbox" id="allowSend" ${check(b.permissions.messages?.on && b.permissions.messages.tools.includes('Send messages'))}>Allow Send messages</label>` : ''}
  <p class="hint">Only checked mail accounts are shared. Existing list and calendar selections stay restricted. New list and calendar grants include all items.</p><div id="required" class="reqs"></div>`,
     'Apply',
     () => {
-      b.permissions = Object.fromEntries(sheetCheck('.pApp').map(k => [k, get(k)]));
+      const chosen = sheetCheck('.pApp');
+      for (const k of visible) {
+        if (chosen.includes(k)) b.permissions[k] = get(k);
+        else delete b.permissions[k];
+      }
       record(
         b,
         `${label} preset applied`,
-        Object.keys(b.permissions)
+        chosen
           .map(k => apps[k].name)
           .join(', ')
       );
@@ -626,8 +639,10 @@ function preset(full) {
     const chosen = sheetCheck('.pApp'),
       needs = chosen.flatMap(k => missing(k, get(k).tools));
     $('#presetMail').hidden = !chosen.includes('mail');
-    $('#sendChoice').hidden = !full || !chosen.includes('messages');
-    if ($('#sendChoice').hidden) $('#allowSend').checked = false;
+    if (showSending) {
+      $('#sendChoice').hidden = !chosen.includes('messages');
+      if ($('#sendChoice').hidden) $('#allowSend').checked = false;
+    }
     const noMail = chosen.includes('mail') && !sheetCheck('.pMail').length;
     $('#required').innerHTML = requireRows(needs);
     $('#apply').disabled = !!needs.length || !chosen.length || noMail;
@@ -754,7 +769,8 @@ function assess(b, k, tool, resource) {
 }
 function tryAccess() {
   const b = current,
-    initial = ids.find(k => b.permissions[k]?.on) || 'reminders';
+    visible = visibleApps(),
+    initial = visible.find(k => b.permissions[k]?.on) || 'reminders';
   dialog(
     'Test access',
     'Simulate a request without reading or changing any data.',
@@ -765,7 +781,7 @@ function tryAccess() {
    b.id
  )}</select></label>
  <label class="field">App<select id="tryApp">${options(
-   ids.map(k => [k, apps[k].name]),
+   visible.map(k => [k, apps[k].name]),
    initial
  )}</select></label>
  <label class="field">Tool<select id="tryTool"></select></label><label class="field" id="which"><span id="whichLabel"></span><select id="tryItem"></select></label>
@@ -887,6 +903,8 @@ const actions = {
     promptBox.close();
     render(true);
     if (osReturn) osReturn();
+    else if (k === 'experimental' && state.os[k])
+      $('#experimental').scrollIntoView({ block: 'nearest', container: 'nearest' });
     else toast(mac[k][0] + (state.os[k] ? ' allowed for ABridge' : ' access removed'));
   },
 };
