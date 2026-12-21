@@ -9,8 +9,8 @@ actor ServerService: ServerServing {
     private var currentSignature: ServerLaunchSignature?
     private var currentBearerToken: String?
     private var hasInitializedLogging = false
+    private var activity = ActivityHistory()
 
-    private let providerBridge: AppleProviderBridge
     private var tokenStore: any BearerTokenStoring
     private let mailCredentials: any MailCredentialStoring
     private let mailDataDir: String
@@ -19,12 +19,10 @@ actor ServerService: ServerServing {
     private var unavailableMailIdentifiers: Set<String> = []
 
     init(
-        providerBridge: AppleProviderBridge = AppleProviderBridge(),
         tokenStore: any BearerTokenStoring = KeychainService(),
         mailCredentials: any MailCredentialStoring = MailKeychainCredentialStore(),
         mailDataDir: String = MailDataDirectory.path
     ) {
-        self.providerBridge = providerBridge
         self.tokenStore = tokenStore
         self.mailCredentials = mailCredentials
         self.mailDataDir = mailDataDir
@@ -63,13 +61,7 @@ actor ServerService: ServerServing {
         currentBearerToken
     }
 
-    func start(
-        host: String,
-        port: UInt16,
-        enabledCapabilities: [String],
-        mailAccounts: [MailAccount],
-        usageLoggingEnabled: Bool
-    ) async throws {
+    func start(host: String, request: ServerLaunchRequest) async throws {
         if !hasInitializedLogging {
             initLogging()
             hasInitializedLogging = true
@@ -77,18 +69,18 @@ actor ServerService: ServerServing {
 
         let token = try await loadBearerToken()
         // Secrets stay in this local only until `createServer` has copied them into Rust.
-        var launch = ServerLaunchConfig.mailLaunchAccounts(for: mailAccounts, credentials: mailCredentials)
+        var launch = ServerLaunchConfig.mailLaunchAccounts(for: request.accounts, credentials: mailCredentials)
         defer { launch.configs.removeAll() }
         unavailableMailIdentifiers = launch.unavailableIdentifiers
         let signature = ServerLaunchSignature(
             host: host,
-            port: port,
+            port: request.port,
             bearerToken: token,
             capabilities: ServerLaunchConfig.capabilities(
-                enabledCapabilities,
+                request.capabilities,
                 usableMailAccounts: launch.configs.count
             ),
-            mailAccounts: mailAccounts,
+            mailAccounts: request.accounts,
             mailSecretsFingerprint: fingerprinter.fingerprint(launch.configs)
         )
 
@@ -97,6 +89,9 @@ actor ServerService: ServerServing {
         }
 
         if handle == nil {
+            let providerBridge = await MainActor.run {
+                AppleProviderBridge(eventKitProvider: LiveEventKitEnvironment.provider(sharing: request.calendarScope))
+            }
             let config = ServerLaunchConfig.makeServerConfig(
                 signature: signature,
                 // MCP clients see the app's marketing version as serverInfo.version.
@@ -110,25 +105,36 @@ actor ServerService: ServerServing {
                 throw ServerOperationError(message: ServerService.userMessage(for: error))
             }
             currentSignature = signature
-            currentBearerToken = token
         }
 
         guard let handle else {
             throw ServerOperationError(message: ServerService.userMessage(for: .StateUnavailable))
         }
 
-        handle.setUsageLoggingEnabled(enabled: usageLoggingEnabled)
+        try bind(handle, token: token, logging: request.logging)
+    }
 
+    private func bind(_ handle: ServerHandle, token: String, logging: Bool) throws {
+        handle.setUsageLoggingEnabled(enabled: logging)
         do {
             try startServer(handle: handle)
+            currentBearerToken = token
         } catch let error as CoreError {
+            activity.archive(handle.usageAuditEntries())
+            self.handle = nil
+            currentSignature = nil
+            currentBearerToken = nil
             throw ServerOperationError(message: ServerService.userMessage(for: error))
         }
     }
 
     func stop() async throws {
         guard let handle else { return }
+        try retire(handle)
+        activity.archive(handle.usageAuditEntries())
+    }
 
+    private func retire(_ handle: ServerHandle) throws {
         do {
             try stopServer(handle: handle)
         } catch let error as CoreError {
@@ -141,13 +147,19 @@ actor ServerService: ServerServing {
     }
 
     func resetBearerToken() async throws -> String {
-        if let handle {
-            handle.recordApiKeyRotation()
-            try await stop()
+        let previous = handle
+        if let previous { try retire(previous) }
+        var succeeded = false
+        defer {
+            if let previous {
+                previous.recordApiKeyRotation(success: succeeded)
+                activity.archive(previous.usageAuditEntries())
+            }
         }
 
         do {
             let token = try tokenStore.rotateBearerToken()
+            succeeded = true
             currentBearerToken = token
             return token
         } catch let error as KeychainError {
@@ -167,8 +179,16 @@ actor ServerService: ServerServing {
     }
 
     func usageAuditEntries() async -> [UsageAuditEntry] {
-        guard let handle else { return [] }
-        return handle.usageAuditEntries()
+        activity.including(handle?.usageAuditEntries() ?? [])
+    }
+
+    func clearUsageAuditEntries() async {
+        activity.clear()
+        handle?.clearUsageAuditEntries()
+    }
+
+    func recentClientHandshakes() async -> [ClientHandshake] {
+        handle?.recentClientHandshakes() ?? []
     }
 
     func mailAccountStatuses() async -> [MailAccountStatus] {

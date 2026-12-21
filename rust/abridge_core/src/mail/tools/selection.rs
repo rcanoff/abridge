@@ -23,21 +23,45 @@ pub(crate) const PARTY_RULE: &str = "Sender. With @ it matches the address: name
 
 /// Most messages one bulk call takes.
 pub(crate) const SELECTION_CAP: usize = 1_000;
-/// Most candidates one account's `search` walks.
-const MAX_WALK: usize = 100_000;
-/// `search` keys that narrow a selection (`mailbox` and `account` alone never do).
-const NARROWING: [&str; 10] = [
-  "query",
-  "from",
-  "to",
-  "subject",
-  "after",
-  "before",
-  "unread",
-  "flagged",
-  "has_attachment",
-  "attachment_kind",
-];
+/// FTS drops terms without letters or numbers. Never silently turn a requested filter into a broader write.
+fn validate_filters(search: &Value) -> MailResult<()> {
+  let mut narrowed = false;
+  for key in [
+    "query",
+    "from",
+    "to",
+    "subject",
+    "after",
+    "before",
+    "attachment_kind",
+    "account",
+    "mailbox",
+    "time_zone",
+  ] {
+    if search.get(key).is_none() {
+      continue;
+    }
+    let text = args::string(search, key)
+      .ok_or_else(|| invalid(format!("search.{key} must not be blank; nothing was changed")))?;
+    if matches!(key, "query" | "from" | "to" | "subject") && !text.chars().any(char::is_alphanumeric) {
+      return Err(invalid(format!(
+        "include at least one letter or number in search.{key}; nothing was changed"
+      )));
+    }
+    narrowed |= !matches!(key, "account" | "mailbox" | "time_zone");
+  }
+  if !narrowed
+    && !["unread", "flagged", "has_attachment"]
+      .iter()
+      .any(|key| args::boolean(search, key).is_some())
+  {
+    return Err(invalid(
+      "search must narrow by query, from, to, subject, after, before, unread, flagged, has_attachment, or \
+       attachment_kind, not only mailbox or account; nothing was changed",
+    ));
+  }
+  Ok(())
+}
 
 /// Selection order: by message date, then row id.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,15 +149,7 @@ fn by_search(runtime: &MailRuntime, search: &Value) -> MailResult<Vec<Entry>> {
        changed",
     ));
   }
-  if !NARROWING
-    .iter()
-    .any(|key| search.get(*key).is_some_and(|value| !value.is_null()))
-  {
-    return Err(invalid(
-      "search must narrow by query, from, to, subject, after, before, unread, flagged, has_attachment, or \
-       attachment_kind, not only mailbox or account; nothing was changed",
-    ));
-  }
+  validate_filters(search)?;
   let kind = kinds::argument(search)?;
   let base = SearchQuery {
     newest_first: true,
@@ -248,8 +264,8 @@ fn matches(
   };
   let strict = strict_query(query);
   let words = fts_words(query);
-  let ranked = |page: &[SearchCandidate], full: bool| -> Vec<(i64, i64)> {
-    let page: Vec<SearchCandidate> = page.iter().filter(|c| keep_kind(c)).cloned().collect();
+  let ranked = |mut page: Vec<SearchCandidate>, full: bool| -> Vec<(i64, i64)> {
+    page.retain(keep_kind);
     search_rank::rank(account.identifier(), &page, &strict, full)
       .into_iter()
       .filter_map(|scored| page.get(scored.index).map(|c| (c.date, c.message_id)))
@@ -276,22 +292,10 @@ fn matches(
 fn walk(
   account: &MailAccount,
   query: &SearchQuery,
-  mut keep: impl FnMut(&[SearchCandidate]) -> Vec<(i64, i64)>,
+  mut keep: impl FnMut(Vec<SearchCandidate>) -> Vec<(i64, i64)>,
 ) -> MailResult<Vec<(i64, i64)>> {
   let mut out = Vec::new();
-  let mut offset = 0;
-  while offset < MAX_WALK {
-    let page_query = SearchQuery {
-      offset,
-      ..query.clone()
-    };
-    let page = account.read(|store| store.search(&page_query))?;
-    out.extend(keep(&page));
-    if page.len() < MAX_PAGE_LIMIT {
-      break;
-    }
-    offset += page.len();
-  }
+  account.read(|store| store.search_batches(query, |page| out.extend(keep(page))))?;
   Ok(out)
 }
 
@@ -328,7 +332,7 @@ pub(crate) fn search_schema() -> Value {
   let text = |description: &str| json!({ "type": "string", "pattern": r".*\S.*", "description": description });
   json!({
     "type": "object",
-    "description": "Select every message matching these mail_search_messages arguments (all matches, not one page). Besides mailbox and account, pass at least one of query, from, to, subject, after, before, unread, flagged, has_attachment, attachment_kind.",
+    "description": "Select all matches, not a page. Besides mailbox and account, pass at least one of query, from, to, subject, after, before, unread, flagged, has_attachment, attachment_kind. Each query, from, to and subject filter must contain a letter or number.",
     "properties": {
       "query": text("Same query syntax as mail_search_messages."),
       "account": text("account_identifier or address from mail_list_accounts."),

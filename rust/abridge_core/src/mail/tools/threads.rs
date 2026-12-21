@@ -2,7 +2,6 @@
 //! with an attachment of one kind, merged across accounts. Before answering, the page's newest messages whose body
 //! is not cached yet are fetched (bounded), so cards carry a snippet; `include_body` adds that text.
 
-use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -64,7 +63,9 @@ pub(super) fn list_threads(runtime: &MailRuntime, arguments: &Value) -> MailResu
   let max = if compact { MAX_COMPACT_THREADS } else { MAX_THREADS };
   let limit = args::count(arguments, "limit", DEFAULT_THREADS, max).max(1);
   let offset = args::count(arguments, "offset", 0, usize::MAX);
-  let window = offset.saturating_add(limit);
+  // Only a single account can skip directly to this page. Otherwise merge each account's prefix first.
+  let skip = if explicit { offset } else { 0 };
+  let window = (offset - skip).saturating_add(limit);
 
   let mut entries = Vec::new();
   let mut total = 0_u64;
@@ -77,12 +78,8 @@ pub(super) fn list_threads(runtime: &MailRuntime, arguments: &Value) -> MailResu
       let Some(resolved) = resolved else {
         return Ok(None);
       };
-      let (threads, count) = if matching.any() {
-        with_matching(account, &resolved, matching, filter, window)?
-      } else {
-        page_of(account, &resolved, filter, window)?
-      };
-      let short = unread_only && !matching.any() && threads.len() < limit;
+      let (threads, count) = page_of(account, &resolved, matching, filter, skip, window)?;
+      let short = unread_only && !matching.any() && count < limit as u64;
       let unread_elsewhere = match &resolved {
         Scope::One(mailbox) if short => {
           let others: Vec<i64> = scope::everyday_mailboxes(account)?
@@ -130,21 +127,7 @@ pub(super) fn list_threads(runtime: &MailRuntime, arguments: &Value) -> MailResu
     return Err(mailbox_not_found(&accounts, reference));
   }
   entries.sort_by_key(|entry| std::cmp::Reverse(entry.summary.last_date));
-  if unread_only {
-    // The store counts a thread unread when any location in scope is; keep only threads unread by the same
-    // location rule the cards use (a Sent listing ignores the Inbox copy's flags).
-    let before = entries.len();
-    entries.retain(|entry| {
-      entry
-        .account
-        .read(|store| store.thread(entry.summary.id))
-        .ok()
-        .flatten()
-        .is_none_or(|detail| scoped_counts(&detail, entry.mailbox_id).0 > 0)
-    });
-    total = total.saturating_sub((before - entries.len()) as u64);
-  }
-  let page: Vec<Entry> = entries.into_iter().skip(offset).take(limit).collect();
+  let page: Vec<Entry> = entries.into_iter().skip(offset - skip).take(limit).collect();
   let view = View {
     compact,
     several_accounts: runtime.accounts().len() > 1,
@@ -193,31 +176,6 @@ impl Filter {
       ..ThreadListQuery::default()
     }
   }
-
-  fn keeps(self, summary: &ThreadSummary) -> bool {
-    self.after.is_none_or(|after| summary.last_date >= after)
-      && self.before.is_none_or(|before| summary.last_date < before)
-      && self
-        .min_message_count
-        .is_none_or(|count| summary.thread_message_count >= count)
-  }
-}
-
-/// The first `window` threads of a scope and how many there are.
-fn page_of(
-  account: &MailAccount,
-  resolved: &Scope,
-  filter: Filter,
-  window: usize,
-) -> MailResult<(Vec<ThreadSummary>, u64)> {
-  let query = ThreadListQuery {
-    mailbox_ids: resolved.mailbox_ids(),
-    absent_from_mailbox_ids: resolved.absent_for_threads(),
-    limit: window,
-    ..filter.query()
-  };
-  let page = account.read(|store| store.list_threads(&query))?;
-  Ok((page.threads, page.total))
 }
 
 /// Message-level filters a thread list narrows by: an attachment kind, sender, recipient, or subject words.
@@ -235,15 +193,16 @@ impl Matching<'_> {
   }
 }
 
-/// Threads with a message matching `matching`, newest first, from the newest 500 such messages.
-fn with_matching(
+/// Apply message filters and scoped unread flags before taking the account's part of the merge window.
+fn page_of(
   account: &MailAccount,
   resolved: &Scope,
   matching: Matching<'_>,
   filter: Filter,
+  skip: usize,
   window: usize,
 ) -> MailResult<(Vec<ThreadSummary>, u64)> {
-  let query = SearchQuery {
+  let messages = matching.any().then(|| SearchQuery {
     mailbox_ids: resolved.mailbox_ids(),
     absent_from_mailbox_ids: resolved.absent_for_messages(),
     unread: filter.unread_only.then_some(true),
@@ -252,35 +211,29 @@ fn with_matching(
     from: matching.from.map(str::to_owned),
     to: matching.to.map(str::to_owned),
     subject: matching.subject.map(str::to_owned),
-    limit: MAX_PAGE_LIMIT,
     ..SearchQuery::default()
+  });
+  let query = ThreadListQuery {
+    mailbox_ids: resolved.mailbox_ids(),
+    absent_from_mailbox_ids: resolved.absent_for_threads(),
+    offset: skip,
+    limit: window,
+    ..filter.query()
   };
-  let candidates = account.read(|store| store.search(&query))?;
-  let mut seen = HashSet::new();
-  let threads: Vec<i64> = candidates
-    .iter()
-    .filter(|candidate| matching.kind.is_none_or(|kind| search::has_kind(candidate, kind)))
-    .map(|candidate| candidate.thread_id)
-    .filter(|thread| seen.insert(*thread))
-    .collect();
-  let narrowed = filter.after.is_some() || filter.before.is_some() || filter.min_message_count.is_some();
-  let mut summaries = Vec::new();
-  let mut total = 0_u64;
-  for thread in threads {
-    if !narrowed && summaries.len() >= window {
-      total += 1;
-      continue;
-    }
-    let Some(detail) = account.read(|store| store.thread(thread))? else {
-      continue;
-    };
-    if filter.keeps(&detail.summary) {
-      total += 1;
-      if summaries.len() < window {
-        summaries.push(detail.summary);
-      }
-    }
+  if messages.is_none() && !filter.unread_only && window <= MAX_PAGE_LIMIT {
+    let page = account.read(|store| store.list_threads(&query))?;
+    return Ok((page.threads, page.total));
   }
+  let mut summaries = Vec::new();
+  let total = account.read(|store| {
+    store.thread_window(
+      &query,
+      messages.as_ref(),
+      |mime, name| matching.kind.is_none_or(|kind| kinds::is(kind, mime, name, false)),
+      |locations| shape::flag_locations(locations, resolved.flag_mailbox()).any(|location| !location.flags.seen),
+      |summary| summaries.push(summary),
+    )
+  })?;
   Ok((summaries, total))
 }
 

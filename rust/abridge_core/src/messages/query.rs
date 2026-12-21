@@ -8,7 +8,7 @@ use std::path::Path;
 
 use super::Context;
 use super::args;
-use super::contacts::{Names, normalize_email, phone_digits, same_handle, sender_matches};
+use super::contacts::{Names, is_local, normalize_email, phone_digits, same_handle, sender_matches};
 use super::error::MessagesError;
 use super::rows::{self, MessageRow, UNREAD, VISIBLE};
 use super::shape::{self, ChatInfo};
@@ -159,20 +159,22 @@ pub(crate) fn resolve_chat(
 /// name matches a group's name, or the direct chats of a contact with that name. Identity is the contact (its
 /// identifier from the lookup), so one person's phone and email chats are one match, and two contacts sharing a
 /// name are two. More than one group or person is ambiguous: nothing is guessed.
-fn chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet, MessagesError> {
+pub(super) fn chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet, MessagesError> {
   let wanted = name.trim().to_lowercase();
-  let handle_mode = phone_digits(&wanted).is_some() || normalize_email(&wanted).is_some();
-  let mut matches: Vec<(String, ChatActivity)> = Vec::new();
+  let phone = phone_digits(&wanted);
+  let handle_mode = phone.is_some() || normalize_email(&wanted).is_some();
+  let ambiguous_number = phone.is_some_and(|digits| is_local(&wanted, &digits) && names.ambiguous_local(&digits));
+  let mut matches = Vec::new();
   for chat in load_chats(conn)? {
     if let Some(identity) = identity(&chat.info, &wanted, handle_mode, names) {
       matches.push((identity, chat));
     }
   }
-  let mut identities: Vec<&str> = matches.iter().map(|(identity, _)| identity.as_str()).collect();
-  identities.sort_unstable();
-  identities.dedup();
-  match identities.len() {
-    0 => {
+  match matches.first() {
+    None if ambiguous_number => Err(MessagesError::invalid(
+      "this local number matches several full numbers; include the country code with a leading +",
+    )),
+    None => {
       let mut message = format!(
         "no chat is named {name:?} (exact, case-insensitive: a group's name, a contact's name, or a phone number or \
          address); call messages_list_chats with query to look around"
@@ -182,10 +184,14 @@ fn chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet
       }
       Err(MessagesError::new("chat_not_found", message))
     }
-    1 => Ok(ChatSet {
-      chats: matches.into_iter().map(|(_, chat)| chat.info).collect(),
-    }),
-    count => {
+    Some((first, _))
+      if !ambiguous_number && first != &Identity::Ambiguous && matches.iter().all(|(id, _)| id == first) =>
+    {
+      Ok(ChatSet {
+        chats: matches.into_iter().map(|(_, chat)| chat.info).collect(),
+      })
+    }
+    _ => {
       let candidates: Vec<Value> = matches
         .iter()
         .map(|(_, chat)| shape::chat_candidate(&chat.info, chat.last_date, names))
@@ -194,7 +200,7 @@ fn chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet
         MessagesError::new(
           "chat_name_ambiguous",
           format!(
-            "chat_name {name:?} matches {count} different people or groups; pass the chat_identifier of one candidate"
+            "{name:?} matches more than one recipient; pass a full number with country code or the chat_identifier of one candidate"
           ),
         )
         .with_candidates(Value::Array(candidates)),
@@ -203,27 +209,37 @@ fn chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet
   }
 }
 
-/// Who a chat is when it matches `wanted`: `handle` (handle mode: every chat with that handle is one), `group:<rowid>`,
-/// or `person:<contact identifier>`.
-fn identity(chat: &ChatInfo, wanted: &str, handle_mode: bool, names: &Names) -> Option<String> {
+#[derive(PartialEq, Eq)]
+enum Identity<'a> {
+  Group(i64),
+  Person(&'a str),
+  Handle(String),
+  Ambiguous,
+}
+
+fn identity<'a>(chat: &ChatInfo, wanted: &str, handle_mode: bool, names: &'a Names) -> Option<Identity<'a>> {
   let direct = chat.kind() == "direct";
   if handle_mode {
-    return (direct && chat.participants.iter().any(|handle| same_handle(handle, wanted))).then(|| "handle".to_owned());
+    let handle = chat.participants.first()?;
+    if !direct || !same_handle(handle, wanted) {
+      return None;
+    }
+    return phone_digits(handle)
+      .or_else(|| normalize_email(handle))
+      .map(Identity::Handle);
   }
   if chat
     .display_name
     .as_deref()
     .is_some_and(|name| name.trim().to_lowercase() == wanted)
   {
-    return Some(format!("group:{}", chat.rowid));
+    return Some(Identity::Group(chat.rowid));
   }
   if !direct {
     return None;
   }
-  chat.participants.iter().find_map(|handle| {
-    let name = names.name(handle)?;
-    (name.trim().to_lowercase() == wanted).then(|| format!("person:{}", names.contact_id(handle).unwrap_or(name)))
-  })
+  let (_, id) = names.contact(chat.participants.first()?, Some(wanted))?;
+  Some(id.map_or(Identity::Ambiguous, Identity::Person))
 }
 
 /// Adds `next_offset` when more items remain after this page, and `names_note` when names were not resolved.
@@ -242,8 +258,9 @@ pub(crate) fn list_chats(path: &Path, arguments: &Value, ctx: &Context<'_>) -> R
   let (limit, offset) = args::page(arguments, CHATS_DEFAULT, CHATS_MAX)?;
   let query = args::optional_string(arguments, "query")?;
   let unread_only = args::optional_bool(arguments, "unread")?;
-  let names = ctx.names();
+  let mut names = ctx.names();
   super::store::with_snapshot(path, |conn| {
+    names.bind_handles(conn, arguments)?;
     let mut chats: Vec<ChatActivity> = load_chats(conn)?
       .into_iter()
       .filter(|chat| !unread_only || chat.unread > 0)
@@ -382,8 +399,9 @@ pub(crate) fn list_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -
   let sender = SenderFilter::read(arguments)?;
   let kind = attachment_kind_argument(arguments)?;
   let file_available = args::optional_bool(arguments, "file_available")?;
-  let names = ctx.names();
+  let mut names = ctx.names();
   super::store::with_snapshot(path, |conn| {
+    names.bind_handles(conn, arguments)?;
     let set = resolve_chat(conn, arguments, &names, true)?.ok_or_else(chat_not_found)?;
     let rowids = set.rowids();
     let sql = format!(

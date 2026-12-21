@@ -128,10 +128,29 @@ pub(crate) struct MailAccount {
   pub(crate) tuning: SyncTuning,
   /// The session tool calls use, so on-demand fetches and writes never wait behind IDLE.
   pub(crate) ops_session: tokio::sync::Mutex<Option<Session>>,
+  /// Conflicting writes must fail immediately, even while the first call is waiting on SMTP.
+  active_messages: std::sync::Mutex<std::collections::HashSet<i64>>,
   /// When each mailbox was last checked against the server, and probe requests.
   pub(crate) fresh: Freshness,
   /// Whether the server is Gmail (`X-GM-EXT-1` after login), remembered in the cache across restarts.
   gmail: std::sync::atomic::AtomicBool,
+}
+
+/// Held from target resolution through cleanup. Only the set membership, not the mutex, spans I/O.
+pub(crate) struct MessageGuard<'a> {
+  account: &'a MailAccount,
+  message_id: i64,
+}
+
+impl Drop for MessageGuard<'_> {
+  fn drop(&mut self) {
+    self
+      .account
+      .active_messages
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .remove(&self.message_id);
+  }
 }
 
 /// How an account archives mail.
@@ -177,9 +196,27 @@ impl MailAccount {
       cancel,
       tuning,
       ops_session: tokio::sync::Mutex::new(None),
+      active_messages: std::sync::Mutex::default(),
       fresh: Freshness::default(),
       gmail: std::sync::atomic::AtomicBool::new(false),
     }
+  }
+
+  pub(crate) fn guard_message(&self, message_id: i64) -> MailResult<MessageGuard<'_>> {
+    let mut active = self
+      .active_messages
+      .lock()
+      .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !active.insert(message_id) {
+      return Err(MailError::new(
+        "draft_in_progress",
+        "this message is already being sent or changed. This request changed or sent nothing; check the first result",
+      ));
+    }
+    Ok(MessageGuard {
+      account: self,
+      message_id,
+    })
   }
 
   pub(crate) fn identifier(&self) -> &str {

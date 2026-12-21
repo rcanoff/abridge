@@ -313,10 +313,12 @@ Its responsibilities include:
 
 | Tab | Purpose |
 |-----|---------|
-| **MCP** | Server on/off, host, port, endpoint, API key, and **Add to an agent…**, which copies a setup command for an MCP client |
-| **Permissions** | Provider capability trees with Apple vs MCP enforcement, including Full Disk Access and Automation for Notes and Messages, and the Mail capabilities |
+| **Overview** | Live server controls, recent authenticated agents, app access and permission repair. New users can start the server, choose apps, connect an agent and verify a new handshake. |
+| **Permissions** | Per-app tools, read-only defaults, pause and restore, Apple grants, and calendar and reminder list scope |
 | **Mail** | Accounts: add with the iCloud or Gmail preset or a custom host, sync status, switches for changes and for sending, change password, remove |
-| **Diagnostics** | Usage log viewer, logging toggle, export |
+| **Activity** | Recent events, success and failure filters, recovery links, recording, copy and clear |
+| **MCP Server** | Server on/off, pause, port, active endpoint, access key, restart and agent setup |
+| **General** | Launch at login, icon mode, update preferences and checks, access key storage and About |
 
 The application is not intended to browse, edit, or manage Apple data or mail directly.
 
@@ -403,15 +405,13 @@ Lifecycle events are also captured: server start/stop, port bind, MCP client `in
 
 ### User control
 
-- **Record tool usage** toggle in Diagnostics (default: on).
+- **Record activity** in Activity (default: on). Agent verification works independently and retains only a recognized agent category or an unknown label, time and connection sequence for the running server.
 - When off, new events are not recorded. Existing buffer remains readable until cleared or rotated out.
 - Logs are local only — no cloud sync or remote telemetry.
 
 ### Storage
 
-- In-memory ring buffer (bounded, e.g. last 1,000 events).
-- Optional persistence to a local log file under `~/Library/Logs/ABridge/`.
-- Rust owns collection and retention; Swift surfaces logs in the Diagnostics UI.
+- The MCP diagnostics log holds up to 1,000 events in memory. Activity keeps the latest 100 across server restarts until cleared or the app quits. Clearing history clears both.
 
 ### MCP diagnostics tool
 

@@ -1,4 +1,4 @@
-//! Bounded in-memory usage audit log for diagnostics.
+//! In-memory client presence and the optional, bounded diagnostics log for one server handle.
 
 use std::collections::VecDeque;
 use std::sync::Mutex;
@@ -28,9 +28,53 @@ pub struct UsageAuditEntry {
   pub duration_ms: Option<u64>,
 }
 
+/// Last authenticated initialize for one known agent brand or the shared `unknown` bucket.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct ClientHandshake {
+  pub client_id: String,
+  pub timestamp_utc: String,
+  /// Sequence across all brands on this handle, independent of the wall clock and logging.
+  pub count: u64,
+}
+
+// Only these constants may leave the request. Client metadata can be arbitrary secret text.
+fn client_id(name: &str) -> &'static str {
+  const AGENTS: &[(&str, &[&str])] = &[
+    ("claudeCode", &["claude-code", "claude code"]),
+    ("codex", &["codex-mcp-client", "codex-cli", "codex_cli_rs"]),
+    ("grok", &["grok-cli"]),
+    ("pi", &["pi-coding-agent", "pi-mcp-adapter"]),
+    ("omp", &["omp-coding-agent", "oh-my-pi"]),
+    ("hermes", &["hermes-agent", "hermes agent"]),
+    ("openClaw", &["openclaw-mcp-client"]),
+    ("antigravity", &["agy"]),
+  ];
+  let name = name.trim();
+  for &(id, aliases) in AGENTS {
+    if name.eq_ignore_ascii_case(id) || aliases.iter().any(|alias| name.eq_ignore_ascii_case(alias)) {
+      return id;
+    }
+  }
+  "unknown"
+}
+
+struct AuditState {
+  entries: VecDeque<UsageAuditEntry>,
+  logging_enabled: bool,
+  handshakes: Vec<ClientHandshake>,
+}
+
+impl AuditState {
+  fn push(&mut self, entry: UsageAuditEntry) {
+    if self.entries.len() >= MAX_ENTRIES {
+      self.entries.pop_front();
+    }
+    self.entries.push_back(entry);
+  }
+}
+
 pub struct UsageAuditStore {
-  entries: Mutex<VecDeque<UsageAuditEntry>>,
-  logging_enabled: Mutex<bool>,
+  inner: Mutex<AuditState>,
 }
 
 impl Default for UsageAuditStore {
@@ -42,67 +86,106 @@ impl Default for UsageAuditStore {
 impl UsageAuditStore {
   pub fn new() -> Self {
     Self {
-      entries: Mutex::new(VecDeque::with_capacity(MAX_ENTRIES)),
-      logging_enabled: Mutex::new(true),
+      inner: Mutex::new(AuditState {
+        entries: VecDeque::new(),
+        logging_enabled: true,
+        handshakes: Vec::new(),
+      }),
     }
   }
 
-  pub fn record(&self, event_type: &str, tool_name: Option<&str>, success: bool, duration_ms: Option<u64>) {
-    if !self.logging_enabled() {
+  pub fn record(
+    &self,
+    event_type: &'static str,
+    tool_name: Option<&'static str>,
+    success: bool,
+    duration_ms: Option<u64>,
+  ) {
+    let Ok(mut state) = self.inner.lock() else {
+      tracing::warn!("usage audit store lock poisoned; skipping record");
+      return;
+    };
+    if !state.logging_enabled {
       return;
     }
 
-    let entry = UsageAuditEntry {
+    state.push(UsageAuditEntry {
       timestamp_utc: utc_now_iso8601(),
       event_type: event_type.into(),
       tool_name: tool_name.map(str::to_owned),
       success,
       duration_ms,
-    };
+    });
+  }
 
-    let Ok(mut entries) = self.entries.lock() else {
+  pub fn record_initialize(&self, name: &str) {
+    let id = client_id(name);
+    let Ok(mut state) = self.inner.lock() else {
       tracing::warn!("usage audit store lock poisoned; skipping record");
       return;
     };
 
-    if entries.len() >= MAX_ENTRIES {
-      entries.pop_front();
+    let timestamp_utc = utc_now_iso8601();
+    if state.logging_enabled {
+      state.push(UsageAuditEntry {
+        timestamp_utc: timestamp_utc.clone(),
+        event_type: EVENT_MCP_INITIALIZE.into(),
+        tool_name: None,
+        success: true,
+        duration_ms: None,
+      });
     }
-    entries.push_back(entry);
+    // At most one entry per allowlisted ID, plus one for every unrecognized client combined.
+    let clients = &mut state.handshakes;
+    let count = clients.last().map_or(1, |last| last.count.saturating_add(1));
+    clients.retain(|client| client.client_id != id);
+    clients.push(ClientHandshake {
+      client_id: id.into(),
+      timestamp_utc,
+      count,
+    });
   }
 
-  pub fn entries(&self) -> Vec<UsageAuditEntry> {
-    match self.entries.lock() {
-      Ok(entries) => entries.iter().cloned().collect(),
+  pub fn recent_client_handshakes(&self) -> Vec<ClientHandshake> {
+    match self.inner.lock() {
+      Ok(state) => state.handshakes.clone(),
       Err(_) => Vec::new(),
     }
   }
 
-  pub fn entries_limited(&self, limit: Option<usize>) -> Vec<UsageAuditEntry> {
-    let all = self.entries();
-    match limit {
-      Some(0) => Vec::new(),
-      Some(n) if n < all.len() => all[all.len() - n..].to_vec(),
-      _ => all,
+  pub fn clear_entries(&self) {
+    if let Ok(mut state) = self.inner.lock() {
+      state.entries.clear();
     }
   }
 
+  pub fn entries(&self) -> Vec<UsageAuditEntry> {
+    self.usage_log_response(None).entries
+  }
+
   pub fn usage_log_response(&self, limit: Option<usize>) -> UsageLogResponse {
+    let Ok(state) = self.inner.lock() else {
+      return UsageLogResponse {
+        logging_enabled: false,
+        entries: Vec::new(),
+      };
+    };
+    let start = state.entries.len().saturating_sub(limit.unwrap_or(MAX_ENTRIES));
     UsageLogResponse {
-      logging_enabled: self.logging_enabled(),
-      entries: self.entries_limited(limit),
+      logging_enabled: state.logging_enabled,
+      entries: state.entries.range(start..).cloned().collect(),
     }
   }
 
   pub fn set_logging_enabled(&self, enabled: bool) {
-    if let Ok(mut guard) = self.logging_enabled.lock() {
-      *guard = enabled;
+    if let Ok(mut state) = self.inner.lock() {
+      state.logging_enabled = enabled;
     }
   }
 
   pub fn logging_enabled(&self) -> bool {
-    match self.logging_enabled.lock() {
-      Ok(guard) => *guard,
+    match self.inner.lock() {
+      Ok(state) => state.logging_enabled,
       Err(_) => false,
     }
   }
@@ -137,16 +220,36 @@ mod tests {
   use super::*;
 
   #[test]
+  fn presence_accepts_only_known_client_names() {
+    for (name, id) in [
+      ("claude-code", "claudeCode"),
+      ("codex-mcp-client", "codex"),
+      ("Grok", "grok"),
+      ("pi-coding-agent", "pi"),
+      ("omp-coding-agent", "omp"),
+      ("Hermes Agent", "hermes"),
+      ("OpenClaw", "openClaw"),
+      ("Antigravity", "antigravity"),
+      ("", "unknown"),
+      ("omp\nsecret", "unknown"),
+      ("not-codex", "unknown"),
+      ("pi-with-private-info", "unknown"),
+    ] {
+      assert_eq!(client_id(name), id);
+    }
+  }
+
+  #[test]
   fn ring_buffer_drops_oldest_at_capacity() {
     let store = UsageAuditStore::new();
     for index in 0..MAX_ENTRIES {
-      store.record(&format!("event_{index}"), None, true, None);
+      store.record(EVENT_TOOL_CALL, Some("my_tool"), true, Some(index as u64));
     }
     store.record("overflow", None, true, None);
 
     let entries = store.entries();
     assert_eq!(entries.len(), MAX_ENTRIES);
-    assert_eq!(entries.first().expect("first").event_type, "event_1");
+    assert_eq!(entries.first().expect("first").duration_ms, Some(1));
     assert_eq!(entries.last().expect("last").event_type, "overflow");
   }
 
@@ -200,16 +303,18 @@ mod tests {
   }
 
   #[test]
-  fn entries_limited_returns_most_recent_entries() {
+  fn usage_log_returns_most_recent_entries() {
     let store = UsageAuditStore::new();
     for index in 0..5 {
-      store.record(&format!("event_{index}"), None, true, None);
+      store.record(EVENT_TOOL_CALL, Some("my_tool"), true, Some(index));
     }
 
-    let limited = store.entries_limited(Some(2));
+    let limited = store.usage_log_response(Some(2)).entries;
     assert_eq!(limited.len(), 2);
-    assert_eq!(limited[0].event_type, "event_3");
-    assert_eq!(limited[1].event_type, "event_4");
+    assert_eq!(limited[0].duration_ms, Some(3));
+    assert_eq!(limited[1].duration_ms, Some(4));
+    assert!(store.usage_log_response(Some(0)).entries.is_empty());
+    assert_eq!(store.usage_log_response(Some(usize::MAX)).entries, store.entries());
   }
 
   #[test]

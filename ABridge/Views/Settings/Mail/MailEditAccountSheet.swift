@@ -4,12 +4,11 @@ struct MailEditAccountSheet: View {
     let account: MailAccount
     let mailAccountsStore: MailAccountsStore
 
-    @Environment(\.dismiss) private var dismiss
     @State private var label: String
     @State private var senderName: String
     @State private var aliases: [String]
     @State private var newAlias = ""
-    @State private var isSaving = false
+    @State private var password = ""
 
     init(account: MailAccount, mailAccountsStore: MailAccountsStore) {
         self.account = account
@@ -19,42 +18,51 @@ struct MailEditAccountSheet: View {
         _aliases = State(initialValue: account.aliases)
     }
 
+    private var proposedAliases: [String] {
+        newAlias.isEmpty ? aliases : aliases + [newAlias]
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let issue = mailAccountsStore.identityIssue(
+            address: account.address, aliases: proposedAliases, replacing: account
+        )
+        MailVerificationSheet(
+            store: mailAccountsStore, title: "Edit account",
+            canVerify: issue == nil && (!account.requiresVerification || !password.isEmpty), verify: verify
+        ) {
             Form {
                 Section {
                     LabeledContent("Account", value: account.address)
+                    if issue == .invalidAddress || issue == .duplicateAddress {
+                        MailAccountFailureView(failure: MailAccountFailure(.invalidSettings))
+                    }
                     MailAccountNameFields(label: $label, senderName: $senderName)
                 }
 
-                MailAccountAliasesSection(aliases: $aliases, newAlias: $newAlias, address: account.address)
+                MailAccountAliasesSection(aliases: $aliases, newAlias: $newAlias, issue: issue)
+                Section {
+                    SecureField(
+                        "App-specific password", text: $password,
+                        prompt: Text(account.requiresVerification ? "Required" : "Use saved password")
+                    )
+                    .textContentType(.password)
+                } footer: {
+                    if account.requiresVerification {
+                        Text("Check the servers before verifying: \(account.imapHost) and \(account.smtpHost).")
+                    } else {
+                        Text("Leave blank to use the saved password. A new password replaces it only when you save.")
+                    }
+                }
             }
             .formStyle(.grouped)
-            // A grouped Form in a sheet takes only its minimum height; leave room for the aliases.
-            .frame(minHeight: 320 + MailAccountAliasesSection.listHeight(for: aliases.count))
-            .disabled(isSaving)
-
-            MailSheetActions(
-                isVerifying: false,
-                confirmTitle: "Save",
-                onCancel: { dismiss() },
-                onConfirm: save
-            )
-            .disabled(isSaving)
+            .frame(height: 390)
         }
-        .frame(width: 440)
+        .onDisappear { password = "" }
     }
 
-    private func save() {
-        isSaving = true
-        Task {
-            await mailAccountsStore.setIdentity(
-                label: label,
-                senderName: senderName,
-                aliases: aliases + [newAlias],
-                for: account
-            )
-            dismiss()
-        }
+    private func verify() async throws(MailAccountFailure) -> MailAccountReview {
+        try await mailAccountsStore.verifyIdentity(
+            label: label, senderName: senderName, aliases: proposedAliases, for: account, password: password
+        )
     }
 }

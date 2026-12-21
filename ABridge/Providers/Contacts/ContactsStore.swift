@@ -1,10 +1,11 @@
 @preconcurrency import Contacts
 import Foundation
 
+@MainActor
 enum ContactsKeyDescriptors {
-    nonisolated(unsafe) static let all: [CNKeyDescriptor] = [
+    /// Rust also uses list_contacts for fuzzy ranking and Messages handle lookup.
+    static let list: [CNKeyDescriptor] = [
         CNContactIdentifierKey as CNKeyDescriptor,
-        CNContactTypeKey as CNKeyDescriptor,
         CNContactGivenNameKey as CNKeyDescriptor,
         CNContactFamilyNameKey as CNKeyDescriptor,
         CNContactMiddleNameKey as CNKeyDescriptor,
@@ -12,8 +13,16 @@ enum ContactsKeyDescriptors {
         CNContactNameSuffixKey as CNKeyDescriptor,
         CNContactNicknameKey as CNKeyDescriptor,
         CNContactOrganizationNameKey as CNKeyDescriptor,
-        CNContactDepartmentNameKey as CNKeyDescriptor,
         CNContactJobTitleKey as CNKeyDescriptor,
+        CNContactNoteKey as CNKeyDescriptor,
+        CNContactImageDataAvailableKey as CNKeyDescriptor,
+        CNContactPhoneNumbersKey as CNKeyDescriptor,
+        CNContactEmailAddressesKey as CNKeyDescriptor,
+    ]
+
+    static let detail: [CNKeyDescriptor] = list + [
+        CNContactTypeKey as CNKeyDescriptor,
+        CNContactDepartmentNameKey as CNKeyDescriptor,
         CNContactPhoneticGivenNameKey as CNKeyDescriptor,
         CNContactPhoneticMiddleNameKey as CNKeyDescriptor,
         CNContactPhoneticFamilyNameKey as CNKeyDescriptor,
@@ -21,12 +30,8 @@ enum ContactsKeyDescriptors {
         CNContactPreviousFamilyNameKey as CNKeyDescriptor,
         CNContactBirthdayKey as CNKeyDescriptor,
         CNContactNonGregorianBirthdayKey as CNKeyDescriptor,
-        CNContactNoteKey as CNKeyDescriptor,
         CNContactImageDataKey as CNKeyDescriptor,
         CNContactThumbnailImageDataKey as CNKeyDescriptor,
-        CNContactImageDataAvailableKey as CNKeyDescriptor,
-        CNContactPhoneNumbersKey as CNKeyDescriptor,
-        CNContactEmailAddressesKey as CNKeyDescriptor,
         CNContactPostalAddressesKey as CNKeyDescriptor,
         CNContactUrlAddressesKey as CNKeyDescriptor,
         CNContactDatesKey as CNKeyDescriptor,
@@ -36,7 +41,7 @@ enum ContactsKeyDescriptors {
     ]
 }
 
-struct ContactsContainerRecord: Equatable, Sendable {
+struct ContactsContainerRecord: Equatable {
     var identifier: String
     var name: String
     var type: String

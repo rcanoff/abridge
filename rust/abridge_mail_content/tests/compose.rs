@@ -178,7 +178,7 @@ fn draft_keeps_bcc_and_sending_strips_it() {
     sendable.recipients,
     vec!["rbrooks@example.com", "team@example.com", "audit@example.com"]
   );
-  assert_eq!(sendable.from, Some(jordan()));
+  assert_eq!(sendable.headers.from, [jordan()]);
   let sent_text = String::from_utf8_lossy(&sendable.bytes);
   assert!(!sent_text.contains("audit@example.com"));
   assert_eq!(

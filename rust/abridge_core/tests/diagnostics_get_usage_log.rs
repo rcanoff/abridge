@@ -89,6 +89,35 @@ fn get_usage_log_response_shape_and_no_sensitive_tokens() {
 }
 
 #[test]
+fn diagnostics_never_returns_client_info_or_unresolved_tool_input() {
+  let port = allocate_test_port();
+  let handle = create_server(diagnostics_config(port), Box::new(MockProviderBridge::new())).unwrap();
+  handle.start().unwrap();
+  let init = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"OpenClaw","version":"private-version"}}}"#;
+  let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"private-tool","arguments":{"value":"private-data"}}}"#;
+  let log = r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"diagnostics_get_usage_log"}}"#;
+  http_post_json("/mcp", "127.0.0.1", port, init, TEST_TOKEN);
+  http_post_json("/mcp", "127.0.0.1", port, call, TEST_TOKEN);
+  handle.set_usage_logging_enabled(false);
+  let (_, response) = http_post_json("/mcp", "127.0.0.1", port, log, TEST_TOKEN);
+  assert!(!response.contains("private-"));
+  assert!(!response.contains("openClaw"));
+  assert!(!response.contains("OpenClaw"));
+  let payload = parse_tool_result_payload(&response);
+  let failure = payload["entries"].as_array().unwrap().last().unwrap();
+  assert_eq!(failure["tool_name"], "<unknown>");
+  assert_eq!(failure["success"], false);
+  assert_eq!(handle.recent_client_handshakes()[0].client_id, "openClaw");
+
+  handle.clear_usage_audit_entries();
+  let (_, response) = http_post_json("/mcp", "127.0.0.1", port, log, TEST_TOKEN);
+  let cleared = parse_tool_result_payload(&response);
+  assert_eq!(cleared["logging_enabled"], false);
+  assert_eq!(cleared["entries"], serde_json::json!([]));
+  handle.stop().unwrap();
+}
+
+#[test]
 fn get_usage_log_respects_limit() {
   let port = allocate_test_port();
   let mock = MockProviderBridge::new();

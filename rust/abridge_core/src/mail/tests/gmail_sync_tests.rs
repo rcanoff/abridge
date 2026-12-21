@@ -139,8 +139,8 @@ fn gmail_flags_apply_once_and_trash_leaves_every_label() {
     seen: Some(true),
     flagged: Some(true),
   };
-  let outcome = h.account.set_flags(&[row], write).unwrap();
-  assert_eq!(outcome[0].result, Ok(true));
+  let outcome = h.account.set_flags(&[row], write, None, false).unwrap();
+  assert_eq!(outcome[0].changes.len(), 1);
   assert_eq!(server.commands_matching("UID STORE"), 1, "one STORE for all labels");
   let detail = h.read(|s| s.message(row)).unwrap();
   assert_eq!(detail.locations.len(), 3);
@@ -151,7 +151,7 @@ fn gmail_flags_apply_once_and_trash_leaves_every_label() {
     let inbox = state.mailboxes.iter().find(|m| m.name == "INBOX").unwrap();
     inbox.messages.iter().find(|m| m.uid == 2).unwrap().gm_msgid
   };
-  h.account.trash_messages(&[row]).unwrap();
+  h.account.trash_messages(&[row], false).unwrap();
   let detail = h.read(|s| s.message(row)).unwrap();
   let located: Vec<&str> = detail.locations.iter().map(|l| l.mailbox_path.as_str()).collect();
   assert_eq!(located, vec![TRASH]);

@@ -3,6 +3,7 @@
 //! answer per message; `search` selections answer counts, top senders, the date range, and a sample (`batch_report`).
 //! The call fails only when no message was changed or already as asked. Every answer says how to undo it.
 
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::{Map, Value, json};
@@ -14,7 +15,7 @@ use super::sync_note::{NoteFor, sync_note};
 use super::write::{error_json, message_identifier};
 use crate::mail::account::MailAccount;
 use crate::mail::error::{MailError, MailResult};
-use crate::mail::ops::write::{FlagWrite, ItemOutcome};
+use crate::mail::ops::write::{FlagWrite, ItemOutcome, Source};
 use crate::mail::runtime::MailRuntime;
 
 /// What a bulk tool does.
@@ -49,9 +50,13 @@ pub(super) fn update_messages(runtime: &MailRuntime, arguments: &Value) -> MailR
 
 /// Moves to a mailbox path or role word, creating the path with `create_mailbox`.
 pub(super) fn move_messages(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
-  let mailbox = args::string(arguments, "mailbox").ok_or_else(|| {
-    invalid("pass mailbox: a path from mail_list_mailboxes or a role word such as archive; nothing was changed")
-  })?;
+  let mailbox = arguments
+    .get("mailbox")
+    .and_then(Value::as_str)
+    .filter(|path| !path.trim().is_empty())
+    .ok_or_else(|| {
+      invalid("pass mailbox: a path from mail_list_mailboxes or a role word such as archive; nothing was changed")
+    })?;
   let create = args::boolean(arguments, "create_mailbox").unwrap_or(false);
   run(runtime, arguments, Action::Move { mailbox, create })
 }
@@ -88,31 +93,77 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
     sync_note(&accounts, NoteFor::Search)
   });
   let dry_run = args::boolean(arguments, "dry_run").unwrap_or(false);
-  let before = batch_report::before(&selection);
-  if dry_run {
-    let mut answer = batch_report::dry_run(arguments, action, &selection, &before, by_search);
-    if let Some(object) = answer.as_object_mut() {
-      if let Some(note) = note {
-        object.insert("sync_note".into(), json!(note));
+  let copies = arguments
+    .get("source_copies")
+    .map(|values| {
+      let tokens = values
+        .as_array()
+        .ok_or_else(|| invalid("pass the list of source_copies from undo; nothing was changed"))?;
+      let copies = tokens
+        .iter()
+        .filter_map(Value::as_str)
+        .filter(|token| !token.is_empty())
+        .collect::<HashSet<_>>();
+      if copies.len() != tokens.len() {
+        return Err(invalid("pass source_copies unchanged from undo; nothing was changed"));
       }
-      if let Some(junk) = batch_report::junk_note(action, &selection) {
-        object.insert("junk_note".into(), json!(junk));
-      }
-    }
-    return Ok(answer);
+      Ok(copies)
+    })
+    .transpose()?;
+  let source = arguments
+    .get("source_mailbox")
+    .and_then(Value::as_str)
+    .map(|path| Source {
+      path,
+      copies: copies.as_ref(),
+    });
+  if let Some(copies) = &copies
+    && (source.is_none() || copies.is_empty() || by_search || arguments.get("thread_identifiers").is_some())
+  {
+    return Err(invalid(
+      "pass source_copies unchanged with the undo message_identifiers and source_mailbox; nothing was changed",
+    ));
   }
+  let before = (by_search || dry_run).then(|| batch_report::before(&selection));
+  let archive = if copies.is_some() {
+    None
+  } else {
+    batch_report::gmail_archive(action, &selection)
+  };
+  let mut undo = BTreeMap::new();
   let mut done = Vec::new();
   let mut unchanged = Vec::new();
   let mut failed: Vec<(String, MailError)> = Vec::new();
   for (account, rows) in &selection.groups {
-    match write(account, rows, action) {
+    match write(account, rows, action, source, dry_run) {
       Ok(outcomes) => {
         for outcome in outcomes {
           let identifier = message_identifier(account, outcome.message_id);
-          match outcome.result {
-            Ok(true) => done.push((account.clone(), outcome.message_id)),
-            Ok(false) => unchanged.push(identifier),
-            Err(error) => failed.push((identifier, error)),
+          let changed = outcome.would_change || !outcome.changes.is_empty();
+          if let Some(error) = outcome.error {
+            if !changed {
+              failed.push((identifier, error));
+              continue;
+            }
+            let message = if dry_run {
+              "only some copies could be previewed; nothing was changed"
+            } else {
+              "only some changes were confirmed; undo covers those changes. Check the message before retrying"
+            };
+            failed.push((identifier.clone(), MailError::new(error.code, message)));
+          }
+          if !changed {
+            unchanged.push(identifier);
+          } else {
+            if !dry_run {
+              for (change, copy) in outcome.changes {
+                undo
+                  .entry(change)
+                  .or_insert_with(Vec::new)
+                  .push((identifier.clone(), copy));
+              }
+            }
+            done.push(identifier);
           }
         }
       }
@@ -126,19 +177,18 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
   if done.is_empty() && unchanged.is_empty() {
     return Err(nothing_succeeded(&failed));
   }
-  let mut answer = if by_search {
-    batch_report::search_summary(action, &selection, &before, &done, unchanged.len())
+  let mut answer = if let Some(before) = before {
+    if dry_run {
+      batch_report::dry_run(action, &selection, &before, done, unchanged.len())
+    } else {
+      batch_report::search_summary(action, &selection, &before, &done, unchanged.len())
+    }
   } else {
     let mut answer = Map::new();
-    let done_ids: Vec<String> = done
-      .iter()
-      .map(|(account, row)| message_identifier(account, *row))
-      .collect();
     // An archive on Gmail always says what moved and what was already out of INBOX, even when one side is empty.
-    let archive = batch_report::gmail_archive(action, &batch_report::rows_of(&selection)).is_some();
-    for (key, list) in [(action.done_key(), done_ids), ("unchanged", unchanged)] {
-      if archive || !list.is_empty() {
-        answer.insert(key.to_owned(), json!(list));
+    for (key, list) in [(action.done_key(), done), ("unchanged", unchanged)] {
+      if archive.is_some() || !list.is_empty() {
+        answer.insert(key.to_owned(), Value::from(list));
       }
     }
     answer
@@ -154,34 +204,35 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
         item
       })
       .collect();
-    answer.insert("failed".to_owned(), json!(items));
+    answer.insert("failed".to_owned(), Value::Array(items));
   }
   batch_report::put_selection_limits(&mut answer, &selection);
   if let Some(note) = note {
     answer.insert("sync_note".into(), json!(note));
   }
-  if let Some((_, meaning)) = batch_report::gmail_archive(action, &batch_report::rows_of(&selection)) {
+  if let Some(meaning) = archive {
     answer.insert("archive_meaning".into(), json!(meaning));
   }
   if let Some(junk) = batch_report::junk_note(action, &selection) {
     answer.insert("junk_note".into(), json!(junk));
   }
-  if !done.is_empty() {
-    answer.insert("undo".to_owned(), batch_report::undo(arguments, action, &before, &done));
+  if !undo.is_empty() {
+    answer.insert("undo".to_owned(), batch_report::undo(undo));
   }
   Ok(Value::Object(answer))
 }
 
-fn write(account: &Arc<MailAccount>, rows: &[i64], action: Action<'_>) -> MailResult<Vec<ItemOutcome>> {
+fn write(
+  account: &Arc<MailAccount>,
+  rows: &[i64],
+  action: Action<'_>,
+  source: Option<Source<'_>>,
+  dry_run: bool,
+) -> MailResult<Vec<ItemOutcome>> {
   match action {
-    Action::Update(flags) => account.set_flags(rows, flags),
-    Action::Move { mailbox, create } => {
-      if create {
-        account.ensure_mailbox(mailbox)?;
-      }
-      account.move_messages(rows, mailbox)
-    }
-    Action::Delete => account.trash_messages(rows),
+    Action::Update(flags) => account.set_flags(rows, flags, source, dry_run),
+    Action::Move { mailbox, create } => account.move_messages(rows, mailbox, source, create, dry_run),
+    Action::Delete => account.trash_messages(rows, dry_run),
   }
 }
 
@@ -201,7 +252,10 @@ fn nothing_succeeded(failed: &[(String, MailError)]) -> MailError {
         .collect();
       MailError::new(
         "batch_failed",
-        format!("no message was changed: {}", details.join("; ")),
+        format!(
+          "no changes were confirmed; check before retrying: {}",
+          details.join("; ")
+        ),
       )
     }
   }

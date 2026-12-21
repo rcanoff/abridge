@@ -57,7 +57,7 @@ pub use schema::SCHEMA_VERSION;
 pub use store::{BUSY_TIMEOUT, Store};
 pub use subject::{NormalizedSubject, normalize_subject};
 pub use threading::SUBJECT_THREAD_WINDOW_SECS;
-pub use write::LocationMove;
+pub use write::{DraftClaim, LocationMove};
 
 #[cfg(test)]
 mod plan_tests;

@@ -30,10 +30,9 @@ struct MailCoreService: MailCoreServicing {
         self.mailDataDir = mailDataDir
     }
 
+    @concurrent
     func verify(_ account: MailAccountConfig) async -> MailAccountVerification {
-        await Task.detached(priority: .userInitiated) {
-            verifyMailAccount(account: account)
-        }.value
+        verifyMailAccount(account: account)
     }
 
     func deleteAccountData(identifier: String) async throws {

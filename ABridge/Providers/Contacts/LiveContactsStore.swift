@@ -29,7 +29,7 @@ final class LiveContactsStore: ContactsStoreing {
             }
         }
 
-        let request = CNContactFetchRequest(keysToFetch: ContactsKeyDescriptors.all)
+        let request = CNContactFetchRequest(keysToFetch: ContactsKeyDescriptors.list)
         if let containerIdentifier {
             request.predicate = CNContact.predicateForContactsInContainer(withIdentifier: containerIdentifier)
         }
@@ -71,7 +71,7 @@ final class LiveContactsStore: ContactsStoreing {
         do {
             return try contactStore.unifiedContact(
                 withIdentifier: identifier,
-                keysToFetch: ContactsKeyDescriptors.all
+                keysToFetch: ContactsKeyDescriptors.detail
             )
         } catch let error as CNError where error.code == .recordDoesNotExist {
             return nil
@@ -106,15 +106,14 @@ final class LiveContactsStore: ContactsStoreing {
             )
         }
 
-        var contactSets = try searchPredicates.map { predicate in
-            try unifiedContacts(matching: predicate)
+        if let containerIdentifier {
+            searchPredicates.append(CNContact.predicateForContactsInContainer(withIdentifier: containerIdentifier))
         }
 
-        if let containerIdentifier {
-            let containerContacts = try unifiedContacts(
-                matching: CNContact.predicateForContactsInContainer(withIdentifier: containerIdentifier)
-            )
-            contactSets.append(containerContacts)
+        // Intersection returns contacts from the first set; the rest only constrain membership.
+        let contactSets = try searchPredicates.enumerated().map { index, predicate in
+            let keys = index == 0 ? ContactsKeyDescriptors.list : [CNContactIdentifierKey as CNKeyDescriptor]
+            return try unifiedContacts(matching: predicate, keysToFetch: keys)
         }
 
         return ContactsSearchSupport.intersectContacts(contactSets)

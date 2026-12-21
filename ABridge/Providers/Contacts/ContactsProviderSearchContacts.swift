@@ -22,9 +22,7 @@ extension ContactsProvider {
                 phoneNumber: arguments.phoneNumber,
                 containerIdentifier: arguments.containerIdentifier
             )
-            let payloadObjects = contacts.map { self.contactJSONObject(from: $0) }
-            let payload = try ContactsSerialization.jsonString(from: payloadObjects)
-            return ProviderResponse(ok: true, payloadJson: payload, errorJson: nil)
+            return try contactsResponse(contacts, containerIdentifier: arguments.containerIdentifier)
         } catch let error as ContactsProviderError {
             return providerErrorResponse(from: error)
         } catch {

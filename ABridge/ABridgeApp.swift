@@ -18,6 +18,7 @@ struct ABridgeApp: App {
     @State private var mailAccountsStore: MailAccountsStore
     @State private var updaterService: SparkleUpdaterService
     @State private var presentationStore: AppPresentationStore
+    @State private var setup: SetupProgress?
     @NSApplicationDelegateAdaptor(ABridgeAppDelegate.self) private var appDelegate
     @Environment(\.openWindow) private var openWindow
     private let appQuitter: any AppQuitting
@@ -66,6 +67,8 @@ struct ABridgeApp: App {
             _updaterService = State(initialValue: SparkleUpdaterService(startsUpdater: !isRunningUnitTests))
             let presentationStore = AppPresentationStore(appSettings: stores.appSettings)
             _presentationStore = State(initialValue: presentationStore)
+            let firstStep = isRunningUnitTests ? nil : SetupProgress.initialStep(for: stores.appSettings)
+            _setup = State(initialValue: firstStep)
 
             guard !isRunningUnitTests else { return }
 
@@ -83,6 +86,10 @@ struct ABridgeApp: App {
             MenuBarNativeMenuView(
                 serverStore: serverStore,
                 settingsStore: settingsStore,
+                permissionsStore: permissionsStore,
+                appStore: store,
+                calendarSharingStore: calendarSharingStore,
+                inSetup: setup != nil,
                 presentationStore: presentationStore,
                 updaterService: updaterService,
                 appQuitter: appQuitter
@@ -110,10 +117,13 @@ struct ABridgeApp: App {
                 appStore: store,
                 calendarSharingStore: calendarSharingStore,
                 mailAccountsStore: mailAccountsStore,
-                presentationStore: presentationStore
+                presentationStore: presentationStore,
+                updaterService: updaterService,
+                setup: $setup
             )
         }
-        .defaultSize(width: 720, height: 540)
+        .defaultSize(width: 900, height: 680)
+        .defaultLaunchBehavior(setup == nil ? .suppressed : .presented)
         .onChange(of: presentationStore.settingsWindowRequest) {
             Task { @MainActor in
                 // An activation policy change deactivates the app shortly after; activate once it settles.
@@ -144,7 +154,7 @@ struct ABridgeApp: App {
     @MainActor
     private func refreshServerStateFromService() async {
         guard !Self.isRunningUnitTests else { return }
-        await serverStore.refreshBearerToken()
+        await serverStore.refreshClients()
         await serverStore.refreshStatus()
     }
 }

@@ -113,7 +113,14 @@ pub(crate) fn insert_message(conn: &Connection, msg: &Msg<'_>) -> i64 {
   rowid
 }
 
-fn insert_attachment(conn: &Connection, message: i64, guid: &str, filename: &str, name: &str, mime: Option<&str>) {
+pub(super) fn insert_attachment(
+  conn: &Connection,
+  message: i64,
+  guid: &str,
+  filename: &str,
+  name: &str,
+  mime: Option<&str>,
+) {
   conn
     .execute(
       "INSERT INTO attachment (guid, original_guid, filename, transfer_name, mime_type, total_bytes, transfer_state) \

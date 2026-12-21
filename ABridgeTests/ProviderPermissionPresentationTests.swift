@@ -1,61 +1,90 @@
 @testable import ABridge
+import Foundation
 import Testing
 
 @Suite("ProviderPermissionPresentation")
 struct ProviderPermissionPresentationTests {
-    @Test
-    func statusNotInUseWhenNoCaps() {
-        let status = ProviderPermissionStatus.compute(
-            checkedShippedCount: 0,
-            needsOSAccess: true,
-            osGrantsReadAccess: false,
-            osIsDeniedOrRestricted: false
-        )
-        #expect(status == .notInUse)
+    @Test(arguments: [AutomationStatus.denied, .unknown, .notDetermined, .granted])
+    @MainActor
+    func messagesReportsReadingSeparatelyFromSending(automation: AutomationStatus) throws {
+        let suite = "ProviderPermissionPresentation.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let settings = AppSettings(defaults: defaults)
+        settings.saveCapabilityIDs(["messages-read", "messages-send"])
+        let permissions = PermissionsStore(appSettings: settings)
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        let disk = MockFullDiskAccessService()
+        disk.status = .granted
+        let messages = MockAutomationService()
+        messages.status = automation
+        let app = TestStores.appStore(fullDiskAccessService: disk, messagesAutomationService: messages)
+        app.refreshMessagesStatus()
+
+        let summary = permissions.summary(for: .messages, appStore: app, calendarSharingStore: sharing)
+        #expect(summary.availableCount == (automation == .granted ? 2 : 1))
+        #expect((summary.issue == nil) == (automation == .granted))
+        #expect(OSAccessGrantSnapshot(from: app).messagesAutomationAllowsWrite == (automation == .granted))
+        disk.status = .notGranted
+        app.refreshMessagesStatus()
+        let blocked = permissions.summary(for: .messages, appStore: app, calendarSharingStore: sharing)
+        #expect(blocked.availableCount == 0)
+        #expect(blocked.issue != nil)
     }
 
     @Test
-    func statusReadyWhenCapsAndAuthorized() {
-        let status = ProviderPermissionStatus.compute(
-            checkedShippedCount: 3,
-            needsOSAccess: true,
-            osGrantsReadAccess: true,
-            osIsDeniedOrRestricted: false
-        )
-        #expect(status == .ready)
+    @MainActor
+    func mailAvailabilityRequiresBothAccountAndSelectedTool() {
+        let (settings, defaults) = MailTestSupport.isolatedSettings("ProviderPermissionPresentation.mail")
+        let permissions = PermissionsStore(appSettings: settings)
+        let app = TestStores.appStore()
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        permissions.setChecked(true, for: "mail-send")
+        permissions.setChecked(true, for: "mail-read")
+        func summary() -> ProviderPermissionSummary {
+            permissions.summary(for: .mail, appStore: app, calendarSharingStore: sharing)
+        }
+        #expect(summary().availableCount == 0)
+        settings.mailAccounts = [MailTestSupport.account()]
+        settings.mailAccounts[0].allowWrite = true
+        #expect(summary().availableCount == 1)
+        settings.mailAccounts[0].allowSend = true
+        #expect(summary().availableCount == 2)
     }
 
     @Test
-    func statusNeedsAccessWhenNotDetermined() {
-        let status = ProviderPermissionStatus.compute(
-            checkedShippedCount: 2,
-            needsOSAccess: true,
-            osGrantsReadAccess: false,
-            osIsDeniedOrRestricted: false
-        )
-        #expect(status == .needsAccess)
-    }
-
-    @Test
-    func statusBlockedWhenDenied() {
-        let status = ProviderPermissionStatus.compute(
-            checkedShippedCount: 1,
-            needsOSAccess: true,
-            osGrantsReadAccess: false,
-            osIsDeniedOrRestricted: true
-        )
-        #expect(status == .blocked)
-    }
-
-    @Test
-    func statusReadyForVisionWithoutOS() {
-        let status = ProviderPermissionStatus.compute(
-            checkedShippedCount: 2,
-            needsOSAccess: false,
-            osGrantsReadAccess: false,
-            osIsDeniedOrRestricted: false
-        )
-        #expect(status == .ready)
+    @MainActor
+    func invalidOrUnavailableMailAccountsCannotSupplyPermissionToSend() async {
+        let (settings, defaults) = MailTestSupport.isolatedSettings("ProviderPermissionPresentation.excludedMail")
+        let service = MockServerService()
+        let server = ServerStore(serverService: service)
+        let permissions = PermissionsStore(appSettings: settings, serverStore: server)
+        let app = TestStores.appStore()
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        func summary() -> ProviderPermissionSummary {
+            permissions.summary(for: .mail, appStore: app, calendarSharingStore: sharing)
+        }
+        settings.saveCapabilityIDs(["mail-read", "mail-send", "mail-draft"])
+        var invalid = MailTestSupport.account(identifier: "jpark002", address: "broken@example.com")
+        invalid.aliases = ["not-an-address"]
+        invalid.allowSend = true
+        var unavailable = MailTestSupport.account(identifier: "jpark003", address: "other@example.com")
+        unavailable.allowWrite = true
+        settings.mailAccounts = [invalid, unavailable]
+        await service.reportUnavailableAccounts([unavailable.identifier])
+        await server.startServer(port: 3020, enabledCapabilities: [], mailAccounts: settings.mailAccounts)
+        #expect(summary().availableCount == 0)
+        #expect(summary().issue?.contains("Repair") == true)
+        #expect(summary().scope == nil)
+        settings.mailAccounts.append(MailTestSupport.account())
+        #expect(summary().availableCount == 1)
+        #expect(summary().scope == "1 account")
+        await service.reportUnavailableAccounts([])
+        await server.restartServer(port: 3020, enabledCapabilities: [], mailAccounts: settings.mailAccounts)
+        #expect(summary().availableCount == 2)
+        settings.mailAccounts[0].aliases = []
+        #expect(summary().availableCount == 3)
+        #expect(summary().issue == nil)
     }
 
     @Test
@@ -72,10 +101,7 @@ struct ProviderPermissionPresentationTests {
         #expect(ProviderPermissionKind.messages.id == "messages")
         #expect(ProviderPermissionKind.messages.needsOSAccess)
         #expect(ProviderPermissionKind.messages.calendarSharingKind == nil)
-        #expect(
-            ProviderPermissionKind.messages.accessSummary
-                == "Reading needs Full Disk Access. Sending asks to control Messages."
-        )
+        #expect(ProviderPermissionKind.messages.accessSummary?.contains("Automation") == true)
         #expect(ProviderPermissionKind.mail.accessSummary == nil)
     }
 
@@ -121,5 +147,11 @@ struct ProviderPermissionPresentationTests {
         // Only the opt-in capability checked: some tools are on, but not what the switch turns on.
         #expect(ProviderEnableState.compute(checked: 1, checkedDefaultOn: 0, totalDefaultOn: 2) == .mixed)
         #expect(ProviderEnableState.compute(checked: 0, checkedDefaultOn: 0, totalDefaultOn: 0) == .off)
+    }
+}
+
+private extension MockServerService {
+    func reportUnavailableAccounts(_ identifiers: Set<String>) {
+        unavailableMailAccountIDsResult = identifiers
     }
 }

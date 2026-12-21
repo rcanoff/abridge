@@ -1,21 +1,22 @@
 import SwiftUI
 
-extension PermissionsSettingsView {
-    var mailOSWiring: ProviderOSWiring {
-        ProviderOSWiring(
-            title: nil,
-            statusLabel: "Uses the accounts in the Mail tab — no macOS privacy permission required.",
-            grantsReadAccess: true,
-            isDeniedOrRestricted: false,
-            isRequesting: false,
-            onRequest: {},
-            onOpenSettings: {}
-        )
-    }
+struct MailPermissionInfo: View {
+    @Environment(\.dismiss) private var dismiss
+    let issue: String?
+    let openMail: (() -> Void)?
 
-    /// Mail tools exist only for configured accounts, so the card stays off until one is added.
-    func unavailableHint(for kind: ProviderPermissionKind) -> String? {
-        guard kind == .mail, settingsStore.appSettings.mailAccounts.isEmpty else { return nil }
-        return "Add an account in the Mail tab first."
+    var body: some View {
+        Section("Mail accounts") {
+            HStack {
+                Text(issue ?? "Sending and changes also need permission on each account.")
+                Spacer()
+                if let openMail {
+                    Button("Go to Mail") {
+                        dismiss()
+                        openMail()
+                    }
+                }
+            }
+        }
     }
 }

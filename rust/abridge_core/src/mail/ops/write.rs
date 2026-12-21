@@ -1,161 +1,318 @@
-//! Flag changes and the per-message outcomes batch writes report. The server answers first; the cache then takes
-//! the flags the server reported.
+//! Per-message outcomes and live flag changes. One cached message may have several independent IMAP copies.
 
-use std::collections::BTreeMap;
+pub(super) mod groups;
+
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use abridge_mail_net::imap::{Flag, UidSet};
-use abridge_mail_store::FlagEdit;
+use abridge_mail_store::{FlagEdit, Flags, Location};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
-use super::{select_location, session};
-use crate::mail::account::MailAccount;
+use self::groups::{Group, Groups};
+use crate::mail::account::{MailAccount, MessageGuard};
 use crate::mail::convert;
 use crate::mail::error::{MailError, MailResult};
 use crate::mail::transport::Session;
 
 /// Flags to set; `None` leaves a flag as it is.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct FlagWrite {
   pub(crate) seen: Option<bool>,
   pub(crate) flagged: Option<bool>,
 }
 
-/// What happened to one message of a batch: `Ok(true)` changed, `Ok(false)` already so, or why it failed.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct ItemOutcome {
-  pub(crate) message_id: i64,
-  pub(crate) result: MailResult<bool>,
+impl FlagWrite {
+  fn restore(self, prior: Flags) -> Self {
+    Self {
+      seen: self.seen.filter(|value| *value != prior.seen).map(|_| prior.seen),
+      flagged: self
+        .flagged
+        .filter(|value| *value != prior.flagged)
+        .map(|_| prior.flagged),
+    }
+  }
 }
 
-/// Messages of a batch at one source mailbox.
-pub(super) struct Group {
-  pub(super) location: abridge_mail_store::Location,
-  pub(super) uids: Vec<(u32, i64)>,
+/// An undo must not target a replacement copy with the same Message-ID, even after a mailbox reset.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+  pub(crate) path: &'a str,
+  pub(crate) copies: Option<&'a HashSet<&'a str>>,
+}
+
+impl Source<'_> {
+  pub(super) fn matches(self, account: &MailAccount, id: i64, location: &Location) -> bool {
+    self.path == location.mailbox_path
+      && self.copies.is_none_or(|copies| {
+        location.uidvalidity.is_some_and(|generation| {
+          copies.contains(copy_identifier(account, id, location.mailbox_id, generation, location.uid).as_str())
+        })
+      })
+  }
+}
+
+pub(super) fn copy_identifier(account: &MailAccount, id: i64, mailbox: i64, generation: u32, uid: u32) -> String {
+  URL_SAFE_NO_PAD.encode(format!("{}/{id}/{mailbox}/{generation}/{uid}", account.identifier()))
+}
+
+/// The exact mailbox copy to reverse, not a search or a guess at the next primary location.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Undo {
+  Move {
+    source: String,
+    destination: String,
+    drops_labels: bool,
+  },
+  Flags {
+    source: String,
+    write: FlagWrite,
+  },
+}
+
+/// A failed copy does not erase successful changes to other copies of the same message.
+#[derive(Debug)]
+pub(crate) struct ItemOutcome {
+  pub(crate) message_id: i64,
+  pub(crate) changes: Vec<(Undo, String)>,
+  pub(crate) would_change: bool,
+  pub(crate) error: Option<MailError>,
+}
+
+pub(super) type Outcomes = BTreeMap<i64, ItemOutcome>;
+
+pub(super) fn guarded<'a>(account: &'a MailAccount, ids: &[i64]) -> (Outcomes, Vec<MessageGuard<'a>>) {
+  let mut guards = Vec::with_capacity(ids.len());
+  let mut results: Outcomes = ids
+    .iter()
+    .map(|&message_id| {
+      (
+        message_id,
+        ItemOutcome {
+          message_id,
+          changes: Vec::new(),
+          would_change: false,
+          error: None,
+        },
+      )
+    })
+    .collect();
+  for (&id, item) in &mut results {
+    match account.guard_message(id) {
+      Ok(guard) => guards.push(guard),
+      Err(error) => item.error = Some(error),
+    }
+  }
+  (results, guards)
+}
+
+pub(super) fn ordered(ids: &[i64], mut outcomes: Outcomes) -> Vec<ItemOutcome> {
+  ids.iter().filter_map(|id| outcomes.remove(id)).collect()
+}
+
+pub(super) fn source_changed() -> MailError {
+  MailError::new(
+    "source_mailbox_changed",
+    "the original copy in source_mailbox is missing, replaced, or ambiguous; check its current location. Nothing was changed",
+  )
+}
+
+fn unconfirmed() -> MailError {
+  MailError::new(
+    "flags_unconfirmed",
+    "the server did not confirm these flags; they may have changed. Check before retrying",
+  )
 }
 
 impl MailAccount {
-  /// Sets `\Seen` and/or `\Flagged` on every location of each message. Gmail keeps one flag set per message across
-  /// its labels: the server is told once (at the primary location) and every cached location takes the change.
-  pub(crate) fn set_flags(self: &Arc<Self>, message_ids: &[i64], write: FlagWrite) -> MailResult<Vec<ItemOutcome>> {
+  /// Gmail shares flags across labels. Other servers can have a different prior state in each mailbox.
+  pub(crate) fn set_flags(
+    self: &Arc<Self>,
+    message_ids: &[i64],
+    write: FlagWrite,
+    source: Option<Source<'_>>,
+    dry_run: bool,
+  ) -> MailResult<Vec<ItemOutcome>> {
     self.require_write()?;
-    if write.seen.is_none() && write.flagged.is_none() {
+    if write == FlagWrite::default() {
       return Err(MailError::new(
         "invalid_arguments",
         "pass read and/or flagged; nothing was changed",
       ));
     }
-    let mut outcomes = BTreeMap::new();
-    let mut groups: BTreeMap<i64, Group> = BTreeMap::new();
+    let (mut results, _guards) = guarded(self, message_ids);
+    let mut groups = Groups::new();
     let gmail = self.is_gmail();
-    let mut mirrors: Vec<(i64, i64, u32)> = Vec::new();
-    for &message_id in message_ids {
-      match self.message_detail(message_id) {
-        Ok(detail) if detail.locations.is_empty() => {
-          outcomes.insert(message_id, Err(MailError::not_on_server()));
+    let mut mirrors = Vec::new();
+    for (&id, item) in &mut results {
+      if item.error.is_some() {
+        continue;
+      }
+      let detail = match self.readable_message(id) {
+        Ok(detail) => detail,
+        Err(error) => {
+          item.error = Some(error);
+          continue;
         }
-        Ok(detail) => {
-          outcomes.insert(message_id, Ok(true));
-          let primary = super::locate::primary_location(&detail).ok().map(|l| l.mailbox_id);
-          for location in detail.locations {
-            if gmail && primary.is_some_and(|primary| primary != location.mailbox_id) {
-              mirrors.push((message_id, location.mailbox_id, location.uid));
-              continue;
-            }
-            let uid = location.uid;
-            groups
-              .entry(location.mailbox_id)
-              .or_insert_with(|| Group {
-                location,
-                uids: Vec::new(),
-              })
-              .uids
-              .push((uid, message_id));
+      };
+      let primary = match source {
+        Some(source) => detail
+          .locations
+          .iter()
+          .find(|l| !l.flags.deleted && source.matches(self, id, l)),
+        None => super::locate::primary_location(&detail).ok(),
+      };
+      let Some(primary) = primary else {
+        item.error = Some(source_changed());
+        continue;
+      };
+      for location in detail.locations.iter().filter(|l| !l.flags.deleted) {
+        if gmail && location != primary {
+          mirrors.push((id, location.mailbox_id, location.uid));
+        } else if gmail || source.is_none_or(|source| source.matches(self, id, location)) {
+          Group::add(&mut groups, location, id);
+        }
+      }
+    }
+    for group in groups.into_values().flatten() {
+      group.execute(self, &mut results, unconfirmed, async |session, group, results| {
+        self.flags_at(session, group, write, dry_run, results).await
+      });
+    }
+    if !dry_run && !mirrors.is_empty() {
+      let edit = FlagEdit {
+        seen: write.seen,
+        flagged: write.flagged,
+        ..FlagEdit::default()
+      };
+      for (id, mailbox_id, uid) in mirrors {
+        if let Some(item) = results.get_mut(&id)
+          && item.error.is_none()
+          && let Err(error) = self.cache.write(|store| store.edit_flags(mailbox_id, &[uid], edit))
+        {
+          item.error = Some(error.to_mail());
+        }
+      }
+    }
+    Ok(ordered(message_ids, results))
+  }
+
+  async fn flags_at(
+    &self,
+    session: &mut Session,
+    group: &mut Group,
+    write: FlagWrite,
+    dry_run: bool,
+    results: &mut Outcomes,
+  ) -> MailResult<()> {
+    let mut current = group.live(session, results).await?;
+    let generation = group.location.uidvalidity.ok_or_else(source_changed)?;
+    if dry_run {
+      for &(uid, id) in &group.uids {
+        if let Some(prior) = current.get(&uid)
+          && write.restore(prior.flags) != FlagWrite::default()
+          && let Some(item) = results.get_mut(&id)
+        {
+          item.would_change = true;
+        }
+      }
+      return Ok(());
+    }
+    // A previous client may already have applied this change since our last sync.
+    let unchanged: Vec<_> = current
+      .values()
+      .filter(|prior| write.restore(prior.flags) == FlagWrite::default())
+      .copied()
+      .collect();
+    if !unchanged.is_empty() {
+      self
+        .cache
+        .write(|store| store.set_flags(group.location.mailbox_id, &unchanged))
+        .map_err(|error| error.to_mail())?;
+    }
+    // +FLAGS and -FLAGS are separate commands. Publish and cache each before awaiting the other.
+    for adding in [true, false] {
+      let part = FlagWrite {
+        seen: write.seen.filter(|value| *value == adding),
+        flagged: write.flagged.filter(|value| *value == adding),
+      };
+      if part == FlagWrite::default() {
+        continue;
+      }
+      let mut pending = BTreeMap::new();
+      for &(uid, id) in &group.uids {
+        if let Some(prior) = current.get(&uid) {
+          let restore = part.restore(prior.flags);
+          if restore != FlagWrite::default() {
+            pending.insert(uid, (id, restore));
           }
         }
+      }
+      if pending.is_empty() {
+        continue;
+      }
+      let flags: &[Flag] = match (part.seen, part.flagged) {
+        (Some(_), Some(_)) => &[Flag::Seen, Flag::Flagged],
+        (Some(_), None) => &[Flag::Seen],
+        (None, Some(_)) => &[Flag::Flagged],
+        (None, None) => continue,
+      };
+      let (add, remove): (&[Flag], &[Flag]) = if adding { (flags, &[]) } else { (&[], flags) };
+      group.writing = UidSet::from_uids(pending.keys().copied());
+      let updates = session.store_flags(&group.writing, add, remove).await;
+      group.writing = UidSet::new();
+      let updates = match updates {
+        Ok(updates) => updates,
         Err(error) => {
-          outcomes.insert(message_id, Err(error));
+          for (_, (id, _)) in pending {
+            if let Some(item) = results.get_mut(&id) {
+              item.error = Some(match error {
+                abridge_mail_net::MailNetError::CommandRejected { .. } => MailError::net_write(&error),
+                _ => unconfirmed(),
+              });
+            }
+          }
+          continue;
+        }
+      };
+      let mut changes = Vec::new();
+      for update in &updates {
+        let change = convert::flag_change(update);
+        if let Some((id, restore)) = pending.remove(&change.uid)
+          && let Some(item) = results.get_mut(&id)
+        {
+          if !change.flags.deleted && part.restore(change.flags) == FlagWrite::default() {
+            let undo = Undo::Flags {
+              source: group.location.mailbox_path.clone(),
+              write: restore,
+            };
+            item.changes.push((
+              undo,
+              copy_identifier(self, id, group.location.mailbox_id, generation, change.uid),
+            ));
+          } else {
+            item.error = Some(unconfirmed());
+          }
+          if change.flags.deleted {
+            current.remove(&change.uid);
+          } else {
+            current.insert(change.uid, change);
+          }
+          changes.push(change);
         }
       }
-    }
-    let failures = self.block_on(async {
-      let mut guard = self.connected_session().await?;
-      let session = session(&mut guard)?;
-      let mut failures = Vec::new();
-      for group in groups.values() {
-        if let Err(error) = self.flags_at(session, group, write).await {
-          failures.extend(group.uids.iter().map(|(_, id)| (*id, error.clone())));
+      for (uid, (id, _)) in pending {
+        current.remove(&uid);
+        if let Some(item) = results.get_mut(&id) {
+          item.error = Some(unconfirmed());
         }
       }
-      Ok(failures)
-    })?;
-    for (message_id, error) in failures {
-      outcomes.insert(message_id, Err(error));
+      self
+        .cache
+        .write(|store| store.set_flags(group.location.mailbox_id, &changes))
+        .map_err(|error| error.to_mail())?;
     }
-    let edit = FlagEdit {
-      seen: write.seen,
-      flagged: write.flagged,
-      ..FlagEdit::default()
-    };
-    for (message_id, mailbox_id, uid) in mirrors {
-      if matches!(outcomes.get(&message_id), Some(Ok(_))) {
-        self
-          .cache
-          .write(|store| store.edit_flags(mailbox_id, &[uid], edit))
-          .map_err(|error| error.to_mail())?;
-      }
-    }
-    Ok(ordered(message_ids, outcomes))
+    Ok(())
   }
-
-  async fn flags_at(&self, session: &mut Session, group: &Group, write: FlagWrite) -> MailResult<()> {
-    select_location(session, &group.location).await?;
-    let mut add = Vec::new();
-    let mut remove = Vec::new();
-    for (wanted, flag) in [(write.seen, Flag::Seen), (write.flagged, Flag::Flagged)] {
-      match wanted {
-        Some(true) => add.push(flag),
-        Some(false) => remove.push(flag),
-        None => {}
-      }
-    }
-    let uids: Vec<u32> = group.uids.iter().map(|(uid, _)| *uid).collect();
-    let updates = session
-      .store_flags(&UidSet::from_uids(uids.iter().copied()), &add, &remove)
-      .await
-      .map_err(|error| MailError::net_write(&error))?;
-    let changes: Vec<_> = updates.iter().map(convert::flag_change).collect();
-    let unreported: Vec<u32> = uids
-      .iter()
-      .copied()
-      .filter(|uid| !updates.iter().any(|update| update.uid == *uid))
-      .collect();
-    let mailbox_id = group.location.mailbox_id;
-    let edit = FlagEdit {
-      seen: write.seen,
-      flagged: write.flagged,
-      ..FlagEdit::default()
-    };
-    self
-      .cache
-      .write(|store| {
-        store.set_flags(mailbox_id, &changes)?;
-        store.edit_flags(mailbox_id, &unreported, edit)
-      })
-      .map(|_| ())
-      .map_err(|error| error.to_mail())
-  }
-}
-
-pub(super) fn ordered(message_ids: &[i64], mut outcomes: BTreeMap<i64, MailResult<bool>>) -> Vec<ItemOutcome> {
-  let mut seen = std::collections::HashSet::new();
-  message_ids
-    .iter()
-    .filter(|id| seen.insert(**id))
-    .filter_map(|id| {
-      outcomes.remove(id).map(|result| ItemOutcome {
-        message_id: *id,
-        result,
-      })
-    })
-    .collect()
 }

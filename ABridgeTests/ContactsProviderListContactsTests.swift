@@ -57,10 +57,28 @@ struct ContactsProviderListContactsTests {
 
     @Test
     @MainActor
-    func listContactsReturnsJSONArrayOfContacts() throws {
+    func contactFetchRequestsPhotoBytesOnlyForDetail() {
+        let list = Set(ContactsKeyDescriptors.list.compactMap { $0 as? String })
+        let detail = Set(ContactsKeyDescriptors.detail.compactMap { $0 as? String })
+        let photos = [CNContactImageDataKey, CNContactThumbnailImageDataKey]
+        #expect(list.isDisjoint(with: photos))
+        #expect(detail.isSuperset(of: photos))
+        #expect(list.contains(CNContactImageDataAvailableKey))
+        #expect(list.contains(CNContactNoteKey))
+        #expect(list.contains(CNContactPostalAddressesKey) == false)
+    }
+
+    @Test
+    @MainActor
+    func listKeepsAllLookupValuesWithoutDetailOrPhotos() throws {
         let mockStore = MockContactsStore()
         mockStore.authorizationStatus = .authorized
-        mockStore.contacts = [ContactsTestSupport.makeRichContact()]
+        let contact = try #require(ContactsTestSupport.makeRichContact().mutableCopy() as? CNMutableContact)
+        contact.imageData = Data([1, 2, 3])
+        contact.phoneNumbers.append(CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: "+1-555-0101")))
+        contact.emailAddresses.append(CNLabeledValue(label: nil, value: "janey@example.com" as NSString))
+        mockStore.contacts = [contact]
+        mockStore.contactContainers[contact.identifier] = "icloud"
         let provider = ContactsProvider(store: mockStore)
 
         let response = provider.handle(operation: "list_contacts", payloadJson: "{}")
@@ -70,7 +88,22 @@ struct ContactsProviderListContactsTests {
         let decoded = try JSONSerialization.jsonObject(with: data) as? [[String: Any]]
         let contacts = try #require(decoded)
         #expect(contacts.count == 1)
-        #expect(contacts.first?["given_name"] as? String == "Jane")
+        let row = try #require(contacts.first)
+        #expect(row["identifier"] as? String == contact.identifier)
+        #expect(row["container_identifier"] as? String == "icloud")
+        #expect(row["given_name"] as? String == "Jane")
+        #expect(row["nickname"] as? String == "Janey")
+        #expect(row["job_title"] as? String == "Engineer")
+        #expect(row["image_data_available"] as? Bool == true)
+        #expect(row["image_data"] == nil)
+        #expect(row["thumbnail_image_data"] == nil)
+        #expect(row["postal_addresses"] == nil)
+        #expect(row["birthday"] == nil)
+        let phones = try #require(row["phone_numbers"] as? [[String: Any]])
+        let numbers = phones.compactMap { ($0["value"] as? [String: String])?["string_value"] }
+        #expect(numbers == ["+1-555-0100", "+1-555-0101"])
+        let emails = try #require(row["email_addresses"] as? [[String: Any]])
+        #expect(emails.compactMap { $0["value"] as? String } == ["jane@example.com", "janey@example.com"])
     }
 
     @Test

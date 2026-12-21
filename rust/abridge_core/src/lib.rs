@@ -35,7 +35,7 @@ pub use mail::{
 };
 pub use providers::ProviderBridge;
 pub use server::ServerHandle;
-pub use usage_audit::UsageAuditEntry;
+pub use usage_audit::{ClientHandshake, UsageAuditEntry};
 
 #[uniffi::export]
 pub fn init_logging() {

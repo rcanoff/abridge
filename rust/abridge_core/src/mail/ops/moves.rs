@@ -1,51 +1,87 @@
-//! Moves and moving to Trash. The server moves first; the cache then takes the UIDs the server reported (COPYUID).
-//! Nothing is ever expunged except the moved copies themselves.
-//!
-//! Gmail: labels are mailboxes over one All Mail. Archiving removes the Inbox label (`MOVE` from INBOX to All Mail;
-//! the message stays in All Mail), so a message not in INBOX is already archived. Moving to Trash or Spam takes the
-//! message out of every label, so the cache drops all its other locations.
+//! Moves and moving to Trash. COPYUID binds the selected source to its new destination UID; never reconstruct a
+//! move from matching subjects or from the position of a message in the destination.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use abridge_mail_net::imap::UidSet;
-use abridge_mail_store::{FlagEdit, Location, LocationMove, Mailbox, MailboxRole, MessageDetail};
+use abridge_mail_store::{LocationMove, Mailbox, MailboxRole, SyncDelta};
 
 use super::locate::primary_location;
-use super::write::{Group, ItemOutcome, ordered};
-use super::{select_location, session};
+use super::write::groups::{Group, Groups};
+use super::write::{ItemOutcome, Outcomes, Source, Undo, copy_identifier, guarded, ordered, source_changed};
 use crate::mail::account::MailAccount;
 use crate::mail::error::{MailError, MailResult};
 use crate::mail::transport::Session;
 
-/// The role word that archives.
-const ARCHIVE_WORD: &str = "archive";
-
 impl MailAccount {
-  /// Moves each message to `destination` (a path or role word). Never expunges anything else. On Gmail,
-  /// `archive` removes the Inbox label: `Ok(false)` for a message not in INBOX (already archived).
   pub(crate) fn move_messages(
     self: &Arc<Self>,
     message_ids: &[i64],
     destination: &str,
+    source: Option<Source<'_>>,
+    create: bool,
+    dry_run: bool,
   ) -> MailResult<Vec<ItemOutcome>> {
     self.require_write()?;
-    if self.is_gmail() && destination.trim().eq_ignore_ascii_case(ARCHIVE_WORD) {
-      return self.gmail_archive(message_ids);
+    let (results, guards) = guarded(self, message_ids);
+    if guards.is_empty() {
+      return Ok(ordered(message_ids, results));
     }
-    let target = self.resolve_mailbox(destination)?.ok_or_else(|| {
-      let known: Vec<String> = self
-        .read(|store| store.mailboxes())
-        .map(|boxes| boxes.into_iter().map(|mailbox| mailbox.path).collect())
-        .unwrap_or_default();
-      crate::mail::mailbox_ref::mailbox_not_found(&known, destination)
-    })?;
-    self.move_into(message_ids, &target, primary_location)
+    let restoring = source.is_some_and(|source| source.copies.is_some());
+    let archive = !restoring && self.is_gmail() && destination.trim().eq_ignore_ascii_case("archive");
+    let target = if archive {
+      Some(
+        self
+          .read(|store| store.mailbox_by_role(MailboxRole::AllMail))?
+          .ok_or_else(|| {
+            MailError::new(
+              "mailbox_not_found",
+              "this Gmail account lists no All Mail mailbox yet; try again after the next sync. Nothing was changed",
+            )
+          })?,
+      )
+    } else if restoring {
+      // An old path must not resolve to a different mailbox by role or case folding.
+      self
+        .resolve_mailbox(destination)?
+        .filter(|target| target.path == destination)
+    } else if create && !dry_run {
+      Some(self.ensure_mailbox(destination)?)
+    } else {
+      self.resolve_mailbox(destination)?
+    };
+    if target.is_none() {
+      if !create || restoring {
+        let known: Vec<_> = self
+          .read(|store| store.mailboxes())?
+          .into_iter()
+          .map(|mailbox| mailbox.path)
+          .collect();
+        return Err(crate::mail::mailbox_ref::mailbox_not_found(&known, destination));
+      }
+      if destination.trim().is_empty() || destination.trim().chars().any(char::is_control) {
+        return Err(MailError::new(
+          "invalid_arguments",
+          "pass mailbox as a path without control characters; nothing was created or moved",
+        ));
+      }
+    }
+    let archive = archive
+      || (self.is_gmail()
+        && source.is_none_or(|source| source.copies.is_none())
+        && target
+          .as_ref()
+          .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::AllMail)));
+    self.move_into(message_ids, results, target.as_ref(), source, archive, dry_run)
   }
 
-  /// Moves each message to the Trash mailbox; nothing is expunged.
-  pub(crate) fn trash_messages(self: &Arc<Self>, message_ids: &[i64]) -> MailResult<Vec<ItemOutcome>> {
+  /// Moves to the account's Trash role, not a similarly named folder.
+  pub(crate) fn trash_messages(self: &Arc<Self>, message_ids: &[i64], dry_run: bool) -> MailResult<Vec<ItemOutcome>> {
     self.require_write()?;
+    let (results, guards) = guarded(self, message_ids);
+    if guards.is_empty() {
+      return Ok(ordered(message_ids, results));
+    }
     let trash = self
       .read(|store| store.mailbox_by_role(MailboxRole::Trash))?
       .ok_or_else(|| {
@@ -54,151 +90,202 @@ impl MailAccount {
           "this account has no Trash mailbox; move the messages to another mailbox instead. Nothing was changed",
         )
       })?;
-    self.move_into(message_ids, &trash, primary_location)
-  }
-
-  /// Gmail's archive: `MOVE` from INBOX to All Mail for messages in INBOX.
-  fn gmail_archive(self: &Arc<Self>, message_ids: &[i64]) -> MailResult<Vec<ItemOutcome>> {
-    let all_mail = self
-      .read(|store| store.mailbox_by_role(MailboxRole::AllMail))?
-      .ok_or_else(|| {
-        MailError::new(
-          "mailbox_not_found",
-          "this Gmail account lists no All Mail mailbox yet; try again after the next sync. Nothing was changed",
-        )
-      })?;
-    self.move_into(message_ids, &all_mail, inbox_location)
+    self.move_into(message_ids, results, Some(&trash), None, false, dry_run)
   }
 
   fn move_into(
     self: &Arc<Self>,
     message_ids: &[i64],
-    target: &Mailbox,
-    source_of: impl Fn(&MessageDetail) -> MailResult<&Location>,
+    mut results: Outcomes,
+    target: Option<&Mailbox>,
+    source: Option<Source<'_>>,
+    archive: bool,
+    dry_run: bool,
   ) -> MailResult<Vec<ItemOutcome>> {
-    let gmail = self.is_gmail();
-    let mut outcomes = BTreeMap::new();
-    let mut groups: BTreeMap<i64, Group> = BTreeMap::new();
-    for &message_id in message_ids {
-      let detail = match self.message_detail(message_id) {
+    let mut groups = Groups::new();
+    for (&id, item) in &mut results {
+      if item.error.is_some() {
+        continue;
+      }
+      let detail = match self.readable_message(id) {
         Ok(detail) => detail,
         Err(error) => {
-          outcomes.insert(message_id, Err(error));
+          item.error = Some(error);
           continue;
         }
       };
-      let archiving = gmail && target.role == Some(MailboxRole::AllMail);
-      let in_inbox = detail
-        .locations
-        .iter()
-        .any(|l| l.mailbox_role == Some(MailboxRole::Inbox) && !l.flags.deleted);
-      let already_there = detail
-        .locations
-        .iter()
-        .any(|l| l.mailbox_id == target.id && !l.flags.deleted);
-      // On Gmail every message is in All Mail; archiving only applies to messages still in INBOX.
-      if (archiving && !in_inbox) || (!archiving && already_there) {
-        outcomes.insert(message_id, Ok(false));
+      let mut live = detail.locations.iter().filter(|l| !l.flags.deleted);
+      let location = if archive {
+        // Archiving on Gmail removes INBOX even though the message is already in All Mail.
+        let Some(inbox) = live.find(|l| l.mailbox_role == Some(MailboxRole::Inbox)) else {
+          continue;
+        };
+        Some(inbox).filter(|l| source.is_none_or(|source| source.matches(self, id, l)))
+      } else if let Some(source) = source {
+        let mut matches = live.clone().filter(|l| source.matches(self, id, l));
+        matches.next().filter(|_| matches.next().is_none())
+      } else if self.is_gmail() {
+        // Prefer a real label over the All Mail view when putting a message back.
+        live.clone().min_by_key(|l| {
+          (
+            l.mailbox_role != Some(MailboxRole::Inbox),
+            l.mailbox_role == Some(MailboxRole::AllMail),
+          )
+        })
+      } else {
+        primary_location(&detail).ok()
+      };
+      let Some(location) = location else {
+        item.error = Some(source_changed());
+        continue;
+      };
+      // Restoring one of two ordinary IMAP copies may legitimately put it alongside its twin.
+      let restore_copy = !self.is_gmail() && source.is_some_and(|source| source.copies.is_some());
+      if !archive
+        && target.is_some_and(|target| {
+          target.id == location.mailbox_id || (!restore_copy && live.any(|l| l.mailbox_id == target.id))
+        })
+      {
         continue;
       }
-      match source_of(&detail) {
-        Ok(location) => {
-          outcomes.insert(message_id, Ok(true));
-          groups
-            .entry(location.mailbox_id)
-            .or_insert_with(|| Group {
-              location: location.clone(),
-              uids: Vec::new(),
-            })
-            .uids
-            .push((location.uid, message_id));
-        }
-        Err(error) => {
-          outcomes.insert(message_id, Err(error));
-        }
-      }
+      Group::add(&mut groups, location, id);
     }
-    let failures = self.block_on(async {
-      let mut guard = self.connected_session().await?;
-      let session = session(&mut guard)?;
-      let mut failures = Vec::new();
-      for group in groups.values() {
-        if let Err(error) = self.move_group(session, group, target).await {
-          failures.extend(group.uids.iter().map(|(_, id)| (*id, error.clone())));
-        }
-      }
-      Ok(failures)
-    })?;
-    for (message_id, error) in failures {
-      outcomes.insert(message_id, Err(error));
+    for group in groups.into_values().flatten() {
+      group.execute(self, &mut results, unconfirmed, async |session, group, results| {
+        self.move_group(session, group, target, dry_run, results).await
+      });
     }
-    Ok(ordered(message_ids, outcomes))
+    Ok(ordered(message_ids, results))
   }
 
-  async fn move_group(&self, session: &mut Session, group: &Group, target: &Mailbox) -> MailResult<()> {
-    select_location(session, &group.location).await?;
-    let uids: Vec<u32> = group.uids.iter().map(|(uid, _)| *uid).collect();
-    let outcome = session
-      .move_messages(&UidSet::from_uids(uids.iter().copied()), &target.path)
-      .await
-      .map_err(|error| MailError::net_write(&error))?;
-    let known_validity =
-      outcome.destination_uidvalidity.is_some() && outcome.destination_uidvalidity == target.uidvalidity;
-    let map: HashMap<u32, u32> = outcome.uid_map.iter().copied().collect();
-    let source = group.location.mailbox_id;
-    let gmail = self.is_gmail();
-    let message_ids: Vec<i64> = group.uids.iter().map(|(_, id)| *id).collect();
+  async fn move_group(
+    &self,
+    session: &mut Session,
+    group: &mut Group,
+    target: Option<&Mailbox>,
+    dry_run: bool,
+    results: &mut Outcomes,
+  ) -> MailResult<()> {
+    group.live(session, results).await?;
+    if dry_run || group.uids.is_empty() {
+      for (_, id) in &group.uids {
+        if let Some(item) = results.get_mut(id) {
+          item.would_change = true;
+        }
+      }
+      return Ok(());
+    }
+    let destination = target.ok_or_else(unconfirmed)?;
+    let drops_labels = self.is_gmail() && matches!(destination.role, Some(MailboxRole::Trash | MailboxRole::Junk));
+    group.writing = group.set();
+    let outcome = session.move_messages(&group.writing, &destination.path).await;
+    group.writing = Default::default();
+    let outcome = outcome.map_err(|error| match error {
+      abridge_mail_net::MailNetError::MailboxNotFound { .. }
+      | abridge_mail_net::MailNetError::CommandRejected {
+        command: "MOVE" | "COPY",
+        ..
+      } => MailError::net_write(&error),
+      // COPY can already have succeeded when a later STORE or EXPUNGE fails.
+      _ => unconfirmed(),
+    })?;
+    let validity = outcome
+      .destination_uidvalidity
+      .filter(|v| destination.uidvalidity.is_none_or(|cached| cached == *v))
+      .ok_or_else(unconfirmed)?;
+    if !outcome.removed_from_source {
+      return Err(unconfirmed());
+    }
+    let uids: HashMap<_, _> = outcome.uid_map.into_iter().collect();
+    let confirmed = self.cache_move(group, destination, validity, &uids, drops_labels)?;
+    for &(uid, id) in &group.uids {
+      if let Some(item) = results.get_mut(&id) {
+        if let Some(&new_uid) = uids.get(&uid).filter(|_| confirmed.contains(&uid)) {
+          let undo = Undo::Move {
+            source: destination.path.clone(),
+            destination: group.location.mailbox_path.clone(),
+            drops_labels,
+          };
+          item
+            .changes
+            .push((undo, copy_identifier(self, id, destination.id, validity, new_uid)));
+        } else {
+          item.error = Some(unconfirmed());
+        }
+      }
+    }
+    Ok(())
+  }
+
+  fn cache_move(
+    &self,
+    group: &Group,
+    target: &Mailbox,
+    validity: u32,
+    uids: &HashMap<u32, u32>,
+    drops_labels: bool,
+  ) -> MailResult<HashSet<u32>> {
+    let source = &group.location;
     self
       .cache
       .write(|store| {
-        if !outcome.removed_from_source {
-          let deleted = FlagEdit {
-            deleted: Some(true),
-            ..FlagEdit::default()
-          };
-          return store.edit_flags(source, &uids, deleted);
+        let Some(current) = store.resolve_mailbox(&target.path)? else {
+          return Ok(HashSet::new());
+        };
+        if current.id != target.id || current.uidvalidity.is_some_and(|v| v != validity) {
+          return Ok(HashSet::new());
         }
-        // A copy already located in the destination (Gmail's All Mail always is) only loses its source location.
+        // A newly created mailbox has not been selected yet. Its first COPYUID establishes the generation.
+        if current.uidvalidity.is_none() {
+          store.apply_delta(
+            target.id,
+            &SyncDelta {
+              uidvalidity: validity,
+              ..SyncDelta::default()
+            },
+          )?;
+        }
         let mut moves = Vec::new();
         let mut dropped = Vec::new();
-        for (uid, message_id) in &group.uids {
-          let present = store
-            .message(*message_id)?
-            .is_some_and(|detail| detail.locations.iter().any(|l| l.mailbox_id == target.id));
-          if present {
-            dropped.push(*uid);
-          } else {
-            moves.push(LocationMove {
-              uid: *uid,
-              new_uid: map.get(uid).copied().filter(|_| known_validity),
-            });
+        for &(uid, id) in &group.uids {
+          let Some(&new_uid) = uids.get(&uid) else { continue };
+          if store.message_at(source.mailbox_id, uid)? != Some(id) {
+            continue;
+          }
+          match store.message_at(target.id, new_uid)? {
+            // Gmail's All Mail already has this message. Only remove the old label.
+            Some(existing) if existing == id => dropped.push(uid),
+            Some(_) => continue,
+            None => moves.push(LocationMove {
+              uid,
+              new_uid: Some(new_uid),
+            }),
           }
         }
-        let mut changed = store.remove_locations(source, &dropped)?;
-        changed += store.move_locations(source, target.id, &moves)?;
-        // Gmail: Trash and Spam take the message out of every label.
-        if gmail && matches!(target.role, Some(MailboxRole::Trash | MailboxRole::Junk)) {
-          for message_id in &message_ids {
-            let Some(detail) = store.message(*message_id)? else {
-              continue;
-            };
+        store.remove_locations(source.mailbox_id, &dropped)?;
+        store.move_locations(source.mailbox_id, target.id, &moves)?;
+        let mut confirmed = HashSet::new();
+        for &(uid, id) in &group.uids {
+          let Some(&new_uid) = uids.get(&uid) else { continue };
+          if store.message_at(target.id, new_uid)? != Some(id) {
+            continue;
+          }
+          confirmed.insert(uid);
+          if drops_labels && let Some(detail) = store.message(id)? {
             for location in detail.locations.iter().filter(|l| l.mailbox_id != target.id) {
-              changed += store.remove_locations(location.mailbox_id, &[location.uid])?;
+              store.remove_locations(location.mailbox_id, &[location.uid])?;
             }
           }
         }
-        Ok(changed)
+        Ok(confirmed)
       })
-      .map(|_| ())
-      .map_err(|error| error.to_mail())
+      .map_err(|_| unconfirmed())
   }
 }
 
-/// The message's live INBOX location (the label Gmail's archive removes).
-fn inbox_location(detail: &MessageDetail) -> MailResult<&Location> {
-  detail
-    .locations
-    .iter()
-    .find(|l| l.mailbox_role == Some(MailboxRole::Inbox) && !l.flags.deleted)
-    .ok_or_else(MailError::not_on_server)
+fn unconfirmed() -> MailError {
+  MailError::new(
+    "move_unconfirmed",
+    "the server may have moved this message, but its destination could not be confirmed; check after sync before retrying",
+  )
 }

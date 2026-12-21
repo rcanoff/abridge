@@ -15,7 +15,7 @@ struct ServerLaunchSignature: Equatable {
 }
 
 /// HMAC-SHA256 over mail secrets with a key that exists only in this process's memory.
-struct MailSecretsFingerprinter: Sendable {
+struct MailSecretsFingerprinter {
     private let key = SymmetricKey(size: .bits256)
 
     func fingerprint(_ configs: [MailAccountConfig]) -> Data {
@@ -45,18 +45,19 @@ enum ServerLaunchConfig {
         ProviderConfig(name: "mail", enabled: true),
     ]
 
-    /// Reads each account's password and database key from the Keychain and builds its FFI config.
-    /// An account whose secrets can't be read is left out and named in `unavailableIdentifiers`, so
-    /// one broken account never stops the server. The configs hold secrets: build the
-    /// `ServerConfig` from them and drop them.
+    /// Leave invalid or inaccessible accounts in Settings for repair. Never access their Keychain
+    /// items until the saved settings are valid. Drop the configs once Rust has the secrets.
     static func mailLaunchAccounts(
         for accounts: [MailAccount],
         credentials: any MailCredentialStoring
     ) -> MailLaunchAccounts {
-        var launch = MailLaunchAccounts(configs: [], unavailableIdentifiers: [])
-        for account in accounts {
-            guard let password = try? credentials.password(for: account.identifier),
-                  let databaseKey = try? credentials.loadOrCreateDatabaseKey(for: account.identifier)
+        let issues = MailAccountValidation(accounts).issues
+        var launch = MailLaunchAccounts(configs: [], unavailableIdentifiers: Set(issues.keys))
+        for account in accounts where issues[account.identifier] == nil {
+            guard let password = try? credentials.password(for: account.identifier), !password.isEmpty,
+                  let databaseKey = try? credentials.loadOrCreateDatabaseKey(for: account.identifier),
+                  databaseKey.utf8.count == MailDatabaseKey.byteCount * 2,
+                  databaseKey.allSatisfy({ $0.isASCII && $0.isHexDigit })
             else {
                 launch.unavailableIdentifiers.insert(account.identifier)
                 continue

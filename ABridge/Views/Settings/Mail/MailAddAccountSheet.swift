@@ -3,14 +3,24 @@ import SwiftUI
 struct MailAddAccountSheet: View {
     let mailAccountsStore: MailAccountsStore
 
-    @Environment(\.dismiss) private var dismiss
     @State private var draft = MailAccountDraft()
     @State private var password = ""
     @State private var newAlias = ""
-    @State private var failure: MailAccountFailure?
+
+    private var proposed: MailAccountDraft {
+        var proposed = draft
+        if !newAlias.isEmpty { proposed.aliases.append(newAlias) }
+        return proposed
+    }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
+        let issue = mailAccountsStore.identityIssue(
+            address: draft.trimmedAddress, aliases: proposed.aliases, replacing: nil
+        )
+        MailVerificationSheet(
+            store: mailAccountsStore, title: "Add account",
+            canVerify: issue == nil && !password.isEmpty, verify: verify
+        ) {
             Form {
                 Section {
                     Picker("Account", selection: $draft.preset) {
@@ -20,6 +30,11 @@ struct MailAddAccountSheet: View {
                     }
                     TextField("Email address", text: $draft.address, prompt: Text("name@example.com"))
                         .textContentType(.emailAddress)
+                    if let issue, !draft.trimmedAddress.isEmpty,
+                       issue == .invalidAddress || issue == .duplicateAddress
+                    {
+                        MailAccountFailureView(failure: MailAccountFailure(issue))
+                    }
                     MailAccountNameFields(label: $draft.displayName, senderName: $draft.senderName)
                     SecureField("App-specific password", text: $password)
                         .textContentType(.password)
@@ -27,49 +42,20 @@ struct MailAddAccountSheet: View {
                     MailAppSpecificPasswordHelp(preset: draft.preset)
                 }
 
-                MailAccountAliasesSection(aliases: $draft.aliases, newAlias: $newAlias, address: draft.trimmedAddress)
+                MailAccountAliasesSection(aliases: $draft.aliases, newAlias: $newAlias, issue: issue)
 
                 if draft.preset == .custom {
                     MailCustomServerFields(draft: $draft)
                 }
             }
             .formStyle(.grouped)
-            // A grouped Form in a sheet takes only its minimum height and clips the Custom fields;
-            // 580 shows them on small screens and leaves room for the buttons (the Form scrolls).
-            .frame(minHeight: (draft.preset == .custom ? 580 : 420)
-                + MailAccountAliasesSection.listHeight(for: draft.aliases.count))
-            .disabled(mailAccountsStore.isVerifying)
-            .onChange(of: draft) { failure = nil }
-
-            if let failure {
-                MailAccountFailureView(failure: failure)
-                    .padding(.horizontal, 20)
-            }
-
-            MailSheetActions(
-                isVerifying: mailAccountsStore.isVerifying,
-                confirmTitle: "Verify and Add",
-                onCancel: { dismiss() },
-                onConfirm: add
-            )
+            .frame(height: draft.preset == .custom ? 480 : 390)
         }
-        .frame(width: 480)
         .onDisappear { password = "" }
     }
 
-    private func add() {
-        failure = nil
-        draft.aliases = MailAccount.normalizedAliases(draft.aliases + [newAlias], address: draft.trimmedAddress)
-        newAlias = ""
-        Task {
-            let result = await mailAccountsStore.addAccount(draft, password: password)
-            if let result {
-                failure = result
-            } else {
-                password = ""
-                dismiss()
-            }
-        }
+    private func verify() async throws(MailAccountFailure) -> MailAccountReview {
+        try await mailAccountsStore.verifyAddition(proposed, password: password)
     }
 }
 
@@ -86,25 +72,19 @@ struct MailAccountNameFields: View {
     }
 }
 
-/// The other addresses the account's mailbox sends and receives as. Each added address is
-/// trimmed, and an empty one, a repeat, or the account's own address is dropped.
+/// An address in the text field participates in validation even before Add is pressed.
 struct MailAccountAliasesSection: View {
     @Binding var aliases: [String]
     /// The address typed but not yet added; the sheet adds it on save too.
     @Binding var newAlias: String
-    let address: String
-
-    /// Height the listed aliases add to a sheet, so the first few do not push the caption out of view.
-    static func listHeight(for count: Int) -> CGFloat {
-        CGFloat(min(count, 4)) * 38
-    }
+    let issue: MailAccountInputError?
 
     var body: some View {
         Section {
-            ForEach(aliases, id: \.self) { alias in
-                LabeledContent(alias) {
+            ForEach(aliases.enumerated(), id: \.offset) { index, alias in
+                LabeledContent(alias.isEmpty ? "Empty alias" : alias) {
                     Button("Remove \(alias)", systemImage: "minus.circle") {
-                        aliases.removeAll { $0 == alias }
+                        aliases.remove(at: index)
                     }
                     .labelStyle(.iconOnly)
                     .buttonStyle(.borderless)
@@ -115,18 +95,22 @@ struct MailAccountAliasesSection: View {
                     .textContentType(.emailAddress)
                     .onSubmit(add)
                 Button("Add", action: add)
-                    .disabled(newAlias.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(newAlias.isEmpty || issue != nil)
+            }
+            if let issue, issue != .invalidAddress, issue != .duplicateAddress {
+                MailAccountFailureView(failure: MailAccountFailure(issue))
             }
         } header: {
             Text("Aliases")
         } footer: {
-            Text("Other addresses this mailbox sends and receives as. Agents may send from them.")
+            Text("Enter each email address this mailbox also uses. Each address can belong to only one account.")
                 .foregroundStyle(.secondary)
         }
     }
 
     private func add() {
-        aliases = MailAccount.normalizedAliases(aliases + [newAlias], address: address)
+        guard !newAlias.isEmpty, issue == nil else { return }
+        aliases.append(newAlias.trimmingCharacters(in: .whitespacesAndNewlines))
         newAlias = ""
     }
 }
@@ -176,6 +160,7 @@ struct MailAccountFailureView: View {
         VStack(alignment: .leading, spacing: 2) {
             Label(failure.title, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(.red)
+                .textSelection(.enabled)
             if let detail = failure.detail {
                 Text(detail)
                     .foregroundStyle(.secondary)
@@ -184,31 +169,5 @@ struct MailAccountFailureView: View {
         }
         .font(.callout)
         .frame(maxWidth: .infinity, alignment: .leading)
-    }
-}
-
-struct MailSheetActions: View {
-    let isVerifying: Bool
-    let confirmTitle: String
-    let onCancel: () -> Void
-    let onConfirm: () -> Void
-
-    var body: some View {
-        HStack(spacing: 8) {
-            if isVerifying {
-                ProgressView()
-                    .controlSize(.small)
-                Text("Checking with the server…")
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
-            Button("Cancel", role: .cancel, action: onCancel)
-                .keyboardShortcut(.cancelAction)
-            Button(confirmTitle, action: onConfirm)
-                .keyboardShortcut(.defaultAction)
-                .disabled(isVerifying)
-        }
-        .padding(20)
     }
 }

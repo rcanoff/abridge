@@ -13,7 +13,8 @@ use crate::{
   mcp::McpState,
   providers::ProviderBridge,
   usage_audit::{
-    EVENT_API_KEY_ROTATION, EVENT_PORT_BIND, EVENT_SERVER_START, EVENT_SERVER_STOP, UsageAuditEntry, UsageAuditStore,
+    ClientHandshake, EVENT_API_KEY_ROTATION, EVENT_PORT_BIND, EVENT_SERVER_START, EVENT_SERVER_STOP, UsageAuditEntry,
+    UsageAuditStore,
   },
 };
 
@@ -201,12 +202,11 @@ async fn start_http_server(
   inner: Arc<Mutex<ServerInner>>,
   audit_store: Arc<UsageAuditStore>,
 ) -> Result<(oneshot::Sender<()>, JoinHandle<()>), CoreError> {
-  let listener = tokio::net::TcpListener::bind(addr)
-    .await
-    .map_err(|error| CoreError::BindFailed {
-      message: error.to_string(),
-    })?;
-  audit_store.record(EVENT_PORT_BIND, None, true, None);
+  let listener = tokio::net::TcpListener::bind(addr).await;
+  audit_store.record(EVENT_PORT_BIND, None, listener.is_ok(), None);
+  let listener = listener.map_err(|error| CoreError::BindFailed {
+    message: error.to_string(),
+  })?;
   let (shutdown_tx, shutdown_rx) = oneshot::channel::<()>();
   let task_inner = inner.clone();
   let task = tokio::spawn(async move {
@@ -465,6 +465,20 @@ impl ServerHandle {
     Ok(())
   }
 
+  /// Latest authenticated handshakes, oldest first. These are not live connection statuses.
+  pub fn recent_client_handshakes(&self) -> Vec<ClientHandshake> {
+    match self.inner.lock() {
+      Ok(inner) => inner.audit_store.recent_client_handshakes(),
+      Err(_) => Vec::new(),
+    }
+  }
+
+  pub fn clear_usage_audit_entries(&self) {
+    if let Ok(inner) = self.inner.lock() {
+      inner.audit_store.clear_entries();
+    }
+  }
+
   pub fn usage_audit_entries(&self) -> Vec<UsageAuditEntry> {
     match self.inner.lock() {
       Ok(inner) => inner.audit_store.entries(),
@@ -485,9 +499,9 @@ impl ServerHandle {
     }
   }
 
-  pub fn record_api_key_rotation(&self) {
+  pub fn record_api_key_rotation(&self, success: bool) {
     if let Ok(inner) = self.inner.lock() {
-      inner.audit_store.record(EVENT_API_KEY_ROTATION, None, true, None);
+      inner.audit_store.record(EVENT_API_KEY_ROTATION, None, success, None);
     }
   }
 

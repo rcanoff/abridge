@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use super::fixture::{DIRECT, Fixture, JORDAN, Msg, insert_message, sample_store};
+use super::fixture::{DIRECT, Fixture, JORDAN, Msg, insert_attachment, insert_message, sample_store};
 use super::osascript::{ScriptOutcome, set_runner_for_test};
 use super::send::{MAX_FILES, set_test_budget};
 use super::{Context, MessagesError, call_with_store};
@@ -38,6 +38,8 @@ enum Fake {
   TimeoutDeliver,
   /// Accepts, then the store disappears before confirmation.
   RemoveStore,
+  /// An independent Messages client writes alongside (or instead of) the requested parts.
+  Outbox(fn(&Path, &Value)),
   /// Reports the outcome without writing anything.
   Report(fn() -> ScriptOutcome),
 }
@@ -86,6 +88,7 @@ fn fake(store: &Fixture, behavior: Fake) -> Runner {
     match behavior {
       Fake::Report(outcome) => return Ok(outcome()),
       Fake::Silent => {}
+      Fake::Outbox(write) => write(&path, request),
       Fake::TimeoutSilent => return Ok(ScriptOutcome::TimedOut),
       Fake::TimeoutDeliver => {
         write_rows(&path, request, parts, RowState::Delivered);
@@ -144,7 +147,7 @@ fn write_rows(path: &Path, request: &Value, parts: usize, state: RowState) {
       other => other,
     };
     let guid = format!("SENT-{chat}-{index}-{}", SENT_COUNTER.fetch_add(1, Ordering::SeqCst));
-    insert_message(
+    let message = insert_message(
       &conn,
       &Msg {
         guid: &guid,
@@ -159,6 +162,14 @@ fn write_rows(path: &Path, request: &Value, parts: usize, state: RowState) {
         ..Msg::default()
       },
     );
+    if let Some(file_index) = index.checked_sub(usize::from(request["text"].is_string())) {
+      let filename = request["files"][file_index].as_str().expect("staged file");
+      let name = Path::new(filename)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .expect("file name");
+      insert_attachment(&conn, message, &format!("A-{guid}"), filename, name, None);
+    }
   }
 }
 
@@ -256,6 +267,7 @@ fn sends_text_and_a_staged_file_to_a_new_recipient() {
     Some(b"%PDF-1.4 fixture".as_slice())
   );
   assert_eq!(sent["messages"].as_array().map(Vec::len), Some(2));
+  assert_eq!(sent["messages"][1]["attachments"][0]["title"], "receipt.pdf");
   assert_eq!(sent["chat"]["chat_identifier"], "SMS;-;+15555550199");
   assert_eq!(sent["chat"]["kind"], "direct");
 }
@@ -291,6 +303,233 @@ fn an_older_outgoing_row_does_not_confirm_a_new_send() {
   // The fixture already has outgoing rows in this chat; only rows after the baseline count.
   let error = send(&store, json!({ "to": JORDAN, "text": "Running late" })).expect_err("unconfirmed");
   assert_eq!(error.code, "send_unconfirmed");
+}
+
+#[test]
+fn a_reply_or_scheduled_message_cannot_confirm_an_immediate_send() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      let conn = Connection::open(path).expect("fixture");
+      for field in [
+        "reply_to_guid = 'M-001'",
+        "thread_originator_guid = 'M-001'",
+        "schedule_type = 1",
+        "schedule_state = 1",
+      ] {
+        write_rows(path, request, 1, RowState::Delivered);
+        conn
+          .execute(
+            &format!("UPDATE message SET {field} WHERE ROWID = (SELECT MAX(ROWID) FROM message)"),
+            [],
+          )
+          .expect("independent message");
+      }
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let error = send(&store, json!({"chat_identifier": DIRECT, "text": "Hello"})).expect_err("not an immediate send");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert_eq!(runner.calls(), 1);
+}
+
+thread_local! {
+  static CHANGE_ON_SETTLE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+pub(super) fn after_pending_read(path: &Path) {
+  if let Some(change) = CHANGE_ON_SETTLE.take() {
+    Connection::open(path)
+      .expect("fixture")
+      .execute(
+        &format!("UPDATE message SET {change} WHERE ROWID = (SELECT MAX(ROWID) FROM message)"),
+        [],
+      )
+      .expect("change pending row");
+    write_rows(
+      path,
+      &json!({"chat_guid": DIRECT, "text": "Hello"}),
+      1,
+      RowState::Delivered,
+    );
+  }
+}
+
+#[test]
+fn changed_pending_rows_invalidate_success_without_switching_sends() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::Pending);
+  let _budget = set_test_budget(Duration::from_secs(2));
+  for change in [
+    "text = 'Changed', is_delivered = 1",
+    "date_retracted = 1, is_delivered = 1",
+  ] {
+    CHANGE_ON_SETTLE.set(Some(change));
+    let error = send(&store, json!({"chat_identifier": DIRECT, "text": "Hello"})).expect_err("original row changed");
+    assert_eq!(error.code, "send_unconfirmed");
+    assert!(error.message.contains("messages_list_messages"));
+  }
+  assert_eq!(runner.calls(), 2);
+}
+
+#[test]
+fn a_different_outgoing_message_never_confirms_or_retries() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, _| {
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "text": "Other message"}),
+        1,
+        RowState::Delivered,
+      );
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "text": "Hello "}),
+        1,
+        RowState::Failed,
+      );
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let error = send(&store, json!({"chat_identifier": DIRECT, "text": "Hello"})).expect_err("no exact text");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(!error.message.contains("Other message"));
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn a_new_local_recipient_does_not_confirm_by_suffix_alone() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, _| {
+      write_rows(
+        path,
+        &json!({"to": "+442075550142", "text": "Hi"}),
+        1,
+        RowState::Delivered,
+      );
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let error = send(&store, json!({"to": "207 555 0142", "text": "Hi"})).expect_err("unknown full number");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn attributes_confirm_exact_text_past_unrelated_failures() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, _| {
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "text": "Hello"}),
+        1,
+        RowState::Failed,
+      );
+      let conn = Connection::open(path).expect("fixture");
+      insert_message(
+        &conn,
+        &Msg {
+          guid: "ATTRIBUTED-SEND",
+          chat: 1,
+          from_me: true,
+          delivered: true,
+          body: Some(super::typedstream::encode_for_tests(" Hello\n")),
+          ..Msg::default()
+        },
+      );
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let result = send(&store, json!({"chat_identifier": DIRECT, "text": " Hello\n"})).expect("exact archived text");
+  assert_eq!(result["messages"][0]["message_identifier"], "ATTRIBUTED-SEND");
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn raw_recipient_confirmation_requires_the_full_handle_and_service() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, _| {
+      for (to, service) in [("+445555550101", "imessage"), (JORDAN, "sms")] {
+        write_rows(
+          path,
+          &json!({"to": to, "service": service, "text": "Hello"}),
+          1,
+          RowState::Delivered,
+        );
+      }
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let error = send(&store, json!({"to": JORDAN, "text": "Hello"})).expect_err("different recipient or service");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn a_different_file_with_the_same_name_and_size_does_not_confirm() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      write_rows(path, request, 1, RowState::Delivered);
+      let other = path.with_file_name("card.txt");
+      std::fs::write(&other, b"wrong").expect("unrelated file");
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "files": [other]}),
+        1,
+        RowState::Delivered,
+      );
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let file = home_file(&store, "card.txt", b"right");
+  let error = send(
+    &store,
+    json!({"chat_identifier": DIRECT, "text": "Card", "file_paths": [file]}),
+  )
+  .expect_err("only text matched");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(error.message.contains("1 of 2 part(s)"));
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn file_only_send_skips_unrelated_text_and_confirms_a_messages_copy() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "text": "Unrelated"}),
+        1,
+        RowState::Delivered,
+      );
+      let copy = path.with_file_name("card.txt");
+      std::fs::copy(request["files"][0].as_str().expect("staged"), &copy).expect("Messages copy");
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "files": [copy]}),
+        1,
+        RowState::Delivered,
+      );
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let file = home_file(&store, "card.txt", b"right");
+  let result = send(&store, json!({"chat_identifier": DIRECT, "file_paths": [file]})).expect("copied file");
+  assert_eq!(result["messages"][0]["attachments"][0]["title"], "card.txt");
+  assert_eq!(runner.calls(), 1);
 }
 
 #[test]
@@ -443,6 +682,38 @@ fn a_timeout_without_a_row_names_the_permission_prompt() {
   ] {
     assert!(error.message.contains(words), "{words}: {}", error.message);
   }
+}
+
+#[test]
+fn a_local_number_cannot_choose_between_countries() {
+  let store = sample_store();
+  let conn = store.connection();
+  let chat = new_direct_chat(&conn, "+445555550101", &json!("imessage"));
+  insert_message(
+    &conn,
+    &Msg {
+      guid: "UK-1",
+      chat,
+      text: Some("Other country"),
+      minute: 300,
+      ..Msg::default()
+    },
+  );
+  drop(conn);
+  let runner = fake(&store, Fake::Deliver);
+  for field in ["chat_name", "to"] {
+    let error = send(&store, json!({ (field): "555 555 0101", "text": "Hello" })).expect_err("ambiguous number");
+    assert_eq!(error.code, "chat_name_ambiguous");
+    assert!(error.message.contains("nothing was sent"));
+    let candidates = &error.json()["candidates"];
+    assert_eq!(candidates[0]["participants"][0]["handle"], "+445555550101");
+    assert_eq!(candidates[1]["participants"][0]["handle"], JORDAN);
+  }
+  assert_eq!(runner.calls(), 0);
+  let sent = send(&store, json!({"chat_name": "+1 (555) 555-0101", "text": "Hello"})).expect("full number");
+  assert_eq!(sent["chat"]["chat_identifier"], DIRECT);
+  assert_eq!(runner.request()["chat_guid"], DIRECT);
+  assert_eq!(runner.calls(), 1);
 }
 
 #[test]

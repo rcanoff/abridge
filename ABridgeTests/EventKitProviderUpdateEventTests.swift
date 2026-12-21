@@ -189,14 +189,11 @@ struct EventKitProviderUpdateEventTests {
     @Test
     @MainActor
     func updateOneOccurrenceLeavesLaterOccurrences() {
-        let series = weeklyStandupSeries()
-        let mockStore = series.store
-        let soon = series.soon
-        let later = series.later
+        let mockStore = weeklyStandupSeries()
         let provider = EventKitProvider(store: mockStore)
         let thisOne = provider.handle(
             operation: "update_event",
-            payloadJson: occurrenceUpdate("Moved", date: soon, span: "this_event")
+            payloadJson: occurrenceUpdate("Moved", date: mockStore.events[0].startDate, span: "this_event")
         )
         #expect(thisOne.ok == true, "\(thisOne.errorJson ?? "")")
         #expect(mockStore.lastEventSpan == .thisEvent)
@@ -205,7 +202,7 @@ struct EventKitProviderUpdateEventTests {
 
         let future = provider.handle(
             operation: "update_event",
-            payloadJson: occurrenceUpdate("Rest", date: later, span: "future_events")
+            payloadJson: occurrenceUpdate("Rest", date: mockStore.events[1].startDate, span: "future_events")
         )
         #expect(future.ok == true, "\(future.errorJson ?? "")")
         #expect(mockStore.lastEventSpan == .futureEvents)
@@ -213,41 +210,28 @@ struct EventKitProviderUpdateEventTests {
         #expect(mockStore.events[0].title == "Moved")
     }
 
-    private struct WeeklyStandup {
-        let store: MockEventKitStore
-        let soon: Date
-        let later: Date
-    }
-
     @MainActor
-    private func weeklyStandupSeries() -> WeeklyStandup {
+    private func weeklyStandupSeries() -> MockEventKitStore {
         let mockStore = MockEventKitStore()
         mockStore.eventAuthorizationStatusValue = .fullAccess
         mockStore.eventCalendarsList = [
             mockStore.makeTestEventCalendar(calendarIdentifier: "cal-work", title: "Work"),
         ]
-        let soon = Date(timeIntervalSinceNow: 2 * 86400)
-        let later = Date(timeIntervalSinceNow: 9 * 86400)
-        let rule = EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil)
-        let first = mockStore.makeTestEvent(
-            calendarItemIdentifier: "occ-1",
-            calendarIdentifier: "cal-work",
-            title: "Standup",
-            startDate: soon,
-            endDate: soon.addingTimeInterval(1800)
-        )
-        let second = mockStore.makeTestEvent(
-            calendarItemIdentifier: "occ-2",
-            calendarIdentifier: "cal-work",
-            title: "Standup",
-            startDate: later,
-            endDate: later.addingTimeInterval(1800)
-        )
-        first.recurrenceRules = [rule]
-        second.recurrenceRules = [rule]
-        mockStore.eventIdentifierByItem = ["occ-1": "series-standup", "occ-2": "series-standup"]
-        mockStore.events = [first, second]
-        return WeeklyStandup(store: mockStore, soon: soon, later: later)
+        let soon = Date(timeIntervalSince1970: 1_700_000_000)
+        let later = soon.addingTimeInterval(7 * 86400)
+        mockStore.events = [soon, later].enumerated().map { index, start in
+            let event = mockStore.makeTestEvent(
+                calendarItemIdentifier: "occ-\(index)",
+                calendarIdentifier: "cal-work",
+                title: "Standup",
+                startDate: start,
+                endDate: start.addingTimeInterval(1800)
+            )
+            event.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil)]
+            mockStore.eventIdentifierByItem[event.calendarItemIdentifier] = "series-standup"
+            return event
+        }
+        return mockStore
     }
 
     private func occurrenceUpdate(_ title: String, date: Date, span: String) -> String {
@@ -264,31 +248,135 @@ struct EventKitProviderUpdateEventTests {
     @Test
     @MainActor
     func updateRecurringEventWithoutOccurrenceDateChangesNothing() {
-        let mockStore = MockEventKitStore()
-        mockStore.eventAuthorizationStatusValue = .fullAccess
-        mockStore.eventCalendarsList = [
-            mockStore.makeTestEventCalendar(calendarIdentifier: "cal-work", title: "Work"),
-        ]
-        let start = Date(timeIntervalSinceNow: 3 * 86400)
-        let event = mockStore.makeTestEvent(
-            calendarItemIdentifier: "weekly",
-            calendarIdentifier: "cal-work",
-            title: "Standup",
-            startDate: start,
-            endDate: start.addingTimeInterval(1800)
-        )
-        event.recurrenceRules = [EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil)]
-        mockStore.events = [event]
+        let mockStore = weeklyStandupSeries()
         let provider = EventKitProvider(store: mockStore)
 
         let response = provider.handle(
             operation: "update_event",
-            payloadJson: #"{"event_identifier":"evt-weekly","title":"Nope"}"#
+            payloadJson: #"{"event_identifier":"series-standup","title":"Nope"}"#
         )
 
         #expect(response.ok == false)
         #expect(response.errorJson?.contains("occurrence_required") == true)
         #expect(mockStore.events[0].title == "Standup")
         #expect(mockStore.lastEventSpan == nil)
+    }
+}
+
+extension EventKitProviderUpdateEventTests {
+    @Test(arguments: ["this_event", "future_events"])
+    @MainActor
+    func specializedWritesTargetTheSelectedStart(span: String) {
+        let store = weeklyStandupSeries()
+        store.eventCalendarsList.append(store.makeTestEventCalendar(calendarIdentifier: "cal-home"))
+        let provider = EventKitProvider(store: store)
+        let target = """
+        "event_identifier":"series-standup","occurrence_date":"2023-11-21T17:13:20-05:00","span":"\(span)"
+        """
+        let expected: EKSpan = span == "this_event" ? .thisEvent : .futureEvents
+
+        let alarms = provider.handle(
+            operation: "set_event_alarms",
+            payloadJson: #"{\#(target),"alarms":[{"relative_offset":-600}]}"#
+        )
+        #expect(alarms.ok, "\(alarms.errorJson ?? "")")
+        #expect(store.lastEventSpan == expected)
+        #expect(store.events[0].hasAlarms == false)
+        #expect(store.events[1].alarms?.first?.relativeOffset == -600)
+
+        store.lastEventSpan = nil
+        let recurrence = provider.handle(
+            operation: "set_event_recurrence",
+            payloadJson: #"{\#(target),"recurrence_rules":[{"frequency":"daily","interval":2}]}"#
+        )
+        #expect(recurrence.ok, "\(recurrence.errorJson ?? "")")
+        #expect(store.lastEventSpan == expected)
+        #expect(store.events[0].recurrenceRules?.first?.frequency == .weekly)
+        #expect(store.events[1].recurrenceRules?.first?.frequency == .daily)
+
+        store.lastEventSpan = nil
+        let move = provider.handle(
+            operation: "move_event",
+            payloadJson: #"{\#(target),"calendar_identifier":"cal-home"}"#
+        )
+        #expect(move.ok, "\(move.errorJson ?? "")")
+        #expect(store.lastEventSpan == expected)
+        #expect(store.events[0].calendar?.calendarIdentifier == "cal-work")
+        #expect(store.events[1].calendar?.calendarIdentifier == "cal-home")
+    }
+
+    @Test(arguments: [
+        ("move_event", #""calendar_identifier":"cal-home""#),
+        ("set_event_alarms", #""alarms":[{"relative_offset":-60}]"#),
+        ("set_event_recurrence", #""recurrence_rules":[]"#),
+        ("update_event", #""title":"Changed""#),
+        ("delete_event", #""span":"future_events""#),
+        ("accept_invitation", #""span":"this_event""#),
+        ("decline_invitation", #""span":"this_event""#),
+        ("tentative_invitation", #""span":"this_event""#),
+    ])
+    @MainActor
+    func recurringWritesNeverDefaultToFirst(operation: String, fields: String) {
+        let store = weeklyStandupSeries()
+        store.eventCalendarsList.append(store.makeTestEventCalendar(calendarIdentifier: "cal-home"))
+        let response = EventKitProvider(store: store).handle(
+            operation: operation,
+            payloadJson: #"{"event_identifier":"series-standup",\#(fields)}"#
+        )
+        #expect(response.errorJson?.contains("occurrence_required") == true)
+        #expect(store.lastEventSpan == nil)
+        #expect(store.events.count == 2)
+    }
+
+    @Test(arguments: [
+        (#""occurrence_date":"2023-02-29""#, "invalid_arguments"),
+        (#""occurrence_date":"2023-11-21T22:13:20""#, "invalid_arguments"),
+        (#""occurrence_date":"2023-11-21T22:13:20Zjunk""#, "invalid_arguments"),
+        (#""occurrence_date":"2023-11-21T22:13:20Z","span":"all""#, "invalid_arguments"),
+        (#""occurrence_date":"2023-11-21T22:13:20Z","span":null"#, "invalid_arguments"),
+        (#""occurrence_date":"2023-11-21T22:13:19.900Z""#, "not_found"),
+        (#""occurrence_date":"2023-11-21""#, "not_found"),
+    ])
+    @MainActor
+    func unsafeTargetsLeaveAlarmsUnchanged(fields: String, code: String) {
+        let store = weeklyStandupSeries()
+        let response = EventKitProvider(store: store).handle(
+            operation: "set_event_alarms",
+            payloadJson: #"{"event_identifier":"series-standup","alarms":[{"relative_offset":-60}],\#(fields)}"#
+        )
+        #expect(response.errorJson?.contains(code) == true)
+        #expect(store.lastEventSpan == nil)
+        #expect(store.events.allSatisfy { !$0.hasAlarms })
+    }
+
+    @Test
+    @MainActor
+    func duplicateStartsAreNotResolvedByStoreOrder() {
+        let store = weeklyStandupSeries()
+        let start: Date = store.events[0].startDate
+        store.events[1].startDate = start
+        let response = EventKitProvider(store: store).handle(
+            operation: "update_event",
+            payloadJson: occurrenceUpdate("Wrong", date: start, span: "future_events")
+        )
+        #expect(response.errorJson?.contains("occurrence_ambiguous") == true)
+        #expect(store.lastEventSpan == nil)
+        #expect(store.events.allSatisfy { $0.title == "Standup" })
+    }
+
+    @Test
+    @MainActor
+    func titleDeleteCannotEscapeItsSearchWindow() {
+        let store = weeklyStandupSeries()
+        let response = EventKitProvider(store: store).handle(
+            operation: "delete_event",
+            payloadJson: """
+            {"event_title":"Standup","start_date":"2023-11-14T00:00:00Z","end_date":"2023-11-15T00:00:00Z",\
+            "occurrence_date":"2023-11-21T22:13:20Z","span":"future_events"}
+            """
+        )
+        #expect(response.errorJson?.contains("not_found") == true)
+        #expect(store.events.count == 2)
+        #expect(store.lastEventSpan == nil)
     }
 }

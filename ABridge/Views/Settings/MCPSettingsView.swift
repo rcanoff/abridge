@@ -1,212 +1,115 @@
-import AppKit
 import SwiftUI
 
 struct MCPSettingsView: View {
-    @Bindable var settingsStore: SettingsStore
-    @Bindable var serverStore: ServerStore
-    let presentationStore: AppPresentationStore
-
+    let settingsStore: SettingsStore
+    let serverStore: ServerStore
     @State private var portText = ""
     @State private var showResetConfirmation = false
     @State private var isAddingToAgent = false
 
+    private var port: UInt16? {
+        guard let port = UInt16(portText), port > 0 else { return nil }
+        return port
+    }
+
+    private var changed: Bool {
+        port != settingsStore.appSettings.mcpPort
+    }
+
+    private var setupAvailable: Bool {
+        settingsStore.canConfigureAgent && !changed
+    }
+
     var body: some View {
         Form {
-            startupSection
-            appIconSection
-            serverSection
-            connectionSection
-            authenticationSection
+            Section {
+                Toggle("Enable server", isOn: Binding(
+                    get: { settingsStore.appSettings.mcpEnabled },
+                    set: { value in Task { await settingsStore.applyMCPEnabledChange(value) } }
+                ))
+                ServerSummary(settings: settingsStore)
+                LabeledContent("Port") {
+                    TextField("Port", text: $portText, prompt: Text("3020"))
+                        .labelsHidden()
+                        .frame(width: 84)
+                        .multilineTextAlignment(.trailing)
+                        .onSubmit(applyPort)
+                    Button("Apply", action: applyPort)
+                        .disabled(!changed || port == nil || serverStore.isStarting)
+                }
+                if port == nil {
+                    Text("Enter a port from 1 to 65535.").foregroundStyle(.red)
+                } else if changed {
+                    Text("Apply the port before copying setup. Existing agents will need the new address.")
+                        .foregroundStyle(.secondary)
+                }
+                if let error = serverStore.lastError {
+                    Label(error, systemImage: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red).textSelection(.enabled)
+                    Text("If the port is busy, stop the other server and retry, or apply a different port.")
+                        .foregroundStyle(.secondary)
+                }
+                if settingsStore.canConfigureAgent {
+                    LabeledContent("Active endpoint") {
+                        Text(settingsStore.endpointURL).monospaced().textSelection(.enabled)
+                    }
+                }
+            } header: {
+                Text("Server")
+            } footer: {
+                Text("Only available on this Mac. Pausing lasts until you resume or next launch ABridge.")
+            }
+            Section {
+                HStack {
+                    Text("Access key")
+                    Spacer()
+                    if let token = serverStore.bearerToken {
+                        Text(APIKeyFormatting.maskAPIKey(token))
+                            .monospaced()
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .foregroundStyle(.secondary)
+                            .accessibilityLabel("Access key hidden")
+                    }
+                    CopyButton(title: "Copy", value: settingsStore.copyBearerToken)
+                        .disabled(!setupAvailable)
+                        .accessibilityLabel("Copy access key")
+                    Button("Reset…", role: .destructive) { showResetConfirmation = true }
+                        .disabled(serverStore.isStarting)
+                }
+                if let notice = settingsStore.tokenResetNotice {
+                    Text(notice).foregroundStyle(.orange)
+                }
+            } header: {
+                Text("Authentication")
+            } footer: {
+                Text("Never share the access key or a copied setup command outside this Mac.")
+            }
+            Section {
+                LabeledContent("Agent setup") {
+                    Button("Add agent…") { isAddingToAgent = true }.disabled(!setupAvailable)
+                }
+                LabeledContent("Restart the server") {
+                    Button("Restart") { Task { await settingsStore.restartServer() } }
+                        .disabled(!setupAvailable)
+                }
+            } footer: {
+                Text("Restarting keeps your app choices and recent activity. Agents may need to reconnect.")
+            }
         }
         .formStyle(.grouped)
-        .navigationTitle("MCP")
-        .onAppear {
-            portText = String(settingsStore.appSettings.mcpPort)
-            Task { await serverStore.refreshBearerToken() }
-        }
-        .onChange(of: settingsStore.appSettings.mcpPort) { _, newValue in
-            portText = String(newValue)
-        }
-        .sheet(isPresented: $isAddingToAgent) {
-            AgentSetupSheet(endpoint: settingsStore.endpointURL, serverStore: serverStore)
-        }
-        .confirmationDialog(
-            "Reset bearer token?",
-            isPresented: $showResetConfirmation,
-            titleVisibility: .visible
-        ) {
-            Button("Reset token", role: .destructive) {
-                Task { await settingsStore.resetBearerToken() }
-            }
+        .onChange(of: settingsStore.appSettings.mcpPort, initial: true) { _, value in portText = String(value) }
+        .sheet(isPresented: $isAddingToAgent) { AgentSetupSheet(settings: settingsStore) }
+        .confirmationDialog("Reset access key?", isPresented: $showResetConfirmation, titleVisibility: .visible) {
+            Button("Reset access key", role: .destructive) { Task { await settingsStore.resetBearerToken() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The server will restart with a new token. Update your MCP client.")
-        }
-        .safeAreaInset(edge: .bottom) {
-            if let lastError = serverStore.lastError {
-                Text(lastError)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding()
-            }
+            Text("The old key will stop working. Update every agent with the new key.")
         }
     }
 
-    private var startupSection: some View {
-        Section {
-            Toggle("Launch at login", isOn: launchAtLoginBinding)
-        } header: {
-            Text("Startup")
-        } footer: {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Starts ABridge when you log in. MCP server starts only if you left it enabled.")
-                if let error = settingsStore.launchAtLoginError {
-                    Text(error)
-                        .font(.caption)
-                        .foregroundStyle(.red)
-                        .textSelection(.enabled)
-                }
-            }
-        }
-    }
-
-    private var appIconSection: some View {
-        Section {
-            Picker("Show ABridge in", selection: appIconModeBinding) {
-                ForEach(AppIconMode.allCases) { mode in
-                    Text(mode.title)
-                        .tag(mode)
-                }
-            }
-        } header: {
-            Text("App icon")
-        } footer: {
-            if presentationStore.appSettings.appIconMode == .hidden {
-                Text(
-                    "ABridge keeps running in the background and the MCP server stays available. "
-                        + "Open ABridge again from Finder or Spotlight to show settings."
-                )
-            }
-        }
-    }
-
-    private var serverSection: some View {
-        Section("Server") {
-            Toggle("Enable server", isOn: mcpEnabledBinding)
-            LabeledContent("Status") {
-                ServerStatusIndicator(state: serverStore.runState)
-            }
-        }
-    }
-
-    private var connectionSection: some View {
-        Section {
-            LabeledContent("Host", value: serverStore.host)
-            LabeledContent("Port") {
-                TextField("", text: $portText, prompt: Text("3020"))
-                    .frame(width: 80)
-                    .multilineTextAlignment(.trailing)
-                    .onSubmit(applyPortChange)
-            }
-            endpointRow
-            LabeledContent("Agents") {
-                Button("Add to an agent…") {
-                    isAddingToAgent = true
-                }
-            }
-        } header: {
-            Text("Connection")
-        } footer: {
-            Text("MCP clients connect to the endpoint above on this machine.")
-        }
-    }
-
-    private var endpointRow: some View {
-        LabeledContent("Endpoint") {
-            Text(settingsStore.endpointURL)
-                .font(.system(.body, design: .monospaced))
-                .textSelection(.enabled)
-        }
-    }
-
-    private var authenticationSection: some View {
-        Section {
-            authenticationContent
-        } header: {
-            Text("Authentication")
-        } footer: {
-            Text("Used by MCP clients. Never share outside this machine.")
-        }
-    }
-
-    private var authenticationContent: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            if let token = serverStore.bearerToken {
-                Text(APIKeyFormatting.maskAPIKey(token))
-                    .font(.system(.caption, design: .monospaced))
-                    .lineLimit(3)
-            } else {
-                Text("Not loaded")
-                    .foregroundStyle(.secondary)
-            }
-
-            HStack {
-                Button("Copy") {
-                    copyToken()
-                }
-                .disabled(serverStore.bearerToken == nil)
-
-                Button("Reset token", role: .destructive) {
-                    showResetConfirmation = true
-                }
-            }
-
-            if let notice = settingsStore.tokenResetNotice {
-                Text(notice)
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-            }
-        }
-    }
-
-    private var launchAtLoginBinding: Binding<Bool> {
-        Binding(
-            get: { settingsStore.appSettings.launchAtLogin },
-            set: { newValue in
-                Task { await settingsStore.applyLaunchAtLoginChange(newValue) }
-            }
-        )
-    }
-
-    private var appIconModeBinding: Binding<AppIconMode> {
-        Binding(
-            get: { presentationStore.appSettings.appIconMode },
-            set: { presentationStore.setAppIconMode($0) }
-        )
-    }
-
-    private var mcpEnabledBinding: Binding<Bool> {
-        Binding(
-            get: { settingsStore.appSettings.mcpEnabled },
-            set: { newValue in
-                Task { await settingsStore.applyMCPEnabledChange(newValue) }
-            }
-        )
-    }
-
-    private func applyPortChange() {
-        guard let port = UInt16(portText), port > 0 else {
-            portText = String(settingsStore.appSettings.mcpPort)
-            return
-        }
+    private func applyPort() {
+        guard let port, changed, !serverStore.isStarting else { return }
         Task { await settingsStore.applyPortChange(port) }
-    }
-
-    private func copyToken() {
-        guard let token = settingsStore.copyBearerToken() else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(token, forType: .string)
     }
 }

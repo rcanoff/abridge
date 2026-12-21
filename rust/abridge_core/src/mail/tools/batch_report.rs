@@ -2,7 +2,6 @@
 //! the date range, and a sample of cards; for every write, how to undo it.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Arc;
 
 use abridge_mail_store::MailboxRole;
 use serde_json::{Map, Value, json};
@@ -11,8 +10,8 @@ use super::batch::Action;
 use super::selection::Selection;
 use super::shape;
 use super::write::message_identifier;
-use crate::mail::account::{ArchiveStyle, MailAccount};
-use crate::mail::ops::locate::primary_location;
+use crate::mail::account::ArchiveStyle;
+use crate::mail::ops::write::Undo;
 
 /// Cards a summary samples.
 const SAMPLE: usize = 10;
@@ -23,12 +22,11 @@ const TOP_SENDERS: usize = 10;
 struct Info {
   sender: String,
   date: i64,
-  mailbox: Option<String>,
   card: Value,
 }
 
-/// The selected messages as they were before the write, by (account identifier, row).
-pub(super) struct Before(HashMap<(String, i64), Info>);
+/// Capture cards before the write so a move does not change the sample's mailbox.
+pub(super) struct Before(HashMap<String, Info>);
 
 pub(super) fn before(selection: &Selection) -> Before {
   let mut infos = HashMap::new();
@@ -44,13 +42,10 @@ pub(super) fn before(selection: &Selection) -> Before {
         .map(shape::address)
         .unwrap_or_else(|| "(no sender)".to_owned());
       infos.insert(
-        (account.identifier().to_owned(), *row),
+        message_identifier(account, *row),
         Info {
           sender,
           date: detail.envelope.date,
-          mailbox: primary_location(&detail)
-            .ok()
-            .map(|location| location.mailbox_path.clone()),
           card: shape::message_summary(account, &detail),
         },
       );
@@ -59,14 +54,12 @@ pub(super) fn before(selection: &Selection) -> Before {
   Before(infos)
 }
 
-fn infos<'a>(before: &'a Before, rows: &'a [(Arc<MailAccount>, i64)]) -> impl Iterator<Item = &'a Info> {
-  rows
-    .iter()
-    .filter_map(|(account, row)| before.0.get(&(account.identifier().to_owned(), *row)))
+fn infos<'a>(before: &'a Before, rows: &'a [String]) -> impl Iterator<Item = &'a Info> {
+  rows.iter().filter_map(|id| before.0.get(id))
 }
 
 /// `by_sender`, `date_range`, and `sample` of `rows`.
-fn describe(object: &mut Map<String, Value>, before: &Before, rows: &[(Arc<MailAccount>, i64)]) {
+fn describe(object: &mut Map<String, Value>, before: &Before, rows: &[String]) {
   let mut senders: BTreeMap<&str, usize> = BTreeMap::new();
   let mut oldest: Option<i64> = None;
   let mut newest: Option<i64> = None;
@@ -97,14 +90,6 @@ fn describe(object: &mut Map<String, Value>, before: &Before, rows: &[(Arc<MailA
   shape::put(object, "sample", Value::Array(sample));
 }
 
-pub(super) fn rows_of(selection: &Selection) -> Vec<(Arc<MailAccount>, i64)> {
-  selection
-    .groups
-    .iter()
-    .flat_map(|(account, rows)| rows.iter().map(move |row| (account.clone(), *row)))
-    .collect()
-}
-
 /// `selection_capped`, `remaining`, and how to continue when the selection stopped at the cap.
 pub(super) fn put_selection_limits(object: &mut Map<String, Value>, selection: &Selection) {
   if selection.capped {
@@ -113,62 +98,35 @@ pub(super) fn put_selection_limits(object: &mut Map<String, Value>, selection: &
     object.insert(
       "selection_hint".into(),
       json!(format!(
-        "{} more messages match; repeat the same call to take the next ones (moved or deleted mail leaves the \
-         search), or narrow search with after/before",
+        "{} more messages match; narrow the search with after/before or pass the remaining message identifiers",
         selection.remaining
       )),
     );
   }
 }
 
-/// A dry run: what the call would affect; nothing is changed.
+/// The same classified rows as a real write, not a sample or a replay of a possibly changing search.
 pub(super) fn dry_run(
-  arguments: &Value,
   action: Action<'_>,
   selection: &Selection,
   before: &Before,
-  by_search: bool,
-) -> Value {
-  let rows = rows_of(selection);
+  targets: Vec<String>,
+  unchanged: usize,
+) -> Map<String, Value> {
   let mut object = Map::new();
   object.insert("dry_run".into(), json!(true));
   object.insert("matched".into(), json!(selection.matched));
-  let archive = gmail_archive(action, &rows);
-  let unchanged = archive.as_ref().map_or(0, |(unchanged, _)| *unchanged);
-  object.insert(format!("would_be_{}", action.done_key()), json!(rows.len() - unchanged));
-  if by_search || archive.is_some() {
-    // An outcome count: 0 is kept.
-    object.insert("would_be_unchanged".into(), json!(unchanged));
-  }
-  if let Some((_, meaning)) = archive {
-    object.insert("archive_meaning".into(), json!(meaning));
-  }
-  if !by_search {
-    let identifiers: Vec<String> = rows
-      .iter()
-      .map(|(account, row)| message_identifier(account, *row))
-      .collect();
-    object.insert("message_identifiers".into(), json!(identifiers));
-  }
-  describe(&mut object, before, &rows);
-  put_selection_limits(&mut object, selection);
-  let target = match action {
-    Action::Move { mailbox, .. } => format!(" to {mailbox}"),
-    Action::Delete => " to Trash".to_owned(),
-    Action::Update(_) => String::new(),
+  object.insert(format!("would_be_{}", action.done_key()), json!(targets.len()));
+  object.insert("would_be_unchanged".into(), json!(unchanged));
+  describe(&mut object, before, &targets);
+  let note = if targets.is_empty() {
+    "nothing was changed; no messages to apply"
+  } else {
+    "nothing was changed; to apply only these messages, pass the returned message_identifiers instead of search or thread_identifiers, with the same change and without dry_run"
   };
-  object.insert(
-    "note".into(),
-    json!(format!(
-      "nothing was changed; call the tool again with the same arguments and without dry_run to apply it{target}{}",
-      if arguments.get("search").is_some() {
-        " (the same search selects the same mail unless new mail arrives)"
-      } else {
-        ""
-      }
-    )),
-  );
-  Value::Object(object)
+  object.insert("message_identifiers".into(), Value::from(targets));
+  object.insert("note".into(), json!(note));
+  object
 }
 
 /// What moving to or from junk tells the provider, said in the description and in `junk_note`.
@@ -192,43 +150,28 @@ pub(super) fn junk_note(action: Action<'_>, selection: &Selection) -> Option<&'s
   junk.then_some(JUNK_NOTE)
 }
 
-/// For `archive` on a Gmail account: how many of `rows` are already archived (no INBOX location), and what
-/// archiving means there.
-pub(super) fn gmail_archive(action: Action<'_>, rows: &[(Arc<MailAccount>, i64)]) -> Option<(usize, String)> {
+/// Gmail's archive removes a label rather than filing the message in a separate folder.
+pub(super) fn gmail_archive(action: Action<'_>, selection: &Selection) -> Option<String> {
   let Action::Move { mailbox, .. } = action else {
     return None;
   };
-  if !mailbox.trim().eq_ignore_ascii_case("archive") {
-    return None;
-  }
-  let gmail: Vec<&(Arc<MailAccount>, i64)> = rows
-    .iter()
-    .filter(|(account, _)| account.archive_style() == ArchiveStyle::GmailAllMail)
-    .collect();
-  let first = gmail.first()?;
-  let all_mail = first
-    .0
+  let (account, _) = selection.groups.iter().find(|(account, _)| {
+    account.archive_style() == ArchiveStyle::GmailAllMail
+      && (mailbox.trim().eq_ignore_ascii_case("archive")
+        || account
+          .resolve_mailbox(mailbox)
+          .ok()
+          .flatten()
+          .is_some_and(|target| target.role == Some(MailboxRole::AllMail)))
+  })?;
+  let all_mail = account
     .read(|store| store.mailbox_by_role(MailboxRole::AllMail))
     .ok()
     .flatten()
     .map_or_else(|| "All Mail".to_owned(), |mailbox| mailbox.path);
-  let unchanged = gmail
-    .iter()
-    .filter(|(account, row)| {
-      account.message_detail(*row).is_ok_and(|detail| {
-        !detail
-          .locations
-          .iter()
-          .any(|location| !location.flags.deleted && location.mailbox_role == Some(MailboxRole::Inbox))
-      })
-    })
-    .count();
-  Some((
-    unchanged,
-    format!(
-      "on this Gmail account, archive removes a message from INBOX; it stays in {all_mail} with its other labels. \
+  Some(format!(
+    "on this Gmail account, archive removes a message from INBOX; it stays in {all_mail} with its other labels. \
        Mail already out of INBOX is unchanged"
-    ),
   ))
 }
 
@@ -237,7 +180,7 @@ pub(super) fn search_summary(
   action: Action<'_>,
   selection: &Selection,
   before: &Before,
-  done: &[(Arc<MailAccount>, i64)],
+  done: &[String],
   unchanged: usize,
 ) -> Map<String, Value> {
   let mut object = Map::new();
@@ -248,79 +191,57 @@ pub(super) fn search_summary(
   object
 }
 
-/// How to reverse the write: the move back (identifiers stay valid after a move), or the flags set back.
-pub(super) fn undo(arguments: &Value, action: Action<'_>, before: &Before, done: &[(Arc<MailAccount>, i64)]) -> Value {
-  let identifiers = |rows: &[&(Arc<MailAccount>, i64)]| -> Vec<String> {
-    rows
-      .iter()
-      .map(|(account, row)| message_identifier(account, *row))
-      .collect()
-  };
-  match action {
-    Action::Update(flags) => {
+/// Group only identical reversals. In particular, do not flip a flag that was already set as requested.
+pub(super) fn undo(groups: BTreeMap<Undo, Vec<(String, String)>>) -> Value {
+  let mut gmail_trash = false;
+  let mut calls: Vec<Value> = groups
+    .into_iter()
+    .map(|(change, targets)| {
+      let (mut ids, copies): (Vec<_>, Vec<_>) = targets.into_iter().unzip();
+      // Multiple copies of a message can need the same reversal.
+      ids.dedup();
+      let mut args = Map::new();
+      args.insert("message_identifiers".into(), Value::from(ids));
+      args.insert("source_copies".into(), Value::from(copies));
+      let tool = match change {
+        Undo::Move {
+          source,
+          destination,
+          drops_labels,
+        } => {
+          gmail_trash |= drops_labels;
+          args.insert("source_mailbox".into(), Value::String(source));
+          args.insert("mailbox".into(), Value::String(destination));
+          "mail_move_messages"
+        }
+        Undo::Flags { source, write } => {
+          args.insert("source_mailbox".into(), Value::String(source));
+          if let Some(read) = write.seen {
+            args.insert("read".into(), Value::Bool(read));
+          }
+          if let Some(flagged) = write.flagged {
+            args.insert("flagged".into(), Value::Bool(flagged));
+          }
+          "mail_update_messages"
+        }
+      };
       let mut call = Map::new();
-      call.insert(
-        "message_identifiers".into(),
-        json!(identifiers(&done.iter().collect::<Vec<_>>())),
-      );
-      if let Some(seen) = flags.seen {
-        call.insert("read".into(), json!(!seen));
-      }
-      if let Some(flagged) = flags.flagged {
-        call.insert("flagged".into(), json!(!flagged));
-      }
-      json!({
-        "tool": "mail_update_messages",
-        "arguments": call,
-        "note": "messages that were already so are not included"
-      })
-    }
-    Action::Move { mailbox, .. } => move_back(arguments, mailbox, before, done, identifiers),
-    Action::Delete => move_back(arguments, "trash", before, done, identifiers),
-  }
-}
-
-fn move_back(
-  arguments: &Value,
-  now_in: &str,
-  before: &Before,
-  done: &[(Arc<MailAccount>, i64)],
-  identifiers: impl Fn(&[&(Arc<MailAccount>, i64)]) -> Vec<String>,
-) -> Value {
-  let mut by_source: BTreeMap<String, Vec<&(Arc<MailAccount>, i64)>> = BTreeMap::new();
-  for entry in done {
-    let source = before
-      .0
-      .get(&(entry.0.identifier().to_owned(), entry.1))
-      .and_then(|info| info.mailbox.clone())
-      .unwrap_or_else(|| "inbox".to_owned());
-    by_source.entry(source).or_default().push(entry);
-  }
-  let gmail_trash = now_in == "trash" && done.iter().any(|(account, _)| account.is_gmail());
-  let note = if gmail_trash {
-    "message identifiers stay valid after a move, so these calls put the messages back. On Gmail, moving out of \
-     Trash restores only the destination mailbox (Gmail puts it back in All Mail and re-applies its own \
-     labels); other labels the message had before the delete are not restored by this undo"
-  } else {
-    "message identifiers stay valid after a move, so these calls put the messages back"
-  };
-  if let (Some(search), [(source, _)]) = (
-    arguments.get("search").and_then(Value::as_object),
-    by_source.iter().collect::<Vec<_>>().as_slice(),
-  ) {
-    let mut search = search.clone();
-    search.insert("mailbox".into(), json!(now_in));
-    return json!({
-      "tool": "mail_move_messages",
-      "arguments": { "search": search, "mailbox": source },
-      "note": note
-    });
-  }
-  let calls: Vec<Value> = by_source
-    .iter()
-    .map(|(source, rows)| {
-      json!({ "tool": "mail_move_messages", "arguments": { "message_identifiers": identifiers(rows), "mailbox": source } })
+      call.insert("tool".into(), json!(tool));
+      call.insert("arguments".into(), Value::Object(args));
+      Value::Object(call)
     })
     .collect();
-  json!({ "calls": calls, "note": note })
+  let mut undo = if calls.len() == 1 {
+    calls.remove(0)
+  } else {
+    let mut object = Map::new();
+    object.insert("calls".into(), Value::Array(calls));
+    Value::Object(object)
+  };
+  if gmail_trash {
+    undo["note"] = json!(
+      "On Gmail, moving out of Trash or Spam restores only the destination mailbox (Gmail puts it back in All Mail and re-applies its own labels); other labels are not restored by this undo"
+    );
+  }
+  undo
 }

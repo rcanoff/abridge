@@ -55,6 +55,49 @@ struct ServerLaunchConfigTests {
     }
 
     @Test
+    func invalidSavedAccountsCannotBlockOrClaimAnotherMailbox() throws {
+        let credentials = MockMailCredentialStore()
+        let working = MailTestSupport.account()
+        var collision = MailTestSupport.account(identifier: "rbrooks1", address: "rbrooks@example.com")
+        collision.aliases = [" JPARK@EXAMPLE.COM "]
+        var broken = MailTestSupport.account(identifier: "broken01", address: "broken@example.com")
+        broken.aliases = ["team", "desk@example.com"]
+        var badHost = MailTestSupport.account(identifier: "broken02", address: "badhost@example.com")
+        badHost.smtpHost = "mail .example.com"
+        var desk = MailTestSupport.account(identifier: "desk0001", address: "desk@example.com")
+        desk.aliases = ["Desk+Billing@example.com"]
+        let saved = [collision, broken, badHost, working, desk]
+        for account in saved {
+            try credentials.savePassword(MailTestSupport.password, for: account.identifier)
+        }
+
+        let launch = ServerLaunchConfig.mailLaunchAccounts(for: saved, credentials: credentials)
+
+        #expect(launch.configs.map(\.identifier) == ["jpark001", "desk0001"])
+        #expect(launch.configs.last?.aliases == ["Desk+Billing@example.com"])
+        #expect(launch.unavailableIdentifiers == ["rbrooks1", "broken01", "broken02"])
+        #expect(credentials.storedDatabaseKey(for: "rbrooks1") == nil)
+        #expect(credentials.storedDatabaseKey(for: "broken01") == nil)
+    }
+
+    @Test
+    func ambiguousAliasesNeverSelectAnArbitrarySender() throws {
+        let credentials = MockMailCredentialStore()
+        var first = MailTestSupport.account()
+        first.aliases = ["billing@example.com"]
+        var second = MailTestSupport.account(identifier: "rbrooks1", address: "rbrooks@example.com")
+        second.aliases = ["BILLING@example.com"]
+        for account in [first, second] {
+            try credentials.savePassword(MailTestSupport.password, for: account.identifier)
+        }
+
+        let launch = ServerLaunchConfig.mailLaunchAccounts(for: [first, second], credentials: credentials)
+
+        #expect(launch.configs.isEmpty)
+        #expect(launch.unavailableIdentifiers == ["jpark001", "rbrooks1"])
+    }
+
+    @Test
     func accountWhoseKeychainReadFailsIsLeftOut() throws {
         let credentials = MockMailCredentialStore()
         try credentials.savePassword(MailTestSupport.password, for: "jpark001")
@@ -160,7 +203,7 @@ struct MailCredentialStoreTests {
         let other = try store.loadOrCreateDatabaseKey(for: "rbrooks1")
 
         #expect(key.count == 64)
-        #expect(key.allSatisfy { $0.isHexDigit })
+        #expect(key.allSatisfy(\.isHexDigit))
         #expect(key == again)
         #expect(key != other)
     }

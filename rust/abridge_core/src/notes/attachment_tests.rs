@@ -828,6 +828,23 @@ fn vision_stops_after_twenty_pages() {
 }
 
 #[test]
+fn notes_attachment_ocr_needs_vision_text() {
+  let (_dir, store) = attachment_store();
+  let bridge = VisionScript::failing();
+  let enabled = crate::mcp::attachment_vision_allowed(&["notes.read".into(), "vision.document".into()], true);
+  let read = |args: Value| attachment_file::get_attachment(&store, &args, Some(&bridge), enabled);
+  for args in [
+    json!({ "attachment_identifier": "att-page", "text_source": "vision" }),
+    json!({ "attachment_identifier": "att-page", "page": 1 }),
+  ] {
+    assert_eq!(read(args).unwrap_err().code, "vision_unavailable");
+  }
+  let automatic = read(json!({ "attachment_identifier": "att-page" })).unwrap();
+  assert_eq!(automatic.payload["text_source"], "saved");
+  assert!(bridge.calls().is_empty());
+}
+
+#[test]
 fn vision_disabled_or_failing_uses_stored_ocr() {
   let (_dir, store) = attachment_store();
   let conn = rusqlite::Connection::open(&store).expect("fixture db");

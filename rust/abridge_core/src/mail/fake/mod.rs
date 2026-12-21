@@ -57,6 +57,12 @@ pub(crate) struct SentMail {
 }
 
 #[derive(Debug)]
+pub(crate) enum WriteFailure {
+  Reject,
+  Stop(tokio::sync::watch::Sender<bool>),
+}
+
+#[derive(Debug)]
 pub(crate) struct State {
   pub(crate) password: String,
   pub(crate) qresync: bool,
@@ -66,9 +72,13 @@ pub(crate) struct State {
   pub(crate) login_attempts: usize,
   /// Answer `LIST` with `NO`, so every sync pass fails.
   pub(crate) fail_list: bool,
+  /// Interrupt the nth UID STORE or UID MOVE, once.
+  pub(crate) fail_write: Option<(usize, WriteFailure)>,
   /// Every command line received after login, for asserting what the client sent.
   pub(crate) commands: Vec<String>,
   pub(crate) sent: Vec<SentMail>,
+  /// Next SMTP final reply, held by a test while the message is in flight.
+  pub(crate) smtp_reply: Option<tokio::sync::oneshot::Receiver<Result<(), MailNetError>>>,
   /// Bumped on every change tests make, so IDLE can report it.
   pub(crate) version: u64,
   /// Delay before every reply after login, standing in for a network round trip.
@@ -133,8 +143,10 @@ impl FakeServer {
         logins: 0,
         login_attempts: 0,
         fail_list: false,
+        fail_write: None,
         commands: Vec::new(),
         sent: Vec::new(),
+        smtp_reply: None,
         version: 0,
         command_delay: std::time::Duration::ZERO,
         throttle_body_fetches: 0,
@@ -323,7 +335,7 @@ impl MailTransport for FakeTransport {
     message: &'a [u8],
   ) -> BoxFuture<'a, Result<SendReceipt, MailNetError>> {
     Box::pin(async move {
-      self.server.change(|state| {
+      let reply = self.server.change(|state| {
         state.sent.push(SentMail {
           from: envelope_from.to_owned(),
           recipients: recipients.to_vec(),
@@ -332,7 +344,14 @@ impl MailTransport for FakeTransport {
         if state.gmail {
           gmail::file_sent_copy(state, message);
         }
+        state.smtp_reply.take()
       });
+      if let Some(reply) = reply {
+        tokio::time::timeout(std::time::Duration::from_secs(10), reply)
+          .await
+          .expect("SMTP fixture never released")
+          .expect("SMTP fixture dropped its reply")?;
+      }
       Ok(SendReceipt {
         accepted: recipients.to_vec(),
         response: "250 2.0.0 Ok: queued as 4F2A1".to_owned(),

@@ -3,7 +3,7 @@ import Foundation
 /// Plain-word sync state for an account row.
 enum MailAccountStatusPresentation {
     /// The server left the account out because its Keychain password or key couldn't be read.
-    static let passwordMissingTitle = "Password missing. Enter it again."
+    static let passwordMissingTitle = "Check your Keychain or enter the password again."
 
     static func stateTitle(_ state: MailAccountState) -> String {
         switch state {
@@ -40,6 +40,26 @@ enum MailAccountStatusPresentation {
         switch state {
         case .authFailed, .error, .offline: true
         case .connecting, .syncing, .idle: false
+        }
+    }
+}
+
+struct MailAccountAccess {
+    let canChange: Bool
+    let canSend: Bool
+    let title: String
+
+    init(account: MailAccount, enabled: [String]) {
+        canChange = account.allowWrite && enabled.contains { ["mail.draft", "mail.edit", "mail.delete"].contains($0) }
+        canSend = account.allowSend && enabled.contains("mail.send")
+        if canSend {
+            title = "Sending enabled"
+        } else if canChange {
+            title = "Changes enabled"
+        } else if enabled.contains("mail.read") || enabled.contains("mail.search") {
+            title = "Read-only"
+        } else {
+            title = "Paused"
         }
     }
 }

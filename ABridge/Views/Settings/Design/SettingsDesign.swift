@@ -7,16 +7,18 @@ enum SettingsDesign {
 
     static func symbol(for tab: SettingsTab) -> String {
         switch tab {
+        case .overview:
+            "square.grid.2x2"
         case .mcp:
             "point.3.connected.trianglepath.dotted"
         case .permissions:
             "lock.shield"
         case .mail:
             "envelope"
-        case .diagnostics:
+        case .activity:
             "waveform.path.ecg"
-        case .developer:
-            "hammer"
+        case .general:
+            "gearshape"
         }
     }
 }

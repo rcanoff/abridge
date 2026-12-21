@@ -43,17 +43,13 @@ final class CalendarSharingStore {
         }
     }
 
-    func isShared(_ calendar: EKCalendar?, for kind: CalendarSharingKind) -> Bool {
-        guard let identifiers = sharedIdentifiersByKind[kind] else { return true }
-        guard let calendar else { return false }
-        return identifiers.contains(calendar.calendarIdentifier)
-    }
-
-    /// Calendars created through MCP join a custom selection so the client can keep using them.
-    func shareCreatedCalendar(identifier: String, for kind: CalendarSharingKind) {
-        guard var identifiers = sharedIdentifiersByKind[kind], !identifiers.contains(identifier) else { return }
-        identifiers.insert(identifier)
-        setSharedIdentifiers(identifiers, for: kind)
+    func scopeSummary(for kind: CalendarSharingKind) -> String {
+        guard let identifiers = sharedIdentifiers(for: kind) else {
+            return "All \(kind.pluralNoun), including new ones"
+        }
+        let calendars = availableCalendars(for: kind)
+        let count = calendars.count { identifiers.contains($0.calendarIdentifier) }
+        return "\(count) of \(calendars.count) \(kind.pluralNoun) shared"
     }
 
     /// Every calendar of `kind` on this Mac, shared or not.

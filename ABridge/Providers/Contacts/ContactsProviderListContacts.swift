@@ -10,14 +10,24 @@ extension ContactsProvider {
         do {
             let containerIdentifier = try parseContainerIdentifierArguments(payloadJson)
             let contacts = try store.fetchContacts(containerIdentifier: containerIdentifier)
-            let payloadObjects = contacts.map { self.contactJSONObject(from: $0) }
-            let payload = try ContactsSerialization.jsonString(from: payloadObjects)
-            return ProviderResponse(ok: true, payloadJson: payload, errorJson: nil)
+            return try contactsResponse(contacts, containerIdentifier: containerIdentifier)
         } catch let error as ContactsProviderError {
             return providerErrorResponse(from: error)
         } catch {
             return providerError(from: error)
         }
+    }
+
+    func contactsResponse(_ contacts: [CNContact], containerIdentifier: String?) throws -> ProviderResponse {
+        let objects = contacts.map { contact in
+            var object = ContactsSerialization.listContactJSONObject(from: contact)
+            if let resolved = containerIdentifier ?? store.containerIdentifiers(forContact: contact.identifier).first {
+                object["container_identifier"] = resolved
+            }
+            return object
+        }
+        let payload = try ContactsSerialization.jsonString(from: objects)
+        return ProviderResponse(ok: true, payloadJson: payload, errorJson: nil)
     }
 
     private func parseContainerIdentifierArguments(_ payloadJson: String) throws -> String? {

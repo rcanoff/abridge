@@ -3,11 +3,11 @@ import Foundation
 /// An agent harness ABridge can be added to, in the order Settings lists them. Each setup is
 /// user-wide: the server reaches every project.
 enum AgentHarness: String, CaseIterable, Identifiable {
+    case omp
     case claudeCode
     case codex
     case grok
     case pi
-    case omp
     case hermes
     case openClaw
     case antigravity
@@ -28,23 +28,25 @@ enum AgentHarness: String, CaseIterable, Identifiable {
         case .codex: "Codex"
         case .grok: "Grok"
         case .pi: "Pi"
-        case .omp: "omp"
+        case .omp: "OMP"
         case .hermes: "Hermes"
         case .openClaw: "OpenClaw"
         case .antigravity: "Antigravity"
         }
     }
 
-    /// What to do with the setup.
+    var destination: String {
+        self == .omp ? "Paste into OMP, not Terminal" : "Run in Terminal"
+    }
+
     var note: String {
-        switch self {
-        case .claudeCode, .codex, .grok, .pi, .openClaw, .antigravity:
-            "Run it in a terminal. It adds the server for every project."
-        case .hermes:
-            "Run it in a terminal. Hermes then asks for the token: paste it from Copy under Authentication."
-        case .omp:
-            "Type it in omp. It adds the server for every project."
-        }
+        self == .hermes
+            ? "Hermes asks for the key separately. Paste it when prompted."
+            : "Adds ABridge to \(label) for all projects."
+    }
+
+    func hasConnected(in clients: [ClientHandshake], after count: UInt64) -> Bool {
+        clients.contains { $0.clientId == rawValue && $0.count > count }
     }
 
     /// The command that adds the server at `endpoint` (such as `http://127.0.0.1:3020/mcp`), taking `token`.

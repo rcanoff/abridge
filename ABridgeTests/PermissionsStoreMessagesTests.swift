@@ -59,33 +59,19 @@ struct PermissionsStoreMessagesTests {
         #expect(reloaded.requiresAppleMessagesWriteAccess)
         #expect(reloaded.enableState(for: .messages) == .on)
 
-        reloaded.reloadFromSettings()
-        #expect(reloaded.checkedCapabilityIDs.contains(send))
-
         reloaded.setProviderEnabled(false, for: .messages)
         #expect(!reloaded.checkedCapabilityIDs.contains(send))
     }
 
     @Test
     @MainActor
-    func turningNotesOnStillChecksEveryNotesCapability() throws {
-        let store = try isolatedStore("PermissionsStoreMessagesTests.notesUnchanged")
+    func turningNotesOnDoesNotEnableAutomationActions() throws {
+        let store = try isolatedStore("PermissionsStoreMessagesTests.notesReadOnly")
 
         store.setProviderEnabled(true, for: .notes)
 
-        let notes = CapabilityCatalog.notesCapabilities.filter(\.shipped).map(\.id)
-        #expect(store.defaultOnCapabilityIDs(for: .notes) == notes)
-        #expect(store.checkedCapabilityIDs == Set(notes))
-        #expect(store.enableState(for: .notes) == .on)
-        #expect(store.requiresAppleNotesWriteAccess)
-        #expect(CapabilityCatalog.notesCapabilities.allSatisfy { !$0.isOptIn })
-    }
-
-    @Test
-    @MainActor
-    func onlySendIsOptIn() {
-        #expect(CapabilityCatalog.optInCapabilityIDs == ["messages.send"])
-        #expect(CapabilityCatalog.messagesCapabilities.filter(\.isOptIn).map(\.capabilityID) == ["messages.send"])
+        #expect(store.checkedCapabilityIDs == ["notes-read", "notes-search"])
+        #expect(store.requiresAppleNotesWriteAccess == false)
     }
 
     @Test

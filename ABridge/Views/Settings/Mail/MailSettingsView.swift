@@ -13,39 +13,50 @@ struct MailSettingsView: View {
     @State private var isConfirmingRemoval = false
 
     var body: some View {
+        let issues = MailAccountValidation(mailAccountsStore.accounts).issues
+        let enabled = permissionsStore.appSettings.enabledMailCapabilityIDs
         Form {
             Section {
-                Text(
-                    "ABridge keeps an encrypted copy of your mail on this Mac so MCP clients can read and "
-                        + "search it. Passwords stay in your Keychain."
-                )
-                .font(.callout)
-                .foregroundStyle(.secondary)
-
                 permissionsLine
+            } footer: {
+                Text("Mail is encrypted on this Mac. Passwords stay in your Keychain.")
             }
 
             if mailAccountsStore.accounts.isEmpty {
                 Section {
-                    Text("No accounts yet.")
-                        .foregroundStyle(.secondary)
+                    ContentUnavailableView(
+                        "No accounts yet", systemImage: "envelope",
+                        description: Text("Add an iCloud, Gmail or IMAP account. New accounts start read-only.")
+                    )
                 }
             }
 
-            ForEach(mailAccountsStore.accounts) { account in
+            ForEach(mailAccountsStore.accounts.enumerated(), id: \.offset) { _, account in
+                let issue = issues[account.id]
+                let access = MailAccountAccess(account: account, enabled: enabled)
                 Section {
-                    accountRow(for: account)
-                }
-            }
-
-            Section {
-                Button("Add Account…", systemImage: "plus") {
-                    isAddingAccount = true
+                    accountRow(for: account, issue: issue, access: access)
+                } header: {
+                    HStack {
+                        Text(account.displayName.isEmpty ? account.address : account.displayName)
+                        Spacer()
+                        Text(issue != nil || mailAccountsStore.unavailableAccountIDs.contains(account.id)
+                            ? "Needs attention" : access.title)
+                            .foregroundStyle(.secondary)
+                    }
                 }
             }
         }
         .formStyle(.grouped)
         .navigationTitle("Mail")
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Add account", systemImage: "plus") {
+                    isAddingAccount = true
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
         .task {
             await mailAccountsStore.monitorStatuses()
         }
@@ -68,14 +79,20 @@ struct MailSettingsView: View {
                 Task { await mailAccountsStore.removeAccount(account) }
             }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("ABridge erases this account's local cache and saved password. Mail on the server is untouched.")
+        } message: { account in
+            if mailAccountsStore.accounts.count(where: { $0.id == account.id }) > 1 {
+                Text("These accounts share a local cache and password. ABridge removes both. "
+                    + "Verify the remaining accounts again before use. They will start read-only.")
+            } else {
+                Text("ABridge erases this account's local cache and saved password. Mail on the server is untouched.")
+            }
         }
         .safeAreaInset(edge: .bottom) {
             if let lastError = mailAccountsStore.lastError {
                 Text(lastError)
                     .font(.caption)
                     .foregroundStyle(.red)
+                    .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
@@ -84,8 +101,16 @@ struct MailSettingsView: View {
 
     private var permissionsLine: some View {
         HStack {
-            Text(mailToolsSummary)
-                .font(.callout)
+            Label {
+                VStack(alignment: .leading) {
+                    Text("Mail permissions")
+                    Text(mailToolsSummary)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            } icon: {
+                Image(systemName: "checkmark.shield")
+            }
             Spacer()
             Button("Open Permissions") {
                 settingsStore.selectedTab = .permissions
@@ -95,15 +120,19 @@ struct MailSettingsView: View {
 
     private var mailToolsSummary: String {
         if permissionsStore.enableState(for: .mail) == .off {
-            "Mail tools are off. Turn them on in Permissions."
+            "Off · Mail tools are unavailable"
         } else {
-            "Mail tools are on in Permissions."
+            "Account limits also apply"
         }
     }
 
-    private func accountRow(for account: MailAccount) -> MailAccountRow {
+    private func accountRow(
+        for account: MailAccount, issue: MailAccountInputError?, access: MailAccountAccess
+    ) -> MailAccountRow {
         MailAccountRow(
             account: account,
+            issue: issue,
+            access: access,
             status: mailAccountsStore.status(for: account),
             serverRunning: serverStore.runState == .running,
             isBusy: mailAccountsStore.busyAccountIDs.contains(account.identifier),

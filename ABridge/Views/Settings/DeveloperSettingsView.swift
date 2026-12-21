@@ -4,22 +4,19 @@ struct DeveloperSettingsView: View {
     @Bindable var settingsStore: SettingsStore
 
     var body: some View {
-        Form {
-            Section {
-                Toggle("Use Keychain for API key", isOn: keychainBinding)
-            } header: {
-                Text("API Key Storage")
-            } footer: {
-                if settingsStore.appSettings.useKeychainForAPIKey {
-                    Text("Recommended. The bearer token is stored in the macOS Keychain.")
-                } else {
-                    Text(fileStorageDisclaimer)
-                        .foregroundStyle(.orange)
-                }
+        Section {
+            Toggle("Use Keychain for API key", isOn: keychainBinding)
+                .disabled(settingsStore.serverStore.isStarting)
+        } header: {
+            Text("API Key Storage")
+        } footer: {
+            if settingsStore.appSettings.useKeychainForAPIKey {
+                Text("Recommended. The bearer token is stored in the macOS Keychain.")
+            } else {
+                Text(fileStorageDisclaimer)
+                    .foregroundStyle(.orange)
             }
         }
-        .formStyle(.grouped)
-        .navigationTitle("Developer")
     }
 
     private var fileStorageDisclaimer: String {

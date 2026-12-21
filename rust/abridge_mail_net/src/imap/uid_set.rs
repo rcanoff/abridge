@@ -14,6 +14,10 @@ pub struct UidSet {
 }
 
 impl UidSet {
+  /// This many arbitrary UIDs always fit in one command, even at ten digits plus a separator each.
+  /// Bound writes at this size so each confirmed command can be recorded before sending the next.
+  pub const SINGLE_COMMAND_LIMIT: usize = MAX_SET_CHARS / 11;
+
   /// The empty set.
   #[must_use]
   pub const fn new() -> Self {

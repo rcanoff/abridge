@@ -58,12 +58,9 @@ extension LiveContactsStore {
         }
     }
 
-    func unifiedContacts(matching predicate: NSPredicate) throws -> [CNContact] {
+    func unifiedContacts(matching predicate: NSPredicate, keysToFetch: [CNKeyDescriptor]) throws -> [CNContact] {
         do {
-            return try contactStore.unifiedContacts(
-                matching: predicate,
-                keysToFetch: ContactsKeyDescriptors.all
-            )
+            return try contactStore.unifiedContacts(matching: predicate, keysToFetch: keysToFetch)
         } catch {
             throw ContactsProviderError.contactsError(error.localizedDescription)
         }

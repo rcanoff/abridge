@@ -2,7 +2,6 @@
 //! whatever happened to its Sent copy or the draft afterwards.
 
 use abridge_mail_content::{Address, Purpose};
-use abridge_mail_store::MailboxRole;
 use serde_json::{Map, Value, json};
 
 use super::args;
@@ -10,7 +9,7 @@ use super::compose;
 use super::ident::{self, IdKind};
 use super::write::{content_addresses, error_json, recipients_json, summary_or};
 use crate::mail::account::MailAccount;
-use crate::mail::error::{MailError, MailResult};
+use crate::mail::error::MailResult;
 use crate::mail::ops::send::{Filed, SendOutcome};
 use crate::mail::runtime::MailRuntime;
 
@@ -34,26 +33,13 @@ pub(super) fn send_message(runtime: &MailRuntime, arguments: &Value) -> MailResu
 pub(super) fn send_draft(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
   let text = args::required_string(arguments, "message_identifier")?;
   let (account, row) = ident::resolve(runtime, IdKind::Message, text)?;
-  account.require_send()?;
-  let detail = account.message_detail(row)?;
-  let in_drafts = detail
-    .locations
-    .iter()
-    .any(|location| location.mailbox_role == Some(MailboxRole::Drafts));
-  if !in_drafts && !detail.flags.draft {
-    return Err(MailError::new(
-      "not_a_draft",
-      "that message is not a draft; pass a message_identifier from Drafts, or use mail_send_message. Nothing was sent",
-    ));
-  }
-  let envelope = &detail.envelope;
+  let (outcome, envelope) = account.send_draft(row)?;
   let (from, to, cc, bcc) = (
     content_addresses(&envelope.from),
     content_addresses(&envelope.to),
     content_addresses(&envelope.cc),
     content_addresses(&envelope.bcc),
   );
-  let outcome = account.send_draft(row)?;
   let addresses: Vec<String> = to.iter().chain(&cc).chain(&bcc).map(|a| a.address.clone()).collect();
   let recipients = Recipients {
     from: &from,

@@ -1,149 +1,164 @@
-import AppKit
 import SwiftUI
 
 struct DiagnosticsSettingsView: View {
-    @Bindable var settingsStore: SettingsStore
+    let settingsStore: SettingsStore
+    let permissions: PermissionsStore
+    let app: AppStore
+    let calendars: CalendarSharingStore
+    @State private var filter = ActivityFilter.all
+    @State private var selected: UsageAuditEntry?
+    @State private var confirmingClear = false
 
     var body: some View {
+        let entries = filter.entries(in: settingsStore.usageAuditEntries)
         Form {
-            if showsLoggingDisabledBanner {
-                Section {
-                    Label {
-                        Text("Recording is off. Existing entries remain until they rotate out.")
-                            .foregroundStyle(.secondary)
-                    } icon: {
-                        Image(systemName: "info.circle.fill")
-                            .foregroundStyle(.orange)
-                    }
+            Section {
+                Toggle("Record activity", isOn: Binding(
+                    get: { settingsStore.appSettings.usageLoggingEnabled },
+                    set: { value in Task { await settingsStore.applyUsageLoggingChange(value) } }
+                ))
+            } footer: {
+                if settingsStore.appSettings.usageLoggingEnabled {
+                    Text("Records status, timing and tool names, never request content or access keys.")
+                } else {
+                    Text("Recording is off. Existing activity remains until you clear it or quit ABridge.")
                 }
             }
-
             Section {
-                Toggle("Record tool usage", isOn: usageLoggingBinding)
-            } header: {
-                Text("Logging")
-            } footer: {
-                Text("Captures operational metadata only. No request payloads or bearer tokens.")
-            }
-
-            Section {
-                if settingsStore.usageAuditEntries.isEmpty {
-                    ContentUnavailableView {
-                        Label("No Events", systemImage: "tray")
-                    } description: {
-                        Text("Usage events appear here when the MCP server is active and logging is enabled.")
+                if entries.isEmpty {
+                    ContentUnavailableView("No matching activity", systemImage: "waveform.path.ecg",
+                                           description: Text("Try another filter or connect an agent."))
+                }
+                ForEach(entries.enumerated(), id: \.offset) { _, entry in
+                    Button { selected = entry } label: {
+                        ActivityRow(entry: entry, issue: issue(for: entry))
                     }
-                } else {
-                    ForEach(Array(settingsStore.usageAuditEntries.enumerated()), id: \.offset) { _, entry in
-                        UsageAuditEntryRow(entry: entry)
-                    }
+                    .buttonStyle(.plain)
                 }
             } header: {
                 HStack {
-                    Text("Recent Events")
+                    Picker("Show", selection: $filter) {
+                        ForEach(ActivityFilter.allCases, id: \.self) { value in Text(value.rawValue).tag(value) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 280)
                     Spacer()
-                    Button("Refresh") {
-                        Task { await settingsStore.refreshUsageAuditEntries() }
-                    }
-                    Button("Copy") {
-                        copyExport()
-                    }
-                    .disabled(settingsStore.usageAuditEntries.isEmpty)
+                    Text(entries.count == 1 ? "1 event" : "\(entries.count) events").foregroundStyle(.secondary)
                 }
             } footer: {
-                if !settingsStore.usageAuditEntries.isEmpty {
-                    Text("Newest events first. Up to 1,000 entries are retained in memory.")
+                HStack {
+                    Text("Up to 100 events stay in memory across server restarts.")
+                    Spacer()
+                    Button("Clear history…") { confirmingClear = true }
+                        .disabled(settingsStore.usageAuditEntries.isEmpty)
                 }
             }
         }
         .formStyle(.grouped)
-        .navigationTitle("Diagnostics")
-        .onAppear {
-            Task { await settingsStore.refreshUsageAuditEntries() }
+        .toolbar {
+            Button("Refresh", systemImage: "arrow.clockwise") {
+                Task { await settingsStore.refreshUsageAuditEntries() }
+            }
+            CopyButton(title: "Copy log") { settingsStore.usageAuditExportJSON(filter: filter) }
+                .labelStyle(.titleAndIcon)
+                .disabled(entries.isEmpty)
+        }
+        .confirmationDialog("Clear all activity?", isPresented: $confirmingClear, titleVisibility: .visible) {
+            Button("Clear history", role: .destructive) { Task { await settingsStore.clearActivity() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("This also clears events hidden by the current filter and the MCP diagnostics log.")
+        }
+        .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
+            if let entry = selected { details(entry) }
+        }
+        .task(id: settingsStore.serverStore.runState) {
+            repeat {
+                await settingsStore.refreshUsageAuditEntries()
+                guard settingsStore.serverStore.runState == .running else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+            } while !Task.isCancelled
         }
     }
 
-    private var showsLoggingDisabledBanner: Bool {
-        !settingsStore.appSettings.usageLoggingEnabled && !settingsStore.usageAuditEntries.isEmpty
+    private func issue(for entry: UsageAuditEntry) -> String? {
+        guard !entry.success else { return nil }
+        if let provider = entry.provider {
+            let summary = permissions.summary(for: provider, appStore: app, calendarSharingStore: calendars)
+            if !summary.isEnabled { return "\(provider.title) is off. Review access." }
+            if let issue = summary.issue { return "Current access: \(issue)" }
+            return "Check \(provider.title) access and the request in your agent."
+        }
+        return "Check the server status and your agent’s connection."
     }
 
-    private var usageLoggingBinding: Binding<Bool> {
-        Binding(
-            get: { settingsStore.appSettings.usageLoggingEnabled },
-            set: { newValue in
-                Task { await settingsStore.applyUsageLoggingChange(newValue) }
+    private func details(_ entry: UsageAuditEntry) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text(entry.activityTitle).font(.title2.bold())
+            if let issue = issue(for: entry) {
+                Label("Request failed", systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(issue)
+                Text("Reviewing settings won’t repeat the request.").foregroundStyle(.secondary)
+            } else {
+                Label("Succeeded", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
-        )
-    }
-
-    private func copyExport() {
-        let json = settingsStore.usageAuditExportJSON()
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(json, forType: .string)
+            Divider()
+            LabeledContent("Service", value: entry.provider?.title ?? "MCP Server")
+            if let tool = entry.toolName { LabeledContent("Tool", value: tool).textSelection(.enabled) }
+            LabeledContent("Time", value: ActivityTime.date(entry.timestampUtc)?.formatted() ?? entry.timestampUtc)
+            if let duration = entry.durationMs { LabeledContent("Duration", value: "\(duration) ms") }
+            HStack {
+                Spacer()
+                Button("Done") { selected = nil }.keyboardShortcut(.cancelAction)
+                if !entry.success {
+                    Button(entry.provider == nil ? "Server settings" : entry.provider == .mail
+                        ? "Review Mail" : "Review permissions")
+                    {
+                        selected = nil
+                        if let provider = entry.provider, provider != .mail {
+                            settingsStore.reviewPermissions(for: provider)
+                        } else {
+                            settingsStore.selectedTab = entry.provider == .mail ? .mail : .mcp
+                        }
+                    }
+                    .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(24)
+        .frame(width: 472)
     }
 }
 
-private struct UsageAuditEntryRow: View {
+private struct ActivityRow: View {
     let entry: UsageAuditEntry
+    let issue: String?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(entry.timestampUtc)
-                .font(.system(.caption, design: .monospaced))
-                .foregroundStyle(.secondary)
-
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text(summaryText)
-                    .lineLimit(2)
-
-                Spacer(minLength: 8)
-
-                UsageAuditOutcomeLabel(success: entry.success, durationMs: entry.durationMs)
+        HStack(spacing: 12) {
+            Image(systemName: entry.success ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                .foregroundStyle(entry.success ? .green : .orange)
+                .accessibilityLabel(entry.success ? "Succeeded" : "Failed")
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.activityTitle).font(.headline)
+                if let issue {
+                    Text(issue).font(.callout).foregroundStyle(.orange)
+                } else {
+                    HStack {
+                        Text(entry.provider?.title ?? "MCP Server")
+                        if let duration = entry.durationMs { Text("· \(duration) ms") }
+                    }
+                    .font(.callout).foregroundStyle(.secondary)
+                }
             }
+            Spacer()
+            if let date = ActivityTime.date(entry.timestampUtc) {
+                Text("\(date, style: .relative) ago").foregroundStyle(.secondary)
+            }
+            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(accessibilityText)
-    }
-
-    private var summaryText: String {
-        if let toolName = entry.toolName, !toolName.isEmpty {
-            "\(entry.eventType) · \(toolName)"
-        } else {
-            entry.eventType
-        }
-    }
-
-    private var accessibilityText: String {
-        var parts = [entry.timestampUtc, summaryText]
-        parts.append(entry.success ? "Success" : "Failure")
-        if let durationMs = entry.durationMs {
-            parts.append("\(durationMs) milliseconds")
-        }
-        return parts.joined(separator: ", ")
-    }
-}
-
-private struct UsageAuditOutcomeLabel: View {
-    let success: Bool
-    let durationMs: UInt64?
-
-    var body: some View {
-        HStack(spacing: 4) {
-            Image(systemName: success ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundStyle(success ? .green : .red)
-                .accessibilityHidden(true)
-
-            Text(outcomeText)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var outcomeText: String {
-        if let durationMs {
-            return success ? "Success · \(durationMs) ms" : "Failure · \(durationMs) ms"
-        }
-        return success ? "Success" : "Failure"
+        .contentShape(.rect)
+        .padding(.vertical, 2)
     }
 }

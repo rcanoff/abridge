@@ -9,52 +9,94 @@ struct SettingsWindowView: View {
     let calendarSharingStore: CalendarSharingStore
     let mailAccountsStore: MailAccountsStore
     let presentationStore: AppPresentationStore
+    let updaterService: SparkleUpdaterService
+    @Binding var setup: SetupProgress?
 
     var body: some View {
-        NavigationSplitView {
-            List(SettingsTab.allCases, selection: $settingsStore.selectedTab) { tab in
-                Label(tab.title, systemImage: SettingsDesign.symbol(for: tab))
-                    .tag(tab)
-            }
-            .navigationSplitViewColumnWidth(min: 140, ideal: 148, max: 180)
-        } detail: {
-            NavigationStack {
-                switch settingsStore.selectedTab {
-                case .mcp:
-                    MCPSettingsView(
-                        settingsStore: settingsStore,
-                        serverStore: serverStore,
-                        presentationStore: presentationStore
-                    )
-                case .permissions:
-                    PermissionsSettingsView(
-                        permissionsStore: permissionsStore,
-                        settingsStore: settingsStore,
-                        appStore: appStore,
-                        calendarSharingStore: calendarSharingStore
-                    )
-                case .mail:
-                    MailSettingsView(
-                        mailAccountsStore: mailAccountsStore,
-                        settingsStore: settingsStore,
-                        permissionsStore: permissionsStore,
-                        serverStore: serverStore
-                    )
-                case .diagnostics:
-                    DiagnosticsSettingsView(settingsStore: settingsStore)
-                case .developer:
-                    DeveloperSettingsView(settingsStore: settingsStore)
+        Group {
+            if let setup {
+                SetupGuide(settings: settingsStore, permissions: permissionsStore, app: appStore,
+                           calendars: calendarSharingStore, step: setup, move: moveSetup)
+            } else {
+                NavigationSplitView {
+                    List(selection: $settingsStore.selectedTab) {
+                        HStack(spacing: 8) {
+                            BridgeLogo(size: 40)
+                            VStack(alignment: .leading) {
+                                Text("ABridge").font(.headline)
+                                Text("Settings").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .padding(.bottom, 10)
+                        .selectionDisabled()
+                        ForEach(SettingsTab.allCases) { tab in
+                            if tab == .mcp { Divider().padding(.vertical, 4) }
+                            Label(tab.title, systemImage: SettingsDesign.symbol(for: tab))
+                                .badge(tab == .permissions ? issues : 0)
+                                .tag(tab)
+                        }
+                    }
+                    .navigationSplitViewColumnWidth(min: 168, ideal: 190, max: 250)
+                } detail: {
+                    NavigationStack {
+                        detail.navigationTitle(settingsStore.selectedTab.title)
+                    }
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
-        .frame(minWidth: 560, minHeight: 420)
+        .frame(minWidth: 760, minHeight: 560)
         .background(SettingsWindowKeyFocus())
         .onAppear {
             presentationStore.settingsWindowDidOpen()
+            refreshAccess()
         }
-        .onDisappear {
-            presentationStore.settingsWindowDidClose()
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshAccess()
+        }
+        .onDisappear { presentationStore.settingsWindowDidClose() }
+    }
+
+    private var issues: Int {
+        ProviderPermissionKind.allCases.count {
+            permissionsStore.summary(for: $0, appStore: appStore, calendarSharingStore: calendarSharingStore)
+                .issue != nil
+        }
+    }
+
+    private func refreshAccess() {
+        appStore.refreshStatus()
+        guard serverStore.runState == .running || serverStore.isStarting else { return }
+        Task { await permissionsStore.applyLatest(to: settingsStore, appStore: appStore) }
+    }
+
+    private func moveSetup(_ next: SetupProgress?) {
+        guard setup != nil else { return }
+        if next == nil { SetupProgress.finish() }
+        setup = next
+    }
+
+    @ViewBuilder private var detail: some View {
+        switch settingsStore.selectedTab {
+        case .overview:
+            OverviewSettingsView(settings: settingsStore, permissions: permissionsStore,
+                                 app: appStore, calendars: calendarSharingStore)
+        case .mcp:
+            MCPSettingsView(settingsStore: settingsStore, serverStore: serverStore)
+        case .permissions:
+            PermissionsSettingsView(
+                permissionsStore: permissionsStore, settingsStore: settingsStore,
+                appStore: appStore, calendarSharingStore: calendarSharingStore,
+                focusedProvider: settingsStore.focusedProvider, openMail: { settingsStore.selectedTab = .mail }
+            )
+        case .mail:
+            MailSettingsView(mailAccountsStore: mailAccountsStore, settingsStore: settingsStore,
+                             permissionsStore: permissionsStore, serverStore: serverStore)
+        case .activity:
+            DiagnosticsSettingsView(settingsStore: settingsStore, permissions: permissionsStore,
+                                    app: appStore, calendars: calendarSharingStore)
+        case .general:
+            GeneralSettingsView(settingsStore: settingsStore, presentationStore: presentationStore,
+                                updater: updaterService)
         }
     }
 }

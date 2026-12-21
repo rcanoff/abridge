@@ -154,35 +154,43 @@ pub(crate) fn thread_summary(account: &MailAccount, thread: &ThreadSummary) -> V
 /// mailboxes, unread or flagged when any live location outside Sent, Trash, Junk, and Drafts is, falling back to
 /// every live location when the message has only those (so a self-sent message reads as its Inbox copy).
 pub(crate) fn scoped_flags(detail: &MessageDetail, mailbox_id: Option<i64>) -> Flags {
-  let live: Vec<&Location> = detail
-    .locations
-    .iter()
-    .filter(|location| !location.flags.deleted)
-    .collect();
   if let Some(id) = mailbox_id
-    && let Some(location) = live.iter().find(|location| location.mailbox_id == id)
+    && let Some(location) = flag_locations(&detail.locations, Some(id)).next()
   {
     return location.flags;
   }
-  let everyday: Vec<&Location> = live
-    .iter()
-    .copied()
-    .filter(|location| {
-      !matches!(
-        location.mailbox_role,
-        Some(MailboxRole::Sent | MailboxRole::Trash | MailboxRole::Junk | MailboxRole::Drafts)
-      )
-    })
-    .collect();
-  let pool = if everyday.is_empty() { &live } else { &everyday };
-  if pool.is_empty() {
+  let mut pool = flag_locations(&detail.locations, None);
+  let Some(first) = pool.next() else {
     return detail.flags;
-  }
-  Flags {
-    seen: pool.iter().all(|location| location.flags.seen),
-    flagged: pool.iter().any(|location| location.flags.flagged),
+  };
+  let mut flags = Flags {
+    seen: first.flags.seen,
+    flagged: first.flags.flagged,
     ..detail.flags
+  };
+  for location in pool {
+    flags.seen &= location.flags.seen;
+    flags.flagged |= location.flags.flagged;
   }
+  flags
+}
+
+/// Shared by the card and the unread filter, which only needs locations, not message bodies.
+pub(super) fn flag_locations(locations: &[Location], mailbox_id: Option<i64>) -> impl Iterator<Item = &Location> {
+  let live = locations.iter().filter(|location| !location.flags.deleted);
+  let everyday = |location: &Location| {
+    !matches!(
+      location.mailbox_role,
+      Some(MailboxRole::Sent | MailboxRole::Trash | MailboxRole::Junk | MailboxRole::Drafts)
+    )
+  };
+  let prefer_everyday = mailbox_id.is_none() && live.clone().any(everyday);
+  live
+    .filter(move |location| match mailbox_id {
+      Some(id) => location.mailbox_id == id,
+      None => !prefer_everyday || everyday(location),
+    })
+    .take(if mailbox_id.is_some() { 1 } else { usize::MAX })
 }
 
 fn flags(object: &mut Map<String, Value>, flags: &Flags) {

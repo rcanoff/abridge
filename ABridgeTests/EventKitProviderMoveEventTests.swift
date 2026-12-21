@@ -1,4 +1,5 @@
 @testable import ABridge
+import EventKit
 import Foundation
 import Testing
 
@@ -94,5 +95,29 @@ struct EventKitProviderMoveEventTests {
 
         #expect(response.ok == false)
         #expect(response.errorJson?.contains("permission_denied") == true)
+    }
+
+    @Test(arguments: ["move_event", "update_event"])
+    @MainActor
+    func occurrenceMovesRequireSharedSourceAndDestination(operation: String) throws {
+        let (_, store) = providerWithEvent()
+        store.events[0].recurrenceRules = [EKRecurrenceRule(recurrenceWith: .weekly, interval: 1, end: nil)]
+        let suite = "OccurrenceScope-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
+        let provider = EventKitProvider(store: SharedCalendarsEventKitStore(base: store, sharing: sharing))
+        let payload = """
+        {"event_identifier":"evt-evt-move-1","occurrence_date":"2023-11-14T22:13:20Z",\
+        "calendar_identifier":"cal-target","span":"future_events"}
+        """
+        sharing.setSharedIdentifiers(["cal-target"], for: .eventCalendars)
+        let hiddenSource = provider.handle(operation: operation, payloadJson: payload)
+        #expect(hiddenSource.errorJson?.contains("Unknown event_identifier") == true)
+        sharing.setSharedIdentifiers(["cal-source"], for: .eventCalendars)
+        let hiddenDestination = provider.handle(operation: operation, payloadJson: payload)
+        #expect(hiddenDestination.errorJson?.contains("Unknown calendar_identifier") == true)
+        #expect(store.lastEventSpan == nil)
+        #expect(store.events[0].calendar?.calendarIdentifier == "cal-source")
     }
 }

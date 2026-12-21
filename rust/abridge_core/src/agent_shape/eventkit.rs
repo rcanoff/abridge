@@ -673,3 +673,34 @@ fn collapse_blank_lines(text: &str) -> String {
   }
   lines.join("\n")
 }
+
+#[cfg(test)]
+mod tests {
+  use super::{event_detail, event_summary};
+  use serde_json::json;
+
+  #[test]
+  fn foundation_offsets_preserve_all_day_occurrence_selectors() {
+    let event = json!({
+      "event_identifier": "series",
+      "is_all_day": true,
+      "time_zone": "GMT-1000",
+      "start_date": "2023-11-15T00:00:00Z",
+      "occurrence_date": "2023-11-15T00:00:00Z",
+      "end_date": "2023-11-15T09:59:59Z"
+    });
+    let row = event_summary(&event);
+    assert_eq!(row["start_date"], "2023-11-14");
+    assert_eq!(row["end_date"], "2023-11-15");
+    assert_eq!(event_detail(&event)["occurrence_date"], "2023-11-14");
+
+    let east = event_summary(&json!({
+      "is_all_day": true,
+      "time_zone": "GMT+0545",
+      "start_date": "2023-11-14T18:15:00Z",
+      "end_date": "2023-11-15T18:15:00Z"
+    }));
+    assert_eq!(east["start_date"], "2023-11-15");
+    assert_eq!(east["end_date"], "2023-11-16");
+  }
+}

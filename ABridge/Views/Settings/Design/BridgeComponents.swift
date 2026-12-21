@@ -1,0 +1,135 @@
+import AppKit
+import SwiftUI
+
+struct AgentLogo: View {
+    let agent: AgentHarness?
+    var size: CGFloat = 36
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: size * 0.23, style: .continuous)
+        ZStack {
+            Color(red: 0.11, green: 0.114, blue: 0.13)
+            if let agent {
+                Image("Agent" + agent.label.replacingOccurrences(of: " ", with: ""))
+                    .resizable()
+                    .scaledToFit()
+                    .padding([.omp, .codex, .pi].contains(agent) ? 0 : size * 0.13)
+            } else {
+                Image(systemName: "terminal")
+                    .foregroundStyle(.white)
+                    .font(.system(size: size * 0.5))
+            }
+        }
+        .frame(width: size, height: size)
+        .clipShape(shape)
+        .overlay(shape.strokeBorder(.white.opacity(0.14)))
+        .shadow(color: .black.opacity(0.12), radius: 2, y: 1)
+        .accessibilityHidden(true)
+    }
+}
+
+struct BridgeLogo: View {
+    var size: CGFloat
+
+    var body: some View {
+        Image(nsImage: NSApp.applicationIconImage)
+            .resizable()
+            .scaledToFit()
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+struct ProviderLogo: View {
+    let kind: ProviderPermissionKind
+    var size: CGFloat = 32
+
+    private static let icons: [ProviderPermissionKind: NSImage] = {
+        let identifiers: [ProviderPermissionKind: String] = [
+            .reminders: "com.apple.reminders", .calendarsAndEvents: "com.apple.iCal",
+            .messages: "com.apple.MobileSMS", .mail: "com.apple.mail", .mapkit: "com.apple.Maps",
+            .notes: "com.apple.Notes", .contacts: "com.apple.AddressBook",
+        ]
+        return identifiers.compactMapValues { bundleID in
+            guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
+            return NSWorkspace.shared.icon(forFile: url.path)
+        }
+    }()
+
+    var body: some View {
+        Group {
+            if let icon = Self.icons[kind] {
+                Image(nsImage: icon).resizable().scaledToFit()
+            } else {
+                Image(systemName: kind.systemImage)
+                    .font(.system(size: size * 0.48, weight: .medium))
+                    .foregroundStyle(.white)
+                    .frame(width: size * 0.84, height: size * 0.84)
+                    .background(.blue.gradient, in: .rect(cornerRadius: size * 0.2))
+            }
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+struct CopyButton: View {
+    let title: String
+    let value: () -> String?
+    @State private var copied = false
+    @State private var revision = 0
+
+    var body: some View {
+        Button(copied ? "Copied" : title, systemImage: copied ? "checkmark" : "doc.on.doc") {
+            guard let text = value() else { return }
+            NSPasteboard.general.clearContents()
+            copied = NSPasteboard.general.setString(text, forType: .string)
+            revision += 1
+        }
+        .task(id: revision) {
+            guard copied else { return }
+            do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
+            copied = false
+        }
+    }
+}
+
+struct ServerActionButton: View {
+    let settings: SettingsStore
+
+    var body: some View {
+        Button(settings.serverActionTitle) {
+            Task { await settings.toggleServer() }
+        }
+        .disabled(settings.serverStore.isStarting)
+    }
+}
+
+struct ServerSummary: View {
+    let settings: SettingsStore
+
+    var body: some View {
+        let server = settings.serverStore
+        HStack(spacing: 10) {
+            if settings.isPaused {
+                Label("Paused", systemImage: "pause.circle.fill").foregroundStyle(.orange)
+            } else {
+                ServerStatusIndicator(state: server.runState)
+            }
+            if let port = server.activePort {
+                Text("\(server.host):\(String(port))")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                CopyButton(title: "Copy MCP endpoint") {
+                    settings.canConfigureAgent ? settings.endpointURL : nil
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .disabled(!settings.canConfigureAgent)
+                .help("Copy MCP endpoint")
+            }
+            Spacer()
+            ServerActionButton(settings: settings)
+        }
+    }
+}

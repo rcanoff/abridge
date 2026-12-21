@@ -1,7 +1,7 @@
 import Foundation
 
 /// How the SMTP connection is secured. Mirrors the FFI `MailSmtpSecurity` for persistence.
-enum MailSMTPSecurity: String, Codable, CaseIterable, Identifiable, Sendable {
+enum MailSMTPSecurity: String, Codable, CaseIterable, Identifiable {
     case startTLS
     case implicitTLS
 
@@ -26,8 +26,8 @@ enum MailSMTPSecurity: String, Codable, CaseIterable, Identifiable, Sendable {
 
 /// Non-secret mail account settings, persisted in UserDefaults. The password and the database key
 /// live only in the Keychain (`MailCredentialStoring`).
-struct MailAccount: Codable, Equatable, Identifiable, Sendable {
-    let identifier: String
+struct MailAccount: Codable, Equatable, Identifiable {
+    var identifier: String
     var address: String
     /// The account's label in ABridge and for MCP clients; never put on outgoing mail.
     var displayName: String
@@ -43,6 +43,8 @@ struct MailAccount: Codable, Equatable, Identifiable, Sendable {
     var username: String
     var allowWrite: Bool
     var allowSend: Bool
+    /// An account recovered from a duplicate ID has no trusted password or cache.
+    var requiresVerification = false
 
     var id: String {
         identifier
@@ -86,19 +88,7 @@ extension MailAccount {
         username = try container.decode(String.self, forKey: .username)
         allowWrite = try container.decode(Bool.self, forKey: .allowWrite)
         allowSend = try container.decode(Bool.self, forKey: .allowSend)
-    }
-
-    /// Trims `aliases` and drops empty entries, repeats, and the account's own `address`, all
-    /// compared case-insensitively. The first spelling of each address is kept.
-    static func normalizedAliases(_ aliases: [String], address: String) -> [String] {
-        var seen: Set<String> = [address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()]
-        var result: [String] = []
-        for alias in aliases {
-            let trimmed = alias.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
-            result.append(trimmed)
-        }
-        return result
+        requiresVerification = try container.decodeIfPresent(Bool.self, forKey: .requiresVerification) ?? false
     }
 }
 

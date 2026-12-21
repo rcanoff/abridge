@@ -96,10 +96,12 @@ struct MailAccountDraft: Equatable {
     /// Builds the account settings, or says which field to fix. Writes and sending start off.
     func account(identifier: String) -> Result<MailAccount, MailAccountInputError> {
         let address = trimmedAddress
-        guard Self.looksLikeAddress(address) else { return .failure(.invalidAddress) }
+        if let issue = MailAccountValidation().issue(address: address, aliases: aliases) {
+            return .failure(issue)
+        }
         let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
         let senderName = senderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let aliases = MailAccount.normalizedAliases(aliases, address: address)
+        let aliases = aliases.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
 
         if let servers = preset.servers {
             // The full address is the user name for iCloud, gmail.com, and Google Workspace alike.
@@ -121,9 +123,9 @@ struct MailAccountDraft: Equatable {
         }
         let imapHost = imapHost.trimmingCharacters(in: .whitespacesAndNewlines)
         let smtpHost = smtpHost.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !imapHost.isEmpty else { return .failure(.missingIMAPHost) }
+        guard MailAccountValidation.validHost(imapHost) else { return .failure(.missingIMAPHost) }
         guard let imapPort = Self.port(imapPort) else { return .failure(.invalidIMAPPort) }
-        guard !smtpHost.isEmpty else { return .failure(.missingSMTPHost) }
+        guard MailAccountValidation.validHost(smtpHost) else { return .failure(.missingSMTPHost) }
         guard let smtpPort = Self.port(smtpPort) else { return .failure(.invalidSMTPPort) }
         let username = username.trimmingCharacters(in: .whitespacesAndNewlines)
         return .success(MailAccount(
@@ -147,17 +149,16 @@ struct MailAccountDraft: Equatable {
         guard let port = UInt16(text.trimmingCharacters(in: .whitespacesAndNewlines)), port > 0 else { return nil }
         return port
     }
-
-    private static func looksLikeAddress(_ address: String) -> Bool {
-        let parts = address.split(separator: "@", omittingEmptySubsequences: false)
-        guard parts.count == 2, !parts[0].isEmpty, parts[1].contains(".") else { return false }
-        return !address.contains(where: \.isWhitespace)
-    }
 }
 
 enum MailAccountInputError: Error, Equatable {
     case invalidAddress
     case duplicateAddress
+    case invalidAlias
+    case duplicateAlias
+    case invalidSettings
+    case requiresVerification
+    case invalidSavedAccount
     case missingPassword
     case missingIMAPHost
     case invalidIMAPPort
@@ -167,11 +168,16 @@ enum MailAccountInputError: Error, Equatable {
     var message: String {
         switch self {
         case .invalidAddress: "Enter an email address, like name@example.com."
-        case .duplicateAddress: "This address is already added."
+        case .duplicateAddress: "Another account uses this email address or alias. Choose a different address."
+        case .invalidAlias: "Enter a full email address for each alias, like team@example.com."
+        case .duplicateAlias: "This alias is already an account address or alias. Choose a different address."
+        case .invalidSettings: "These saved server settings are invalid. Remove the account and add it again."
+        case .requiresVerification: "This account shared an identifier. Edit it and verify a fresh password."
+        case .invalidSavedAccount: "Fix the flagged account in Mail before saving other accounts."
         case .missingPassword: "Enter the app-specific password."
-        case .missingIMAPHost: "Enter the IMAP server."
+        case .missingIMAPHost: "Enter an IMAP server name without spaces."
         case .invalidIMAPPort: "Enter an IMAP port from 1 to 65535."
-        case .missingSMTPHost: "Enter the SMTP server."
+        case .missingSMTPHost: "Enter an SMTP server name without spaces."
         case .invalidSMTPPort: "Enter an SMTP port from 1 to 65535."
         }
     }

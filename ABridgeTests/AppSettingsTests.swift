@@ -6,6 +6,20 @@ import Testing
 struct AppSettingsTests {
     @Test
     @MainActor
+    func recognizesExistingSetupEvenWithServerOffOrNoCapabilities() throws {
+        let suite = "AppSettingsTests.configuration.\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        #expect(AppSettings(defaults: defaults).hasSavedConfiguration == false)
+        defaults.set(false, forKey: "mcpEnabled")
+        #expect(AppSettings(defaults: defaults).hasSavedConfiguration)
+        defaults.removeObject(forKey: "mcpEnabled")
+        defaults.set([String](), forKey: "savedCapabilityIDs")
+        #expect(AppSettings(defaults: defaults).hasSavedConfiguration)
+    }
+
+    @Test
+    @MainActor
     func initLoadsValidPersistedPort() throws {
         let suiteName = "AppSettingsTests.validPort"
         let defaults = try #require(UserDefaults(suiteName: suiteName))

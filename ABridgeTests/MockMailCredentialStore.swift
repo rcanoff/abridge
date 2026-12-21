@@ -76,6 +76,7 @@ final class MockMailCoreService: MailCoreServicing, @unchecked Sendable {
     private var verifiedConfigs: [MailAccountConfig] = []
     private var deletedIdentifiers: [String] = []
     var verification = MailAccountVerification(ok: true, code: nil, message: nil)
+    var beforeVerificationReturns: (@Sendable () -> Void)?
     var log: MailCallLog?
 
     var verifiedAccounts: [MailAccountConfig] {
@@ -87,7 +88,8 @@ final class MockMailCoreService: MailCoreServicing, @unchecked Sendable {
     }
 
     func verify(_ account: MailAccountConfig) async -> MailAccountVerification {
-        lock.withLock {
+        beforeVerificationReturns?()
+        return lock.withLock {
             verifiedConfigs.append(account)
             return verification
         }

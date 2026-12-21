@@ -18,6 +18,9 @@ actor MockServerService: ServerServing {
     private(set) var lastStartPort: UInt16?
     private(set) var lastEnabledCapabilities: [String]?
     private(set) var lastMailAccounts: [MailAccount]?
+    private(set) var lastCalendarScope: [CalendarSharingKind: Set<String>] = [:]
+    private var rotationEntered: AsyncStream<Void>.Continuation?
+    private var allowRotation: CheckedContinuation<Void, Never>?
     var mailAccountStatusesResult: [MailAccountStatus] = []
     var unavailableMailAccountIDsResult: Set<String> = []
     private(set) var lastStartUsageLoggingEnabled: Bool?
@@ -42,19 +45,14 @@ actor MockServerService: ServerServing {
         activeBearerToken
     }
 
-    func start(
-        host: String,
-        port: UInt16,
-        enabledCapabilities: [String],
-        mailAccounts: [MailAccount],
-        usageLoggingEnabled: Bool
-    ) async throws {
+    func start(host: String, request: ServerLaunchRequest) async throws {
         startCallCount += 1
         lastStartHost = host
-        lastStartPort = port
-        lastEnabledCapabilities = enabledCapabilities
-        lastMailAccounts = mailAccounts
-        lastStartUsageLoggingEnabled = usageLoggingEnabled
+        lastStartPort = request.port
+        lastEnabledCapabilities = request.capabilities
+        lastMailAccounts = request.accounts
+        lastCalendarScope = request.calendarScope
+        lastStartUsageLoggingEnabled = request.logging
 
         if let startError {
             throw startError
@@ -66,7 +64,7 @@ actor MockServerService: ServerServing {
             await withCheckedContinuation { startProceedContinuation = $0 }
         }
 
-        usageLoggingEnabledState = usageLoggingEnabled
+        usageLoggingEnabledState = request.logging
         activeBearerToken = bearerTokenResult
         refreshResult = .running
     }
@@ -81,7 +79,22 @@ actor MockServerService: ServerServing {
         }
     }
 
+    func holdRotation() -> AsyncStream<Void> {
+        AsyncStream { rotationEntered = $0 }
+    }
+
+    func resumeRotation() {
+        allowRotation?.resume()
+        allowRotation = nil
+    }
+
     func resetBearerToken() async throws -> String {
+        if let rotationEntered {
+            rotationEntered.yield(())
+            rotationEntered.finish()
+            self.rotationEntered = nil
+            await withCheckedContinuation { allowRotation = $0 }
+        }
         if let resetBearerTokenError {
             throw resetBearerTokenError
         }
@@ -106,6 +119,14 @@ actor MockServerService: ServerServing {
 
     func usageAuditEntries() async -> [UsageAuditEntry] {
         usageAuditEntriesResult
+    }
+
+    func recentClientHandshakes() async -> [ClientHandshake] {
+        []
+    }
+
+    func clearUsageAuditEntries() async {
+        usageAuditEntriesResult.removeAll()
     }
 
     func mailAccountStatuses() async -> [MailAccountStatus] {

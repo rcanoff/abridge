@@ -3,15 +3,17 @@
 //! them to the contact's name. A failed or disabled lookup leaves every handle without a name, and the response
 //! says so in `names_note`.
 
+use rusqlite::Connection;
 use serde_json::Value;
 use std::collections::HashMap;
 
+use super::error::MessagesError;
 use crate::config::ProviderRequest;
 use crate::providers::ProviderBridge;
 
 /// Fewest digits a phone number needs before its trailing digits are compared.
 const SHORT_NUMBER: usize = 7;
-/// National significant number length compared across country codes (North American numbers).
+/// Only an unprefixed local number can abbreviate a longer handle.
 const LONG_NUMBER: usize = 10;
 
 /// Why this call has no contact names.
@@ -23,7 +25,7 @@ pub(crate) enum Unavailable {
   Failed,
 }
 
-/// One contact: its identifier from the contacts lookup (the display name when it has none) and display name.
+/// Contacts missing an identifier remain distinct, even if they have the same display name.
 struct Person {
   id: String,
   name: String,
@@ -32,10 +34,11 @@ struct Person {
 #[derive(Default)]
 pub(crate) struct Names {
   people: Vec<Person>,
-  full: HashMap<String, usize>,
-  last_ten: HashMap<String, usize>,
-  short: HashMap<String, usize>,
-  emails: HashMap<String, usize>,
+  full: HashMap<String, Owners>,
+  local: HashMap<String, Owners>,
+  emails: HashMap<String, Owners>,
+  /// Local number to its unique full number in Contacts and Messages; `None` means more than one.
+  aliases: HashMap<String, Option<String>>,
   unavailable: Unavailable,
 }
 
@@ -83,81 +86,192 @@ impl Names {
     }
   }
 
-  /// Names from a `list_contacts` payload: an array of serialized contacts. The first contact wins a shared number.
+  /// A shared handle is not evidence that two contacts are one person.
   pub(crate) fn from_contacts(value: &Value) -> Self {
     let mut names = Self::default();
     for contact in value.as_array().into_iter().flatten() {
-      let Some(name) = display_name(contact) else {
-        continue;
-      };
-      let id = contact
-        .get("identifier")
-        .and_then(Value::as_str)
-        .filter(|id| !id.is_empty())
-        .map_or_else(|| name.clone(), str::to_owned);
-      let person = names.people.len();
-      names.people.push(Person { id, name });
+      let person = display_name(contact).map(|name| {
+        let person = names.people.len();
+        let id = contact
+          .get("identifier")
+          .and_then(Value::as_str)
+          .filter(|id| !id.is_empty())
+          .map_or_else(|| format!("row:{person}"), |id| format!("id:{id}"));
+        names.people.push(Person { id, name });
+        person
+      });
       for phone in labeled_strings(contact.get("phone_numbers"), "string_value") {
         names.add_phone(&phone, person);
       }
       for email in labeled_strings(contact.get("email_addresses"), "") {
         if let Some(email) = normalize_email(&email) {
-          names.emails.entry(email).or_insert(person);
+          record(&mut names.emails, email, person);
         }
       }
     }
     names
   }
 
-  fn add_phone(&mut self, phone: &str, person: usize) {
+  fn add_phone(&mut self, phone: &str, person: Option<usize>) {
     let Some(digits) = phone_digits(phone) else {
       return;
     };
-    if digits.len() >= LONG_NUMBER {
-      self
-        .last_ten
-        .entry(digits[digits.len() - LONG_NUMBER..].to_owned())
-        .or_insert(person);
+    let index = if is_local(phone, &digits) {
+      &mut self.local
     } else {
-      self.short.entry(digits.clone()).or_insert(person);
+      &mut self.full
+    };
+    record(index, digits, person);
+  }
+
+  /// Bind only local numbers relevant to this call. Repeated services for one full number are not a collision.
+  pub(super) fn bind_handles(&mut self, conn: &Connection, arguments: &Value) -> Result<(), MessagesError> {
+    let requested = arguments
+      .get("to")
+      .and_then(Value::as_str)
+      .or_else(|| arguments.get("chat_name")?.as_str())
+      .and_then(|text| phone_digits(text).filter(|digits| is_local(text, digits)));
+    if self.local.is_empty() && self.full.is_empty() && requested.is_none() {
+      return Ok(());
     }
-    self.full.entry(digits).or_insert(person);
+    let mut observe = |digits: &str, from_contacts: bool, local: bool| {
+      for suffix in local_suffixes(digits) {
+        // A short handle is the query, not a second expansion of itself.
+        if (local && suffix == digits)
+          || (!from_contacts
+            && requested.as_deref() != Some(suffix)
+            && !self.local.contains_key(suffix)
+            && !self.aliases.contains_key(suffix))
+        {
+          continue;
+        }
+        match self.aliases.get_mut(suffix) {
+          Some(value) if value.as_deref() != Some(digits) => *value = None,
+          Some(_) => {}
+          None => {
+            self.aliases.insert(suffix.to_owned(), Some(digits.to_owned()));
+          }
+        }
+      }
+    };
+    for digits in self.full.keys() {
+      observe(digits, true, false);
+    }
+    for digits in self.local.keys() {
+      observe(digits, true, true);
+    }
+    let mut stmt = conn.prepare("SELECT id FROM handle WHERE id IS NOT NULL")?;
+    let mut handles = stmt.query([])?;
+    while let Some(row) = handles.next()? {
+      let handle: String = row.get(0)?;
+      if let Some(digits) = phone_digits(&handle) {
+        observe(&digits, false, is_local(&handle, &digits));
+      }
+    }
+    Ok(())
   }
 
-  fn person(&self, handle: &str) -> Option<&Person> {
-    let index = if let Some(email) = normalize_email(handle) {
-      self.emails.get(&email).copied()
-    } else {
-      let digits = phone_digits(handle)?;
-      self
+  pub(super) fn ambiguous_local(&self, digits: &str) -> bool {
+    self.aliases.get(digits).is_some_and(Option::is_none)
+  }
+
+  /// A raw send may acquire a country code in Messages, but never a different known number.
+  pub(super) fn matches_recipient(&self, handle: &str, requested: &str) -> bool {
+    if requested.contains('@') {
+      return normalize_email(handle).as_deref() == Some(requested);
+    }
+    let Some(digits) = phone_digits(handle) else {
+      return false;
+    };
+    digits == requested.strip_prefix('+').unwrap_or(requested)
+      || self.aliases.get(requested).and_then(Option::as_ref) == Some(&digits)
+  }
+
+  /// A shared or ambiguous handle still competes with namesakes, but never supplies a display label.
+  pub(super) fn contact(&self, handle: &str, wanted: Option<&str>) -> Option<(&str, Option<&str>)> {
+    let lookup = |owners: &Owners, ambiguous: bool| {
+      let person = owners
+        .indices()
+        .filter_map(|index| self.people.get(index))
+        .find(|person| wanted.is_none_or(|name| person.name.trim().to_lowercase() == name))?;
+      let unique = !ambiguous && matches!(owners, Owners::One(_));
+      Some((person.name.as_str(), unique.then_some(person.id.as_str())))
+    };
+    if let Some(email) = normalize_email(handle) {
+      return lookup(self.emails.get(&email)?, false);
+    }
+    let digits = phone_digits(handle)?;
+    if let Some(owners) = self.full.get(&digits) {
+      return lookup(owners, false);
+    }
+    if is_local(handle, &digits) && !self.local.contains_key(&digits) {
+      let mut candidates = self
         .full
-        .get(&digits)
-        .or_else(|| {
-          (digits.len() >= LONG_NUMBER)
-            .then(|| self.last_ten.get(&digits[digits.len() - LONG_NUMBER..]))
-            .flatten()
-        })
-        .or_else(|| {
-          (SHORT_NUMBER..LONG_NUMBER)
-            .rev()
-            .filter(|width| digits.len() >= *width)
-            .find_map(|width| self.short.get(&digits[digits.len() - width..]))
-        })
-        .copied()
-    }?;
-    self.people.get(index)
+        .iter()
+        .chain(&self.local)
+        .filter(|(number, _)| number.ends_with(&digits));
+      let (_, first) = candidates.next()?;
+      let second = candidates.next();
+      let ambiguous = second.is_some() || self.ambiguous_local(&digits);
+      return lookup(first, ambiguous).or_else(|| {
+        second
+          .into_iter()
+          .chain(candidates)
+          .find_map(|(_, owners)| lookup(owners, true))
+      });
+    }
+    let suffix = local_suffixes(&digits).find(|suffix| self.local.contains_key(*suffix))?;
+    let ambiguous = self
+      .aliases
+      .get(suffix)
+      .is_some_and(|number| number.as_ref() != Some(&digits));
+    lookup(self.local.get(suffix)?, ambiguous)
   }
 
-  /// The contact name of a handle, when one matches.
+  /// Withhold ambiguous labels even on a direct read by chat identifier.
   pub(crate) fn name(&self, handle: &str) -> Option<&str> {
-    self.person(handle).map(|person| person.name.as_str())
+    self.contact(handle, None).and_then(|(name, id)| id.map(|_| name))
   }
+}
 
-  /// The identifier of the contact a handle belongs to: two handles of one contact share it, two contacts with the
-  /// same name do not.
-  pub(crate) fn contact_id(&self, handle: &str) -> Option<&str> {
-    self.person(handle).map(|person| person.id.as_str())
+/// Most handles have one owner. Retain the other names only when the address is shared.
+enum Owners {
+  One(Option<usize>),
+  Shared(Vec<usize>),
+}
+
+impl Owners {
+  fn indices(&self) -> impl Iterator<Item = usize> + '_ {
+    match self {
+      Self::One(index) => index.as_slice(),
+      Self::Shared(indices) => indices.as_slice(),
+    }
+    .iter()
+    .copied()
   }
+}
+
+fn record(index: &mut HashMap<String, Owners>, key: String, person: Option<usize>) {
+  index
+    .entry(key)
+    .and_modify(|owners| match owners {
+      Owners::One(first) if *first != person => {
+        *owners = Owners::Shared(first.iter().copied().chain(person).collect());
+      }
+      Owners::Shared(indices) => indices.extend(person),
+      Owners::One(_) => {}
+    })
+    .or_insert(Owners::One(person));
+}
+
+fn local_suffixes(digits: &str) -> impl Iterator<Item = &str> {
+  (SHORT_NUMBER..=LONG_NUMBER.min(digits.len()))
+    .rev()
+    .map(move |width| &digits[digits.len() - width..])
+}
+
+pub(super) fn is_local(text: &str, digits: &str) -> bool {
+  !text.trim_start().starts_with('+') && digits.len() <= LONG_NUMBER
 }
 
 /// The digits of a phone number, or `None` for text that is not one (an email, a business handle, too few digits).
@@ -176,15 +290,14 @@ pub(crate) fn normalize_email(text: &str) -> Option<String> {
   (trimmed.contains('@') && !trimmed.contains(char::is_whitespace)).then(|| trimmed.to_lowercase())
 }
 
-/// Whether two handles name the same phone number or address.
+/// Only the lookup may abbreviate a number. An explicit international lookup requires all its digits.
 pub(crate) fn same_handle(left: &str, right: &str) -> bool {
   if let (Some(left), Some(right)) = (normalize_email(left), normalize_email(right)) {
     return left == right;
   }
   match (phone_digits(left), phone_digits(right)) {
-    (Some(left), Some(right)) => {
-      let width = left.len().min(right.len()).min(LONG_NUMBER);
-      left == right || left[left.len() - width..] == right[right.len() - width..]
+    (Some(candidate), Some(wanted)) => {
+      candidate == wanted || (is_local(right, &wanted) && candidate.ends_with(&wanted))
     }
     _ => false,
   }
@@ -280,7 +393,22 @@ mod tests {
   fn compares_handles() {
     assert!(same_handle("+15555550101", "(555) 555-0101"));
     assert!(same_handle("JPARK@example.com", "jpark@example.com"));
+    assert!(!same_handle("+12075550142", "+442075550142"));
+    assert!(!same_handle("+2075550142", "+442075550142"));
+    assert!(!same_handle("+12075550142", "442075550142"));
     assert!(!same_handle("+15555550101", "+15555550102"));
     assert!(!same_handle("jpark@example.com", "+15555550101"));
+  }
+
+  #[test]
+  fn shared_suffixes_never_attach_the_first_contact() {
+    let names = Names::from_contacts(&json!([
+      {"given_name": "Alex Martin", "phone_numbers": [{"value": "+1 207 555 0142"}]},
+      {"given_name": "Alex Taylor", "phone_numbers": [{"value": "+44 20 7555 0142"}]}
+    ]));
+    assert_eq!(names.name("+12075550142"), Some("Alex Martin"));
+    assert_eq!(names.name("+442075550142"), Some("Alex Taylor"));
+    assert_eq!(names.name("207 555 0142"), None);
+    assert_eq!(names.name("+332075550142"), None);
   }
 }

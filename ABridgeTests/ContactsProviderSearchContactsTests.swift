@@ -74,7 +74,7 @@ struct ContactsProviderSearchContactsTests {
 
     @Test
     @MainActor
-    func searchContactsSucceedsWithMockStore() throws {
+    func searchByNamePhoneAndEmailKeepsMatchesWithoutDetail() throws {
         let mockStore = MockContactsStore()
         mockStore.authorizationStatus = .authorized
         mockStore.contacts = [ContactsTestSupport.makeRichContact()]
@@ -82,7 +82,7 @@ struct ContactsProviderSearchContactsTests {
 
         let response = provider.handle(
             operation: "search_contacts",
-            payloadJson: #"{"name":"Jane","email_address":"jane@example.com"}"#
+            payloadJson: #"{"name":"Jane","phone_number":"555-0100","email_address":"jane@example.com"}"#
         )
 
         #expect(response.ok == true)
@@ -91,5 +91,9 @@ struct ContactsProviderSearchContactsTests {
         let contacts = try #require(decoded)
         #expect(contacts.count == 1)
         #expect(contacts.first?["given_name"] as? String == "Jane")
+        #expect(contacts.first?["family_name"] as? String == "Doe")
+        #expect(contacts.first?["image_data"] == nil)
+        #expect(contacts.first?["thumbnail_image_data"] == nil)
+        #expect(contacts.first?["social_profiles"] == nil)
     }
 }
