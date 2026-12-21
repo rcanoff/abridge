@@ -14,7 +14,7 @@ struct GeneralSettingsView: View {
                 ))
                 Picker("Show ABridge in", selection: Binding(
                     get: { presentationStore.appSettings.appIconMode },
-                    set: presentationStore.setAppIconMode
+                    set: { presentationStore.setAppIconMode($0) }
                 )) {
                     ForEach(AppIconMode.allCases) { mode in Text(mode.title).tag(mode) }
                 }
@@ -32,7 +32,8 @@ struct GeneralSettingsView: View {
             }
             Section("Updates") {
                 Toggle("Check for updates automatically", isOn: Binding(
-                    get: { updater.automaticChecks }, set: updater.setAutomaticChecks
+                    get: { updater.automaticChecks },
+                    set: { updater.setAutomaticChecks($0) }
                 ))
                 LabeledContent("ABridge \(version)") {
                     Button(updater.updateTitle) { updater.checkForUpdates() }
