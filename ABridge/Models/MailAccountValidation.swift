@@ -62,7 +62,7 @@ struct MailAccountValidation {
         }
         guard !issues.isEmpty else { return nil }
         guard let others else { return .invalidSavedAccount }
-        /// Quarantined accounts do not reserve aliases at launch, but a repair must not claim one.
+        // Quarantined accounts do not reserve aliases at launch, but a repair must not claim one.
         func claimed(_ address: String) -> Bool {
             Self.key(address).map(seen.contains) ?? false
         }

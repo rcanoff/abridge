@@ -263,9 +263,9 @@ struct EventKitProviderUpdateEventTests {
     }
 }
 
+@MainActor
 extension EventKitProviderUpdateEventTests {
     @Test(arguments: ["this_event", "future_events"])
-    @MainActor
     func specializedWritesTargetTheSelectedStart(span: String) {
         let store = weeklyStandupSeries()
         store.eventCalendarsList.append(store.makeTestEventCalendar(calendarIdentifier: "cal-home"))
@@ -315,7 +315,6 @@ extension EventKitProviderUpdateEventTests {
         ("decline_invitation", #""span":"this_event""#),
         ("tentative_invitation", #""span":"this_event""#),
     ])
-    @MainActor
     func recurringWritesNeverDefaultToFirst(operation: String, fields: String) {
         let store = weeklyStandupSeries()
         store.eventCalendarsList.append(store.makeTestEventCalendar(calendarIdentifier: "cal-home"))
@@ -337,7 +336,6 @@ extension EventKitProviderUpdateEventTests {
         (#""occurrence_date":"2023-11-21T22:13:19.900Z""#, "not_found"),
         (#""occurrence_date":"2023-11-21""#, "not_found"),
     ])
-    @MainActor
     func unsafeTargetsLeaveAlarmsUnchanged(fields: String, code: String) {
         let store = weeklyStandupSeries()
         let response = EventKitProvider(store: store).handle(
@@ -350,7 +348,6 @@ extension EventKitProviderUpdateEventTests {
     }
 
     @Test
-    @MainActor
     func duplicateStartsAreNotResolvedByStoreOrder() {
         let store = weeklyStandupSeries()
         let start: Date = store.events[0].startDate
@@ -365,7 +362,6 @@ extension EventKitProviderUpdateEventTests {
     }
 
     @Test
-    @MainActor
     func titleDeleteCannotEscapeItsSearchWindow() {
         let store = weeklyStandupSeries()
         let response = EventKitProvider(store: store).handle(

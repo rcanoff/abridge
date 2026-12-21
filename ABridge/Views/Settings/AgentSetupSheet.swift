@@ -86,52 +86,51 @@ struct AgentConnectionView: View {
         }
     }
 
+    @ViewBuilder
     private var command: some View {
-        Group {
-            Picker("Agent", selection: $harness) {
-                ForEach(AgentHarness.allCases) { agent in
-                    Label { Text(agent.label) } icon: { AgentLogo(agent: agent, size: 18) }
-                        .tag(agent)
-                }
+        Picker("Agent", selection: $harness) {
+            ForEach(AgentHarness.allCases) { agent in
+                Label { Text(agent.label) } icon: { AgentLogo(agent: agent, size: 18) }
+                    .tag(agent)
             }
-            HStack(alignment: .top) {
-                Image(systemName: "terminal").foregroundStyle(.tint)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(harness.destination).bold()
-                    Text(harness.note).foregroundStyle(.secondary)
-                }
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                HStack {
-                    Text("Command preview").fontWeight(.medium)
-                    Spacer()
-                    Text(harness == .hermes ? "No key in command" : "Key hidden").foregroundStyle(.secondary)
-                }
-                Text(harness.setup(endpoint: settings.endpointURL, token: AgentHarness.tokenPlaceholder))
-                    .font(.system(.callout, design: .monospaced))
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(.quaternary, in: .rect(cornerRadius: 9))
-            }
-            HStack {
-                CopyButton(title: harness == .hermes ? "Copy command" : "Copy with access key") {
-                    guard let token = settings.copyBearerToken() else { return nil }
-                    return harness.setup(endpoint: settings.endpointURL, token: token)
-                }
-                if harness == .hermes {
-                    CopyButton(title: "Copy access key", value: settings.copyBearerToken)
-                }
-            }
-            .id(harness)
-            .disabled(baseline == nil)
-            Text(harness == .hermes
-                ? "Keep the key private. Copy it only when Hermes asks."
-                : "The copied command contains your real access key. Treat it like a password.")
-                .font(.callout)
-                .foregroundStyle(.secondary)
         }
+        HStack(alignment: .top) {
+            Image(systemName: "terminal").foregroundStyle(.tint)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(harness.destination).bold()
+                Text(harness.note).foregroundStyle(.secondary)
+            }
+        }
+        VStack(alignment: .leading, spacing: 7) {
+            HStack {
+                Text("Command preview").fontWeight(.medium)
+                Spacer()
+                Text(harness == .hermes ? "No key in command" : "Key hidden").foregroundStyle(.secondary)
+            }
+            Text(harness.setup(endpoint: settings.endpointURL, token: AgentHarness.tokenPlaceholder))
+                .font(.system(.callout, design: .monospaced))
+                .textSelection(.enabled)
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
+                .background(.quaternary, in: .rect(cornerRadius: 9))
+        }
+        HStack {
+            CopyButton(title: harness == .hermes ? "Copy command" : "Copy with access key") {
+                guard let token = settings.copyBearerToken() else { return nil }
+                return harness.setup(endpoint: settings.endpointURL, token: token)
+            }
+            if harness == .hermes {
+                CopyButton(title: "Copy access key", value: settings.copyBearerToken)
+            }
+        }
+        .id(harness)
+        .disabled(baseline == nil)
+        Text(harness == .hermes
+            ? "Keep the key private. Copy it only when Hermes asks."
+            : "The copied command contains your real access key. Treat it like a password.")
+            .font(.callout)
+            .foregroundStyle(.secondary)
     }
 
     private var verification: some View {
