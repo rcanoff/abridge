@@ -31,25 +31,39 @@ fn ready() -> Value {
   json!({"jsonrpc":"2.0","method":"notifications/initialized"})
 }
 
-async fn handshake(server: &mut Peer) {
+async fn handshake(server: &mut Peer, access: &str) {
   assert_eq!(receive(server).await, initialize());
-  let result = json!({"protocolVersion":"2025-11-25","capabilities":{"tools":{}},"instructions":"test"});
+  let result = json!({
+    "protocolVersion":"2025-11-25","capabilities":{"tools":{}},
+    "serverInfo":{"name":"ABridge","version":"test","description":access},"instructions":access
+  });
   send(server, json!({"jsonrpc":"2.0","id":"setup","result":result})).await;
 }
 
 async fn start(agent: &mut Peer, server: &mut Peer) {
   send(agent, initialize()).await;
-  handshake(server).await;
+  handshake(server, "Guide only").await;
   let init = receive(agent).await;
   assert_eq!(init["id"], "setup");
-  assert_eq!(init["result"]["instructions"], "test");
+  assert_eq!(init["result"]["serverInfo"]["name"], "ABridge");
+  assert!(!init.to_string().contains("Guide only"));
+  assert!(
+    init["result"]["instructions"]
+      .as_str()
+      .unwrap()
+      .contains("abridge_get_skill_guide")
+  );
   assert_eq!(init["result"]["capabilities"]["tools"]["listChanged"], true);
   send(agent, ready()).await;
   assert_eq!(receive(server).await, ready());
 }
 
 async fn resume(agent: &mut Peer, server: &mut Peer) {
-  handshake(server).await;
+  resumed_with(agent, server, "Guide only").await;
+}
+
+async fn resumed_with(agent: &mut Peer, server: &mut Peer, access: &str) {
+  handshake(server, access).await;
   assert_eq!(receive(server).await, ready());
   assert_eq!(
     receive(agent).await,
@@ -64,6 +78,25 @@ async fn list(agent: &mut Peer, server: &mut Peer, id: u64, tools: &[&str]) {
   let response = json!({"jsonrpc":"2.0","id":id,"result":{"tools":tools}});
   send(server, response.clone()).await;
   assert_eq!(receive(agent).await, response);
+}
+
+async fn guide(agent: &mut Peer, server: &mut Peer, id: u64, maps: bool) -> String {
+  let descriptor = json!({"name":"abridge_get_skill_guide","description":"Usage","inputSchema":{"type":"object"}});
+  let mut tools = vec![descriptor.clone()];
+  if maps {
+    tools
+      .push(json!({"name":"mapkit_search_places","description":"Search for places","inputSchema":{"type":"object"}}));
+  }
+  send(server, json!({"id":id,"result":{"tools":tools}})).await;
+  let response = receive(agent).await;
+  assert_eq!(response["id"], id);
+  let guide = &response["result"]["tools"][0];
+  assert_eq!(response["result"]["tools"].as_array().unwrap().len(), tools.len());
+  if maps {
+    assert_eq!(response["result"]["tools"][1], tools[1]);
+  }
+  assert_eq!(guide["inputSchema"], descriptor["inputSchema"]);
+  guide["description"].as_str().unwrap().to_owned()
 }
 
 async fn finish(agent: &mut Peer, server: &mut Peer) {
@@ -84,19 +117,25 @@ async fn refreshes_grants_and_removals_without_restarting_stdio() {
   let mut attempts = [Err(io::ErrorKind::ConnectionRefused.into()), Ok(second), Ok(third)].into_iter();
   let exercise = async {
     start(&mut agent, &mut mac).await;
-    list(&mut agent, &mut mac, 1, &["guide"]).await;
+    send(&mut agent, json!({"id":1,"method":"tools/list"})).await;
+    assert_eq!(receive(&mut mac).await["id"], 1);
+    assert!(guide(&mut agent, &mut mac, 1, false).await.contains("Guide only"));
     agent.write_all(br#"{"id":2,"meth"#).await.unwrap();
     tokio::task::yield_now().await;
     drop(mac);
-    resume(&mut agent, &mut added).await;
+    resumed_with(&mut agent, &mut added, "Maps enabled").await;
     agent.write_all(b"od\":\"tools/list\"}\n").await.unwrap();
     assert_eq!(receive(&mut added).await, json!({"id":2,"method":"tools/list"}));
-    let changed = json!({"id":2,"result":{"tools":["guide","maps"]}});
-    send(&mut added, changed.clone()).await;
-    assert_eq!(receive(&mut agent).await, changed);
+    let updated = guide(&mut agent, &mut added, 2, true).await;
+    assert!(updated.contains("Maps enabled"));
+    assert!(!updated.contains("Guide only"));
     drop(added);
     resume(&mut agent, &mut removed).await;
-    list(&mut agent, &mut removed, 3, &["guide"]).await;
+    send(&mut agent, json!({"id":3,"method":"tools/list"})).await;
+    assert_eq!(receive(&mut removed).await["id"], 3);
+    let reduced = guide(&mut agent, &mut removed, 3, false).await;
+    assert!(reduced.contains("Guide only"));
+    assert!(!reduced.contains("Maps enabled"));
     finish(&mut agent, &mut removed).await;
   };
   let run = bridge(input, output, first, async || attempts.next().unwrap());

@@ -24,7 +24,7 @@ pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
     if matches!(end, End::Stdin) || !session.ready() {
       return Ok(());
     }
-    let reconnect = timeout(Duration::from_secs(45), reconnect(&session, &mut dial));
+    let reconnect = timeout(Duration::from_secs(45), reconnect(&mut session, &mut dial));
     tokio::pin!(reconnect);
     // Keep at most the existing read-ahead. Anything already submitted died with its stream.
     stream = tokio::select! {
@@ -41,7 +41,7 @@ pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
 }
 
 async fn reconnect<S: AsyncRead + AsyncWrite + Unpin>(
-  session: &Session,
+  session: &mut Session,
   dial: &mut impl AsyncFnMut() -> io::Result<S>,
 ) -> io::Result<S> {
   let mut delay = Duration::from_millis(250);
