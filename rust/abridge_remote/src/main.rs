@@ -6,6 +6,7 @@ mod stdio;
 mod tests;
 
 use std::env;
+use std::io;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -74,88 +75,98 @@ fn run() -> Result<(), Error> {
   }
   let home = env::home_dir().ok_or(Error::Profile)?;
   let profile = Profile::at(&home, name.to_str().ok_or(Error::Name)?)?;
-  let _lease;
-  let mut config = if action == "pair" {
+  let runtime = tokio::runtime::Builder::new_current_thread()
+    .enable_all()
+    .build()
+    .map_err(|_| Error::Runtime)?;
+  let result = if action == "pair" {
     profile.ensure_new()?;
     let invitation = if from_env {
       pair::from_environment()?
     } else {
       pair::invitation()?
     };
-    let mut config = ClientConfig::new(invitation);
-    config.udp = UdpMode::Disabled;
-    config
+    runtime.block_on(enroll(invitation, &profile))
   } else {
-    let (identity, address, lease) = profile.load()?;
-    _lease = lease;
-    let mut config = ClientConfig::new(address);
-    config.identity = identity;
-    config.udp = UdpMode::Auto;
-    config
+    runtime.block_on(serve(&profile))
   };
-  config.block_local_probes = true;
-  let runtime = tokio::runtime::Builder::new_current_thread()
-    .enable_all()
-    .build()
-    .map_err(|_| Error::Runtime)?;
-  let result = runtime.block_on(connect(config, &profile, action == "pair"));
   // Tokio stdin can leave a blocking read in progress even after the remote has closed.
-  // This process owns exactly one connection. Never join that read on the way out.
   runtime.shutdown_background();
   result
 }
 
-async fn connect(config: ClientConfig, profile: &Profile, pairing: bool) -> Result<(), Error> {
-  let identity = pairing.then(|| config.identity.clone());
+async fn serve(profile: &Profile) -> Result<(), Error> {
+  // Hold the lease and the original identity across restarts. Never follow a replaced profile.
+  let (identity, address, _lease) = profile.load()?;
+  let mut client: Option<Client> = None;
+  let mut dial = async || {
+    if let Some(previous) = client.take() {
+      let _ = timeout(Duration::from_secs(5), previous.close()).await;
+    }
+    let mut config = ClientConfig::new(address.clone());
+    config.identity = identity.clone();
+    config.block_local_probes = true;
+    let endpoint = Client::connect(config).await.map_err(io::Error::other)?;
+    let stream = endpoint.dial(MCP_PORT).await.map_err(io::Error::other)?;
+    client = Some(endpoint);
+    Ok(stream)
+  };
+  let stream = timeout(Duration::from_secs(45), dial())
+    .await
+    .map_err(|_| Error::Connection)?
+    .map_err(|_| Error::Connection)?;
+  let result = stdio::bridge(tokio::io::stdin(), tokio::io::stdout(), stream, dial).await;
+  if let Some(client) = client {
+    let _ = timeout(Duration::from_secs(5), client.close()).await;
+  }
+  result.map_err(|_| Error::Transfer)
+}
+
+async fn enroll(invitation: Address, profile: &Profile) -> Result<(), Error> {
+  let mut config = ClientConfig::new(invitation);
+  config.udp = UdpMode::Disabled;
+  config.block_local_probes = true;
+  let identity = config.identity.clone();
   let client = timeout(Duration::from_secs(45), Client::connect(config))
     .await
     .map_err(|_| Error::Connection)?
     .map_err(|_| Error::Connection)?;
-  let port = if pairing { PAIR_PORT } else { MCP_PORT };
-  let result = match client.dial(port).await {
+  let result = match client.dial(PAIR_PORT).await {
     Err(_) => Err(Error::Connection),
     Ok(stream) => {
-      if let Some(identity) = identity {
-        let peer = stream.peer_key();
-        let fingerprint = peer_id(identity.public_key());
-        eprintln!(
-          "Approve on the server Mac only if the fingerprint matches: {}",
-          &fingerprint[..16]
-        );
-        pair::exchange(stream, profile, &identity, peer).await
-      } else {
-        stdio::bridge(tokio::io::stdin(), tokio::io::stdout(), stream)
-          .await
-          .map_err(|_| Error::Transfer)
-      }
+      let peer = stream.peer_key();
+      let fingerprint = peer_id(identity.public_key());
+      eprintln!(
+        "Approve on the server Mac only if the fingerprint matches: {}",
+        &fingerprint[..16]
+      );
+      pair::exchange(stream, profile, &identity, peer).await
     }
   };
-  if pairing && result.is_ok() {
+  if result.is_ok() {
     // Send the final TCP acknowledgements before cancelling the temporary endpoint.
     let _ = client.drain_tcp(Duration::from_secs(5)).await;
   }
   let _ = timeout(Duration::from_secs(5), client.close()).await;
   result?;
-  if pairing {
-    // Receipt of PAIRED is not proof the permanent listener is ready. Test the actual MCP port
-    // with the saved credentials, without issuing or replaying a single tool call.
-    let (identity, address, _lease) = profile.load()?;
-    let mut config = ClientConfig::new(address);
-    config.identity = identity;
-    config.udp = UdpMode::Disabled;
-    let verified = timeout(Duration::from_secs(45), async {
-      let check = Client::connect(config).await?;
-      let mut stream = check.dial(MCP_PORT).await?;
-      let _ = tokio::io::AsyncWriteExt::shutdown(&mut stream).await;
-      drop(stream);
-      let _ = check.drain_tcp(Duration::from_secs(5)).await;
-      check.close().await
-    })
-    .await;
-    if !matches!(verified, Ok(Ok(()))) {
-      return Err(Error::NotReady);
-    }
-    eprintln!("Paired with ABridge.");
+  // Receipt of PAIRED is not proof the permanent listener is ready. Test the actual MCP port
+  // with the saved credentials, without issuing or replaying a single tool call.
+  let (identity, address, _lease) = profile.load()?;
+  let mut config = ClientConfig::new(address);
+  config.identity = identity;
+  config.udp = UdpMode::Disabled;
+  let verified = timeout(Duration::from_secs(45), async {
+    let check = Client::connect(config).await?;
+    let mut stream = check.dial(MCP_PORT).await?;
+    let _ = tokio::io::AsyncWriteExt::shutdown(&mut stream).await;
+    drop(stream);
+    let _ = check.drain_tcp(Duration::from_secs(5)).await;
+    check.close().await
+  })
+  .await;
+  if !matches!(verified, Ok(Ok(()))) {
+    return Err(Error::NotReady);
   }
+  eprintln!("Paired with ABridge.");
   Ok(())
 }

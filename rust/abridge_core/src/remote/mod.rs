@@ -119,6 +119,9 @@ async fn run(
     host.region_id = region_id;
     ready.send_replace(Some(Ready { host, address }));
     transport::accept(listener, grants, stopped).await;
+    // The listener and all dispatchers are gone. Give Tailcat a bounded chance to send TCP FINs
+    // before tearing down the tunnel, so idle agents don't have to discover a restart by timeout.
+    let _ = server.drain_tcp(Duration::from_millis(200)).await;
   }
   let _ = server.close().await;
 }

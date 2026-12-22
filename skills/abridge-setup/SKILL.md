@@ -24,9 +24,9 @@ Run this Bash block on Linux as the ordinary user. It downloads the pinned insta
   trap 'rm -rf "$dir"' EXIT
   cd "$dir"
   curl --disable -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
-    https://raw.githubusercontent.com/rcanoff/abridge/v0.15.0/skills/abridge-setup/scripts/install.sh -o install.sh
+    https://raw.githubusercontent.com/rcanoff/abridge/v0.15.1/skills/abridge-setup/scripts/install.sh -o install.sh
   echo '589034015a2904b00af5d70b4f59043ffe01d676c8bac64ad8c12a10fa881021  install.sh' | sha256sum -c - >&2
-  bash install.sh v0.15.0
+  bash install.sh v0.15.1
 )
 ```
 
@@ -45,9 +45,11 @@ Add **ABridge** through Grok Bot’s custom connector action. If a connector alr
 
 | Field | Value |
 | --- | --- |
-| Command | `/home/bot/.local/share/abridge-connect/v0.15.0/abridge-connect` |
+| Command | `/home/bot/.local/share/abridge-connect/v0.15.1/abridge-connect` |
 | Argument 1 | `stdio` |
 | Argument 2 | `grok` |
+
+For an upgrade with a confirmed existing pairing, change only the Command to the newly verified path and restart the connector. Keep both arguments and the existing profile. Do not start a second connector.
 
 If using manual setup, choose **Add plugin**. In the next message call only `abridge_get_skill_guide` with `{}` through this connector. Report whether it responded, not private records. Do not claim success on registration alone.
 
@@ -56,5 +58,6 @@ If using manual setup, choose **Add plugin**. In the next message call only `abr
 - **Mismatched fingerprint:** reject and stop. Do not retry. Investigate before another attempt.
 - **Expired invitation:** have the user start a new pairing and issue a fresh invitation.
 - **Profile in use:** close the other connector using this profile. Do not overwrite or duplicate the key.
-- **Disconnected:** check the Mac is awake and Remote Access is listening. Check the command path and both arguments. Do not replay an interrupted write or send.
+- **Permissions changed:** the connector reconnects and requests a fresh tool list. If the list is stale, refresh the connector’s tools or restart it. Do not pair again.
+- **Disconnected:** check the Mac is awake and Remote Access is listening. Check the command path and both arguments. After an extended outage, restart the connector. Do not replay an interrupted write or send.
 - **Remove or change Macs:** revoke the device on the original Mac first. Removing the plugin does not revoke a device key.

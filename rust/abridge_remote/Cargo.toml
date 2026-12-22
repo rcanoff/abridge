@@ -19,7 +19,7 @@ tailcat-rust.workspace = true
 tokio = { version = "1", features = ["io-util", "rt", "macros", "sync", "time", "net"] }
 rustix = { version = "1.1", features = ["fs", "process"], optional = true }
 rpassword = { version = "7", optional = true }
-serde = { version = "1", optional = true }
+serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", optional = true }
 thiserror = { version = "2", optional = true }
 zeroize = { version = "1.9.2", optional = true }
