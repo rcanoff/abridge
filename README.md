@@ -55,6 +55,8 @@ Both options install the same signed and notarized app. Manage automatic updates
 
 Upgrading? ABridge keeps your previous key and access in **Default**. Clients sharing that key still share the same bot. For separate access, create one bot per client and update its connection. **Duplicate** copies permissions but generates a different token. Renaming a bot keeps its token. **Regenerate** replaces just its token; **Revoke access** disables it until you issue a new one.
 
+To permanently remove a bot and its permissions, select it and choose **Bot actions (…) → Delete bot…**. Once you confirm, clients using its token lose access immediately. Other bots keep their permissions and tokens.
+
 Try asking your agent:
 
 > What’s on my calendar tomorrow, and which reminders are due that day?

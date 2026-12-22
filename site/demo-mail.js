@@ -79,8 +79,9 @@ function mailPage() {
  <div class="grouphead"><h2>Accounts <span class="muted">· ${state.accounts.length}</span></h2>${btn('addAccount', icon('add', 15) + 'Add account…', 'button primary')}</div>
  <div class="group">${rows || '<div class="empty">No accounts yet. Add an email address to get started.</div>'}</div>
  <p class="hint">Use sample addresses only. The demo never connects to a mail provider.</p>
- <div class="grouphead"><h2>Access by bot</h2></div><div class="group">${bots}</div>
- <p class="hint">Select a bot to open Permissions → Mail. Only that bot’s access will change.</p>`;
+ <div class="grouphead"><h2>Access by bot</h2></div>
+ ${bots ? `<div class="group">${bots}</div>
+ <p class="hint">Select a bot to open Permissions → Mail. Only that bot’s access will change.</p>` : `<p class="hint">${btn('add', 'Add a bot', 'link')} to share a mail account.</p>`}`;
 }
 
 // Sample mail accounts and verification. The password is a non-editable label.

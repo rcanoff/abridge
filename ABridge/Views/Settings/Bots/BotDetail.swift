@@ -93,6 +93,10 @@ struct BotDetail: View {
                     workspace.dialog = .confirm(.revoke)
                 }
             }
+            Divider()
+            Button("Delete bot…", systemImage: "trash", role: .destructive) {
+                workspace.dialog = .deleteBot(bot)
+            }
         } label: {
             Image(systemName: "ellipsis").font(.system(size: 14, weight: .semibold))
                 .frame(width: 32, height: 32).contentShape(.circle)

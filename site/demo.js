@@ -250,7 +250,7 @@ function toast(text) {
 function nav(open) {
   shell.classList.toggle('show-side', open);
   main.inert = open;
-  if (open) side.querySelector('[aria-current]')?.focus();
+  if (open) (side.querySelector('[aria-current]') || side.querySelector('[data-do=add]')).focus();
   else if (isNarrow.matches) main.querySelector('.navToggle')?.focus({ preventScroll: true });
 }
 isNarrow.addEventListener('change', () => nav(false));
@@ -262,7 +262,9 @@ function menuItems() {
     btn('clear', icon('shield', 15) + 'Clear permissions…', '') +
     (current.token
       ? btn('revoke', icon('change', 15) + 'Revoke access…', 'danger')
-      : btn('issue', icon('key', 15) + 'Issue new token…', ''))
+      : btn('issue', icon('key', 15) + 'Issue new token…', '')) +
+    '<hr>' +
+    btn('deleteBot', icon('bin', 15) + 'Delete bot…', 'danger')
   );
 }
 function navigation() {
@@ -286,8 +288,8 @@ function navigation() {
  <div class="server between"><div><div class="flex tight"><i class="point ${state.paused ? 'amber' : ''}"></i><strong>Server ${state.paused ? 'paused' : 'running'}</strong></div><small>127.0.0.1:3020</small></div>${ib('pause', state.paused ? 'play' : 'pause', state.paused ? 'Resume server' : 'Pause server', 'round', 15)}</div>`;
   side.querySelector('.nav-scroll').scrollTop = old;
 }
+const navBtn = ib('showNav', 'sidebar', 'Show bots and settings', 'mobile navToggle', 19);
 function barTitle() {
-  const navBtn = ib('showNav', 'sidebar', 'Show bots and settings', 'mobile navToggle', 19);
   if (page === 'mail')
     return `<div class="top">${navBtn}${image('mail', 46)}<div class="identity"><h1>Mail Accounts</h1><p class="sub">Add an account once, then choose its permissions separately for each bot.</p></div></div>`;
   if (page !== 'bot')
@@ -397,6 +399,13 @@ function render(keep = false) {
   const active = document.activeElement.dataset;
   const scroll = keep ? main.querySelector('.scroll')?.scrollTop : 0;
   navigation();
+  if (page === 'bot' && !current) {
+    main.innerHTML = `<div class="top mobile">${navBtn}</div>
+      <div class="vstack emptyBots">${tile('add', 46)}<h1>Add your first bot</h1>
+      <p class="muted">Each bot gets its own token. Nothing is shared until you choose its tools.</p>
+      ${btn('add', 'Add bot', 'button primary')}</div>`;
+    return;
+  }
   main.innerHTML =
     barTitle() +
     `<section class="scroll" aria-label="${page === 'bot' ? tab : page === 'mac' ? 'macOS permissions' : page === 'mail' ? 'Mail Accounts' : 'Activity'}">${page === 'mac' ? macPage() : page === 'mail' ? mailPage() : page === 'logs' ? logs(state.bots) : tab === 'Activity' ? logs([current]) : tab === 'Access token' ? tokenTab() : appList()}</section>`;
@@ -745,6 +754,24 @@ function credential(action) {
     !issue
   );
 }
+function deleteBot() {
+  const bot = current;
+  main.querySelector('[data-do=menu]').focus();
+  confirmAction(
+    `Delete bot “${bot.name}”?`,
+    'This permanently deletes the bot and its permissions. Any client using its token will lose access immediately.',
+    'Delete bot',
+    () => {
+      const index = state.bots.indexOf(bot);
+      bot.token = null;
+      state.bots.splice(index, 1);
+      sheet.close();
+      go(state.bots[index] ?? state.bots.at(-1));
+      main.querySelector('[data-do=menu], [data-do=add]').focus({ preventScroll: true });
+      toast('Bot deleted');
+    }
+  );
+}
 
 // Test access checks the selected bot, not the bot currently visible behind the sheet.
 function assess(b, k, tool, resource) {
@@ -887,6 +914,7 @@ const actions = {
   duplicate: () => botForm('duplicate'),
   add: () => botForm('add'),
   revoke: () => credential('revoke'),
+  deleteBot,
   rotate: () => credential('rotate'),
   issue: () => credential('issue'),
   reveal: () => {

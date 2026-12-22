@@ -100,9 +100,7 @@ struct BotIdentityForm: View {
             bot.name = trimmed
             try await context.save(bot, event: "Bot renamed")
         } else {
-            let bot = try BotStore.newProfile(name: trimmed, client: client, copying: source)
-            try await context.save(bot, event: source == nil ? "Bot created" : "Permissions copied")
-            context.choose(bot)
+            try await context.create(name: trimmed, client: client, copying: source)
         }
     }
 }
