@@ -13,6 +13,7 @@ actor ServerService: ServerServing {
     private var currentSignature: ServerLaunchSignature?
     private var hasInitializedLogging = false
     private var activity = ActivityHistory()
+    private var remoteSetupFailed = false
 
     private let mailCredentials: any MailCredentialStoring
     private let mailDataDir: String
@@ -85,6 +86,27 @@ actor ServerService: ServerServing {
         }
 
         try bind(handle, logging: request.logging)
+        if let remote = request.remote {
+            do {
+                try handle.enableRemote(host: remote.host, peers: remote.peers)
+            } catch {
+                // A failed remote configuration must never make authenticated localhost unavailable.
+                remoteSetupFailed = true
+            }
+        }
+    }
+
+    func remoteStatus() -> RemoteStatus? {
+        remoteSetupFailed ? .unavailable : handle?.remoteStatus()
+    }
+
+    func beginRemotePairing() throws -> RemotePairing {
+        guard let handle, !remoteSetupFailed else { throw RemoteAccessError.unavailable }
+        do {
+            return try handle.beginRemotePairing()
+        } catch {
+            throw RemoteAccessError.unavailable
+        }
     }
 
     private func bind(_ handle: ServerHandle, logging: Bool) throws {
@@ -103,6 +125,7 @@ actor ServerService: ServerServing {
         guard let handle else { return }
         // Even a failed stop must release the old credential snapshot and its Rust handle.
         defer {
+            remoteSetupFailed = false
             activity.archive(handle.usageAuditEntries())
             self.handle = nil
             currentSignature = nil

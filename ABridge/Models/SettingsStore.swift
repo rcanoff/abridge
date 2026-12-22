@@ -161,7 +161,8 @@ final class SettingsStore {
         }
     }
 
-    private func disableStaleAccess() async {
+    func disableStaleAccess() async {
+        appSettings.remoteAccessEnabled = false
         appSettings.mcpEnabled = false
         isPaused = false
         await serverStore.stopServer()
@@ -200,6 +201,7 @@ final class SettingsStore {
             bots: access,
             mailAccounts: accounts,
             usageLoggingEnabled: appSettings.usageLoggingEnabled,
+            remote: experimental && appSettings.remoteAccessEnabled ? bots.remote ?? RemoteAccess() : nil,
             forceRestart: forceRestart
         )
     }

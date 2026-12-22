@@ -55,7 +55,7 @@ struct MCPSettingsView: View {
             } header: {
                 Text("Server")
             } footer: {
-                Text("Only available on this Mac. Pausing lasts until you resume or next launch ABridge.")
+                Text("The HTTP endpoint is local to this Mac. Pausing lasts until you resume or relaunch ABridge.")
             }
             Section {
                 LabeledContent("Restart the server") {
@@ -63,7 +63,10 @@ struct MCPSettingsView: View {
                         .disabled(!setupAvailable)
                 }
             } footer: {
-                Text("Set up agents from each bot’s Access token tab. Restarting keeps bot access and activity.")
+                Text("Set up local agents from each bot’s Access token tab. Restarting keeps bot access and activity.")
+            }
+            if settingsStore.appSettings.experimentalFeaturesEnabled {
+                RemoteAccessSection(settings: settingsStore)
             }
         }
         .onChange(of: settingsStore.appSettings.mcpPort, initial: true) { _, value in portText = String(value) }

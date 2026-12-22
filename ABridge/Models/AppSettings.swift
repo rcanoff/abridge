@@ -9,6 +9,7 @@ final class AppSettings {
         static let mcpEnabled = "mcpEnabled"
         static let usageLoggingEnabled = "usageLoggingEnabled"
         static let experimentalFeaturesEnabled = "experimentalFeaturesEnabled"
+        static let remoteAccessEnabled = "remoteAccessEnabled"
         static let launchAtLogin = "launchAtLogin"
         static let savedCapabilityIDs = "savedCapabilityIDs"
         static let pausedCapabilityIDs = "pausedCapabilityIDs"
@@ -22,7 +23,7 @@ final class AppSettings {
     var hasSavedConfiguration: Bool {
         [
             Keys.mcpPort, Keys.mcpEnabled, Keys.usageLoggingEnabled, Keys.launchAtLogin,
-            Keys.experimentalFeaturesEnabled,
+            Keys.experimentalFeaturesEnabled, Keys.remoteAccessEnabled,
             Keys.savedCapabilityIDs, Keys.useKeychainForAPIKey, Keys.appIconMode, Keys.mailAccounts,
         ].contains { defaults.object(forKey: $0) != nil }
     }
@@ -52,7 +53,15 @@ final class AppSettings {
         didSet {
             guard experimentalFeaturesEnabled != oldValue else { return }
             defaults.set(experimentalFeaturesEnabled, forKey: Keys.experimentalFeaturesEnabled)
+            if !experimentalFeaturesEnabled { remoteAccessEnabled = false }
             refreshActiveCapabilities()
+        }
+    }
+
+    var remoteAccessEnabled: Bool {
+        didSet {
+            guard remoteAccessEnabled != oldValue else { return }
+            defaults.set(remoteAccessEnabled, forKey: Keys.remoteAccessEnabled)
         }
     }
 
@@ -124,7 +133,11 @@ final class AppSettings {
             mcpPort = 3020
         }
         mcpEnabled = defaults.bool(forKey: Keys.mcpEnabled)
-        experimentalFeaturesEnabled = defaults.bool(forKey: Keys.experimentalFeaturesEnabled)
+        let experiments = defaults.bool(forKey: Keys.experimentalFeaturesEnabled)
+        experimentalFeaturesEnabled = experiments
+        let remoteOptIn = defaults.bool(forKey: Keys.remoteAccessEnabled)
+        if !experiments, remoteOptIn { defaults.removeObject(forKey: Keys.remoteAccessEnabled) }
+        remoteAccessEnabled = experiments && remoteOptIn
         if defaults.object(forKey: Keys.usageLoggingEnabled) != nil {
             usageLoggingEnabled = defaults.bool(forKey: Keys.usageLoggingEnabled)
         } else {

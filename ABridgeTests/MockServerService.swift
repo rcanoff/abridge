@@ -16,6 +16,7 @@ actor MockServerService: ServerServing {
     private(set) var lastEnabledCapabilities: [String]?
     private(set) var lastMailAccounts: [MailAccount]?
     private(set) var activeBots: [BotAccess] = []
+    private(set) var activeRemote: RemoteAccess?
     private var stopEntered: AsyncStream<Void>.Continuation?
     private var allowStop: CheckedContinuation<Void, Never>?
     var mailAccountStatusesResult: [MailAccountStatus] = []
@@ -49,6 +50,7 @@ actor MockServerService: ServerServing {
 
         usageLoggingEnabledState = request.logging
         activeBots = request.bots
+        activeRemote = request.remote
         refreshResult = .running
     }
 
@@ -62,10 +64,19 @@ actor MockServerService: ServerServing {
         }
         refreshResult = .stopped
         activeBots = []
+        activeRemote = nil
 
         if let stopError {
             throw stopError
         }
+    }
+
+    func remoteStatus() -> RemoteStatus? {
+        activeRemote == nil ? nil : .ready
+    }
+
+    func beginRemotePairing() throws -> RemotePairing {
+        throw RemoteAccessError.unavailable
     }
 
     func holdStop() -> AsyncStream<Void> {

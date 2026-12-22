@@ -2,7 +2,7 @@
 
 ## Build from source
 
-Prerequisites: macOS 26+, Xcode 26+, Rust 1.89+, [just](https://github.com/casey/just), [XcodeGen](https://github.com/yonaskolb/XcodeGen), SwiftFormat, and SwiftLint (`brew install just xcodegen swiftformat swiftlint`).
+Prerequisites: macOS 26+, Xcode 26+, stable Rust 1.100.1+, [just](https://github.com/casey/just), [XcodeGen](https://github.com/yonaskolb/XcodeGen), SwiftFormat, and SwiftLint (`brew install just xcodegen swiftformat swiftlint`).
 
 ```sh
 git clone git@github.com:rcanoff/abridge.git

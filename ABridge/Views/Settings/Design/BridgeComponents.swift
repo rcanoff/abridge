@@ -93,21 +93,37 @@ struct ProviderLogo: View {
 
 struct CopyButton: View {
     let title: String
+    var sensitive = false
     let value: () -> String?
     @State private var copied = false
     @State private var revision = 0
+    @State private var privateCopy: Int?
 
     var body: some View {
         Button(copied ? "Copied" : title, systemImage: copied ? "checkmark" : "doc.on.doc") {
             guard let text = value() else { return }
-            NSPasteboard.general.clearContents()
-            copied = NSPasteboard.general.setString(text, forType: .string)
+            let pasteboard = NSPasteboard.general
+            pasteboard.clearContents()
+            if sensitive {
+                let item = NSPasteboardItem()
+                item.setData(Data(), forType: .init("org.nspasteboard.ConcealedType"))
+                item.setString(text, forType: .string)
+                copied = pasteboard.writeObjects([item])
+                privateCopy = copied ? pasteboard.changeCount : nil
+            } else {
+                copied = pasteboard.setString(text, forType: .string)
+            }
             revision += 1
         }
         .task(id: revision) {
             guard copied else { return }
             do { try await Task.sleep(for: .seconds(1.6)) } catch { return }
             copied = false
+        }
+        .onDisappear {
+            if let privateCopy, NSPasteboard.general.changeCount == privateCopy {
+                NSPasteboard.general.clearContents()
+            }
         }
     }
 }

@@ -4,10 +4,12 @@ import Foundation
 struct BotRecord: Codable {
     private let version: Int
     private(set) var profiles: [BotProfile]
+    let remote: RemoteAccess?
 
-    init(validating profiles: [BotProfile], previous: [BotProfile] = []) throws {
+    init(validating profiles: [BotProfile], previous: [BotProfile] = [], remote: RemoteAccess? = nil) throws {
         version = 2
         self.profiles = profiles
+        self.remote = remote
         var names = Set<String>()
         var identifiers = Set<String>()
         var tokens = Set<String>()
@@ -33,6 +35,7 @@ struct BotRecord: Codable {
             guard Self.isIssuedKey(token), tokens.insert(token).inserted,
                   owners[token] == nil || owners[token] == profile.id else { throw BotStoreError.invalidCredential }
         }
+        try remote?.validate(profiles: profiles)
     }
 
     static func validatedName(_ name: String) throws -> String {
@@ -57,21 +60,21 @@ struct BotRecord: Codable {
         return token.wholeMatch(of: #/[A-Fa-f0-9]{32}/#) != nil
     }
 
-    static func decode(_ raw: String, accounts: [MailAccount]) throws -> (profiles: [BotProfile], migrated: Bool) {
-        let record = try JSONDecoder().decode(Self.self, from: Data(raw.utf8))
+    static func decode(_ raw: String, accounts: [MailAccount]) throws -> (record: Self, migrated: Bool) {
+        var record = try JSONDecoder().decode(Self.self, from: Data(raw.utf8))
         switch record.version {
         case 1:
-            var profiles = record.profiles
+            guard record.remote == nil else { throw BotStoreError.invalidProfile }
             let key = ProviderPermissionKind.mail.rawValue
-            for index in profiles.indices {
-                guard let grant = profiles[index].permissions[key] else { continue }
+            for index in record.profiles.indices {
+                guard let grant = record.profiles[index].permissions[key] else { continue }
                 guard grant.mailAccountTools == nil else { throw BotStoreError.unavailable }
-                profiles[index].permissions[key] = BotPolicy.migratedMailGrant(grant, accounts: accounts)
+                record.profiles[index].permissions[key] = BotPolicy.migratedMailGrant(grant, accounts: accounts)
             }
             // BotStore validates and saves the entire upgrade before publishing any credentials.
-            return (profiles, true)
+            return (record, true)
         case 2:
-            return try (Self(validating: record.profiles).profiles, false)
+            return try (Self(validating: record.profiles, remote: record.remote), false)
         default:
             throw BotStoreError.unavailable
         }

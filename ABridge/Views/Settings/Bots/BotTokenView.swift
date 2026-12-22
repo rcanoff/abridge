@@ -32,7 +32,7 @@ struct BotTokenView: View {
                             .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                     }
                     .padding(17)
-                    row("Regenerate token", "The old token stops working immediately.", "Regenerate…", .regenerate)
+                    row("Regenerate token", "Disconnect clients using this token.", "Regenerate…", .regenerate)
                     row("Revoke access", "Disconnect this bot without affecting other bots.", "Revoke…", .revoke)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {

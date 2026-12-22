@@ -13,6 +13,7 @@ use crate::{
   mail::{MailAccountStatus, MailRuntime},
   mcp::McpState,
   providers::ProviderBridge,
+  remote::{RemoteAccess, RemoteHost, RemotePairing, RemotePeer, RemoteStatus},
   usage_audit::{
     ClientHandshake, EVENT_API_KEY_ROTATION, EVENT_PORT_BIND, EVENT_SERVER_START, EVENT_SERVER_STOP, UsageAuditEntry,
     UsageAuditStore,
@@ -44,6 +45,8 @@ struct ServerInner {
   runtime: Option<tokio::runtime::Runtime>,
   shutdown_tx: Option<oneshot::Sender<()>>,
   server_task: Option<JoinHandle<()>>,
+  sessions: Option<Arc<[BotSession]>>,
+  remote: Option<RemoteAccess>,
   /// Mail accounts and their sync tasks, on `runtime`; present while running with mail accounts.
   mail: Option<Arc<MailRuntime>>,
 }
@@ -52,6 +55,7 @@ struct ShutdownParts {
   runtime: Option<tokio::runtime::Runtime>,
   shutdown_tx: Option<oneshot::Sender<()>>,
   server_task: Option<JoinHandle<()>>,
+  remote_task: Option<JoinHandle<()>>,
   mail: Option<Arc<MailRuntime>>,
 }
 
@@ -142,6 +146,10 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CoreError> {
 
 fn clear_stale_runtime(inner: &mut ServerInner) {
   if inner.server_task.is_none() {
+    inner.sessions.take();
+    if let Some(remote) = inner.remote.take() {
+      remote.stop().abort();
+    }
     inner.mail.take();
     inner.runtime.take();
     inner.shutdown_tx.take();
@@ -149,31 +157,37 @@ fn clear_stale_runtime(inner: &mut ServerInner) {
 }
 
 fn take_shutdown_parts(inner: &mut ServerInner) -> ShutdownParts {
+  inner.sessions.take();
   ShutdownParts {
     runtime: inner.runtime.take(),
     shutdown_tx: inner.shutdown_tx.take(),
     server_task: inner.server_task.take(),
+    remote_task: inner.remote.take().map(RemoteAccess::stop),
     mail: inner.mail.take(),
   }
 }
 
-/// Stops the HTTP task, then the mail sync tasks, on a helper thread, and drops the runtime there.
+/// Signal remote shutdown before waiting for HTTP or mail; join all work off the caller's runtime.
 fn run_shutdown(parts: ShutdownParts) {
   let ShutdownParts {
     runtime,
     shutdown_tx,
     server_task,
+    remote_task,
     mail,
   } = parts;
   let Some(runtime) = runtime else {
     return;
   };
-  if server_task.is_none() && mail.is_none() {
+  if server_task.is_none() && mail.is_none() && remote_task.is_none() {
     drop(runtime);
     return;
   }
   let join = std::thread::spawn(move || {
     runtime.block_on(async {
+      if let Some(task) = remote_task {
+        let _ = task.await;
+      }
       match (shutdown_tx, server_task) {
         (Some(shutdown_tx), Some(server_task)) => {
           if shutdown_tx.send(()).is_err() {
@@ -225,6 +239,10 @@ async fn start_http_server(
         guard.status = stopped_status_with_error(&guard.config, error.to_string());
         guard.shutdown_tx = None;
         guard.server_task = None;
+        guard.sessions.take();
+        if let Some(remote) = guard.remote.take() {
+          remote.stop();
+        }
       }
     }
   });
@@ -242,6 +260,7 @@ fn abort_started_server(
     runtime: Some(runtime),
     shutdown_tx,
     server_task,
+    remote_task: None,
     mail,
   });
 }
@@ -271,6 +290,8 @@ pub fn create_server(config: ServerConfig, provider: Box<dyn ProviderBridge>) ->
       runtime: None,
       shutdown_tx: None,
       server_task: None,
+      sessions: None,
+      remote: None,
       mail: None,
     })),
     lifecycle: Arc::new(Condvar::new()),
@@ -363,7 +384,7 @@ impl ServerHandle {
     let (sessions, audit_store) = {
       let inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
       let audit_store = inner.audit_store.clone();
-      let sessions = inner
+      let sessions: Arc<[BotSession]> = inner
         .config
         .bots
         .iter()
@@ -380,7 +401,7 @@ impl ServerHandle {
         .collect();
       (sessions, audit_store)
     };
-    let router = http::router(sessions);
+    let router = http::router(Arc::clone(&sessions));
     let started = runtime.block_on(start_http_server(&addr, router, self.inner.clone(), audit_store));
 
     let (shutdown_tx, server_task) = match started {
@@ -401,6 +422,7 @@ impl ServerHandle {
       inner.runtime = Some(runtime);
       inner.shutdown_tx = Some(shutdown_tx);
       inner.server_task = Some(server_task);
+      inner.sessions = Some(sessions);
       inner.mail = mail;
       inner.phase = ServerPhase::Running;
       inner.status = running_status(&inner.config);
@@ -456,6 +478,7 @@ impl ServerHandle {
           runtime: None,
           shutdown_tx: None,
           server_task: None,
+          remote_task: None,
           mail: None,
         }
       }
@@ -469,6 +492,36 @@ impl ServerHandle {
     inner.phase = ServerPhase::Stopped;
     inner.status = initial_status(&inner.config);
     Ok(())
+  }
+
+  /// Explicit opt-in only after local startup. Network errors do not take down localhost.
+  pub fn enable_remote(&self, host: Option<RemoteHost>, peers: Vec<RemotePeer>) -> Result<(), CoreError> {
+    let mut inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
+    if inner.phase != ServerPhase::Running || inner.remote.is_some() {
+      return Err(CoreError::StateUnavailable);
+    }
+    let runtime = inner.runtime.as_ref().ok_or(CoreError::StateUnavailable)?;
+    let sessions = inner.sessions.as_deref().ok_or(CoreError::StateUnavailable)?;
+    inner.remote = Some(RemoteAccess::start(runtime.handle(), host, peers, sessions)?);
+    Ok(())
+  }
+
+  pub fn remote_status(&self) -> Option<RemoteStatus> {
+    let inner = self.inner.lock().ok()?;
+    inner.remote.as_ref().map(RemoteAccess::status)
+  }
+
+  pub fn begin_remote_pairing(&self) -> Result<Arc<RemotePairing>, CoreError> {
+    let mut inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
+    if inner.phase != ServerPhase::Running {
+      return Err(CoreError::StateUnavailable);
+    }
+    let ServerInner { runtime, remote, .. } = &mut *inner;
+    let runtime = runtime.as_ref().ok_or(CoreError::StateUnavailable)?;
+    remote
+      .as_mut()
+      .ok_or(CoreError::StateUnavailable)?
+      .begin_pairing(runtime.handle())
   }
 
   /// Latest authenticated handshakes, oldest first. These are not live connection statuses.

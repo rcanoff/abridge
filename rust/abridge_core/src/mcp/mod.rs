@@ -1,4 +1,4 @@
-//! MCP JSON-RPC dispatch over authenticated HTTP POST /mcp.
+//! JSON-RPC dispatch for authenticated local HTTP and paired remote MCP clients.
 
 mod access;
 mod cross_search;
@@ -35,6 +35,10 @@ pub struct McpState {
 }
 
 impl McpState {
+  pub(crate) fn bot_id(&self) -> &str {
+    &self.bot_id
+  }
+
   pub fn new(
     bot: &BotAccess,
     config: &ServerConfig,
@@ -67,7 +71,11 @@ use protocol::{
 };
 
 pub async fn handle_mcp(Extension(state): Extension<Arc<McpState>>, body: axum::body::Bytes) -> Response {
-  let parsed: Value = match serde_json::from_slice(&body) {
+  dispatch(state, &body).await
+}
+
+pub(crate) async fn dispatch(state: Arc<McpState>, body: &[u8]) -> Response {
+  let parsed: Value = match serde_json::from_slice(body) {
     Ok(value) => value,
     Err(_) => {
       return json_response(
@@ -106,7 +114,8 @@ pub async fn handle_mcp(Extension(state): Extension<Arc<McpState>>, body: axum::
           None => StatusCode::NO_CONTENT.into_response(),
         })
     }
-    "notifications/initialized" => handle_notification_initialized(id),
+    "ping" | "notifications/initialized" => empty_result(id),
+    _ if id.is_none() => StatusCode::NO_CONTENT.into_response(),
     _ => json_response(StatusCode::OK, json_rpc_error(id, METHOD_NOT_FOUND, "method not found")),
   }
 }
@@ -436,15 +445,11 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
   }
 }
 
-fn handle_notification_initialized(id: Option<Value>) -> Response {
-  if id.is_none() {
-    return StatusCode::NO_CONTENT.into_response();
+fn empty_result(id: Option<Value>) -> Response {
+  match id {
+    Some(id) => json_response(StatusCode::OK, json_rpc_result(id, serde_json::json!({}))),
+    None => StatusCode::NO_CONTENT.into_response(),
   }
-
-  json_response(
-    StatusCode::OK,
-    json_rpc_result(id.expect("id checked"), serde_json::json!({})),
-  )
 }
 
 fn tool_descriptor(tool: &ToolDefinition, access: &access::Access) -> Value {

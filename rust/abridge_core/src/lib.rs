@@ -19,6 +19,7 @@ mod notes;
 mod osascript;
 mod private_dir;
 mod providers;
+mod remote;
 mod rendition;
 mod server;
 mod tool_output;
@@ -34,6 +35,7 @@ pub use mail::{
   delete_mail_account_data, verify_mail_account,
 };
 pub use providers::ProviderBridge;
+pub use remote::{RemoteHost, RemotePairing, RemotePairingStatus, RemotePeer, RemoteSecret, RemoteStatus};
 pub use server::ServerHandle;
 pub use tools::{BotToolDefinition, list_bot_tools};
 pub use usage_audit::{ClientHandshake, UsageAuditEntry};

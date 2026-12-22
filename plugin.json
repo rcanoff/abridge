@@ -1,0 +1,14 @@
+{
+  "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
+  "name": "abridge",
+  "version": "0.1.0",
+  "description": "Connect Grok Bot to ABridge on your Mac. Set up a verified command connector for the Apple apps and tools you choose. All Bots on your Grok account share access.",
+  "author": {
+    "name": "ABridge",
+    "url": "https://github.com/rcanoff/abridge"
+  },
+  "homepage": "https://rcanoff.github.io/abridge/",
+  "repository": "https://github.com/rcanoff/abridge",
+  "license": "Apache-2.0",
+  "keywords": ["abridge", "grok-bot", "macos", "mcp", "reminders", "calendar", "contacts"]
+}

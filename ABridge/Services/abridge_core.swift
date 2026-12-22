@@ -457,6 +457,22 @@ fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt64: FfiConverterPrimitive {
+    typealias FfiType = Int64
+    typealias SwiftType = Int64
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int64 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int64, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterBool : FfiConverter {
     typealias FfiType = Int8
     typealias SwiftType = Bool
@@ -524,12 +540,200 @@ fileprivate struct FfiConverterString: FfiConverter {
     }
 }
 
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterData: FfiConverterRustBuffer {
+    typealias SwiftType = Data
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Data {
+        let len: Int32 = try readInt(&buf)
+        return Data(try readBytes(&buf, count: Int(len)))
+    }
+
+    public static func write(_ value: Data, into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        writeBytes(&buf, value)
+    }
+}
+
+
+
+
+public protocol RemotePairingProtocol: AnyObject, Sendable {
+    
+    func approve(peerKey: String) async throws  -> RemoteHost
+    
+    func cancel() 
+    
+    func finish() async throws 
+    
+    func snapshot()  -> RemotePairingStatus
+    
+}
+open class RemotePairing: RemotePairingProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_abridge_core_fn_clone_remotepairing(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_abridge_core_fn_free_remotepairing(handle, $0) }
+    }
+
+    
+
+    
+open func approve(peerKey: String)async throws  -> RemoteHost  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_abridge_core_fn_method_remotepairing_approve(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(peerKey)
+                )
+            },
+            pollFunc: ffi_abridge_core_rust_future_poll_rust_buffer,
+            completeFunc: ffi_abridge_core_rust_future_complete_rust_buffer,
+            freeFunc: ffi_abridge_core_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeRemoteHost_lift,
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func cancel()  {try! rustCall() {
+    uniffi_abridge_core_fn_method_remotepairing_cancel(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+open func finish()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_abridge_core_fn_method_remotepairing_finish(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_abridge_core_rust_future_poll_void,
+            completeFunc: ffi_abridge_core_rust_future_complete_void,
+            freeFunc: ffi_abridge_core_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeCoreError_lift
+        )
+}
+    
+open func snapshot() -> RemotePairingStatus  {
+    return try!  FfiConverterTypeRemotePairingStatus_lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_remotepairing_snapshot(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRemotePairing: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = RemotePairing
+
+    public static func lift(_ handle: UInt64) throws -> RemotePairing {
+        return RemotePairing(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: RemotePairing) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemotePairing {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: RemotePairing, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemotePairing_lift(_ handle: UInt64) throws -> RemotePairing {
+    return try FfiConverterTypeRemotePairing.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemotePairing_lower(_ value: RemotePairing) -> UInt64 {
+    return FfiConverterTypeRemotePairing.lower(value)
+}
+
+
+
 
 
 
 public protocol ServerHandleProtocol: AnyObject, Sendable {
     
+    func beginRemotePairing() throws  -> RemotePairing
+    
     func clearUsageAuditEntries() 
+    
+    /**
+     * Explicit opt-in only after local startup. Network errors do not take down localhost.
+     */
+    func enableRemote(host: RemoteHost?, peers: [RemotePeer]) throws 
     
     /**
      * Live sync status of each mail account; every configured account reports `offline` while the server is
@@ -543,6 +747,8 @@ public protocol ServerHandleProtocol: AnyObject, Sendable {
     func recentClientHandshakes()  -> [ClientHandshake]
     
     func recordApiKeyRotation(success: Bool) 
+    
+    func remoteStatus()  -> RemoteStatus?
     
     func setUsageLoggingEnabled(enabled: Bool) 
     
@@ -610,9 +816,29 @@ open class ServerHandle: ServerHandleProtocol, @unchecked Sendable {
     
 
     
+open func beginRemotePairing()throws  -> RemotePairing  {
+    return try  FfiConverterTypeRemotePairing_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_abridge_core_fn_method_serverhandle_begin_remote_pairing(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
 open func clearUsageAuditEntries()  {try! rustCall() {
     uniffi_abridge_core_fn_method_serverhandle_clear_usage_audit_entries(
             self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+    /**
+     * Explicit opt-in only after local startup. Network errors do not take down localhost.
+     */
+open func enableRemote(host: RemoteHost?, peers: [RemotePeer])throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_abridge_core_fn_method_serverhandle_enable_remote(
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeRemoteHost.lower(host),
+        FfiConverterSequenceTypeRemotePeer.lower(peers),$0
     )
 }
 }
@@ -646,6 +872,14 @@ open func recordApiKeyRotation(success: Bool)  {try! rustCall() {
         FfiConverterBool.lower(success),$0
     )
 }
+}
+    
+open func remoteStatus() -> RemoteStatus?  {
+    return try!  FfiConverterOptionTypeRemoteStatus.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_serverhandle_remote_status(
+            self.uniffiCloneHandle(),$0
+    )
+})
 }
     
 open func setUsageLoggingEnabled(enabled: Bool)  {try! rustCall() {
@@ -1539,6 +1773,172 @@ public func FfiConverterTypeProviderStatus_lower(_ value: ProviderStatus) -> Rus
 }
 
 
+public struct RemoteHost: Equatable, Hashable {
+    public var secret: RemoteSecret
+    public var regionId: Int64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(secret: RemoteSecret, regionId: Int64) {
+        self.secret = secret
+        self.regionId = regionId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RemoteHost: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRemoteHost: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemoteHost {
+        return
+            try RemoteHost(
+                secret: FfiConverterTypeRemoteSecret.read(from: &buf), 
+                regionId: FfiConverterInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RemoteHost, into buf: inout [UInt8]) {
+        FfiConverterTypeRemoteSecret.write(value.secret, into: &buf)
+        FfiConverterInt64.write(value.regionId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemoteHost_lift(_ buf: RustBuffer) throws -> RemoteHost {
+    return try FfiConverterTypeRemoteHost.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemoteHost_lower(_ value: RemoteHost) -> RustBuffer {
+    return FfiConverterTypeRemoteHost.lower(value)
+}
+
+
+public struct RemotePairingStatus: Equatable, Hashable {
+    public var invitation: String?
+    public var peerKey: String?
+    public var failed: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(invitation: String?, peerKey: String?, failed: Bool) {
+        self.invitation = invitation
+        self.peerKey = peerKey
+        self.failed = failed
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RemotePairingStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRemotePairingStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemotePairingStatus {
+        return
+            try RemotePairingStatus(
+                invitation: FfiConverterOptionString.read(from: &buf), 
+                peerKey: FfiConverterOptionString.read(from: &buf), 
+                failed: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RemotePairingStatus, into buf: inout [UInt8]) {
+        FfiConverterOptionString.write(value.invitation, into: &buf)
+        FfiConverterOptionString.write(value.peerKey, into: &buf)
+        FfiConverterBool.write(value.failed, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemotePairingStatus_lift(_ buf: RustBuffer) throws -> RemotePairingStatus {
+    return try FfiConverterTypeRemotePairingStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemotePairingStatus_lower(_ value: RemotePairingStatus) -> RustBuffer {
+    return FfiConverterTypeRemotePairingStatus.lower(value)
+}
+
+
+public struct RemotePeer: Equatable, Hashable {
+    public var peerKey: String
+    public var botId: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(peerKey: String, botId: String) {
+        self.peerKey = peerKey
+        self.botId = botId
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RemotePeer: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRemotePeer: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemotePeer {
+        return
+            try RemotePeer(
+                peerKey: FfiConverterString.read(from: &buf), 
+                botId: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RemotePeer, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.peerKey, into: &buf)
+        FfiConverterString.write(value.botId, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemotePeer_lift(_ buf: RustBuffer) throws -> RemotePeer {
+    return try FfiConverterTypeRemotePeer.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemotePeer_lower(_ value: RemotePeer) -> RustBuffer {
+    return FfiConverterTypeRemotePeer.lower(value)
+}
+
+
 public struct ServerConfig: Equatable, Hashable {
     public var host: String
     public var port: UInt16
@@ -2165,6 +2565,80 @@ public func FfiConverterTypeMailSmtpSecurity_lower(_ value: MailSmtpSecurity) ->
 }
 
 
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+
+public enum RemoteStatus: Equatable, Hashable {
+    
+    case starting
+    case ready
+    case unavailable
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RemoteStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRemoteStatus: FfiConverterRustBuffer {
+    typealias SwiftType = RemoteStatus
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemoteStatus {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .starting
+        
+        case 2: return .ready
+        
+        case 3: return .unavailable
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RemoteStatus, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .starting:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(2))
+        
+        
+        case .unavailable:
+            writeInt(&buf, Int32(3))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemoteStatus_lift(_ buf: RustBuffer) throws -> RemoteStatus {
+    return try FfiConverterTypeRemoteStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemoteStatus_lower(_ value: RemoteStatus) -> RustBuffer {
+    return FfiConverterTypeRemoteStatus.lower(value)
+}
+
+
 
 
 
@@ -2343,6 +2817,54 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRemoteHost: FfiConverterRustBuffer {
+    typealias SwiftType = RemoteHost?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRemoteHost.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRemoteHost.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRemoteStatus: FfiConverterRustBuffer {
+    typealias SwiftType = RemoteStatus?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRemoteStatus.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRemoteStatus.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -2575,6 +3097,31 @@ fileprivate struct FfiConverterSequenceTypeProviderStatus: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRemotePeer: FfiConverterRustBuffer {
+    typealias SwiftType = [RemotePeer]
+
+    public static func write(_ value: [RemotePeer], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRemotePeer.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RemotePeer] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RemotePeer]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRemotePeer.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeSettingsCapabilityDefinition: FfiConverterRustBuffer {
     typealias SwiftType = [SettingsCapabilityDefinition]
 
@@ -2691,6 +3238,98 @@ public func FfiConverterTypeMailSecret_lower(_ value: MailSecret) -> RustBuffer 
     return FfiConverterTypeMailSecret.lower(value)
 }
 
+
+
+/**
+ * Typealias from the type name used in the UDL file to the builtin type.  This
+ * is needed because the UDL type name is used in function/method signatures.
+ */
+public typealias RemoteSecret = Data
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRemoteSecret: FfiConverter {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RemoteSecret {
+        return try FfiConverterData.read(from: &buf)
+    }
+
+    public static func write(_ value: RemoteSecret, into buf: inout [UInt8]) {
+        return FfiConverterData.write(value, into: &buf)
+    }
+
+    public static func lift(_ value: RustBuffer) throws -> RemoteSecret {
+        return try FfiConverterData.lift(value)
+    }
+
+    public static func lower(_ value: RemoteSecret) -> RustBuffer {
+        return FfiConverterData.lower(value)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemoteSecret_lift(_ value: RustBuffer) throws -> RemoteSecret {
+    return try FfiConverterTypeRemoteSecret.lift(value)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRemoteSecret_lower(_ value: RemoteSecret) -> RustBuffer {
+    return FfiConverterTypeRemoteSecret.lower(value)
+}
+
+private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0
+private let UNIFFI_RUST_FUTURE_POLL_WAKE: Int8 = 1
+
+fileprivate let uniffiContinuationHandleMap = UniffiHandleMap<UnsafeContinuation<Int8, Never>>()
+
+fileprivate func uniffiRustCallAsync<F, T>(
+    rustFutureFunc: () -> UInt64,
+    pollFunc: (UInt64, @escaping UniffiRustFutureContinuationCallback, UInt64) -> (),
+    completeFunc: (UInt64, UnsafeMutablePointer<RustCallStatus>) -> F,
+    freeFunc: (UInt64) -> (),
+    liftFunc: (F) throws -> T,
+    errorHandler: ((RustBuffer) throws -> Swift.Error)?
+) async throws -> T {
+    // Make sure to call the ensure init function since future creation doesn't have a
+    // RustCallStatus param, so doesn't use makeRustCall()
+    uniffiEnsureAbridgeCoreInitialized()
+    let rustFuture = rustFutureFunc()
+    defer {
+        freeFunc(rustFuture)
+    }
+    var pollResult: Int8;
+    repeat {
+        pollResult = await withUnsafeContinuation {
+            pollFunc(
+                rustFuture,
+                { handle, pollResult in
+                    uniffiFutureContinuationCallback(handle: handle, pollResult: pollResult)
+                },
+                uniffiContinuationHandleMap.insert(obj: $0)
+            )
+        }
+    } while pollResult != UNIFFI_RUST_FUTURE_POLL_READY
+
+    return try liftFunc(makeRustCall(
+        { completeFunc(rustFuture, $0) },
+        errorHandler: errorHandler
+    ))
+}
+
+// Callback handlers for an async calls.  These are invoked by Rust when the future is ready.  They
+// lift the return value or error and resume the suspended function.
+fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: Int8) {
+    if let continuation = try? uniffiContinuationHandleMap.remove(handle: handle) {
+        continuation.resume(returning: pollResult)
+    } else {
+        print("uniffiFutureContinuationCallback invalid handle")
+    }
+}
 public func createServer(config: ServerConfig, provider: ProviderBridge)throws  -> ServerHandle  {
     return try  FfiConverterTypeServerHandle_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
     uniffi_abridge_core_fn_func_create_server(
@@ -2819,7 +3458,25 @@ private let initializationResult: InitializationResult = {
     if (uniffi_abridge_core_checksum_func_list_bot_tools() != 49981) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_abridge_core_checksum_method_remotepairing_approve() != 13933) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_remotepairing_cancel() != 15151) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_remotepairing_finish() != 13485) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_remotepairing_snapshot() != 45005) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_serverhandle_begin_remote_pairing() != 21650) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_abridge_core_checksum_method_serverhandle_clear_usage_audit_entries() != 57789) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_serverhandle_enable_remote() != 39914) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_mail_account_statuses() != 57282) {
@@ -2829,6 +3486,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_record_api_key_rotation() != 1243) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_serverhandle_remote_status() != 32720) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_set_usage_logging_enabled() != 25292) {

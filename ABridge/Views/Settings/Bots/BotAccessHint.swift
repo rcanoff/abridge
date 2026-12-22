@@ -124,7 +124,8 @@ enum BotAccessGate: Hashable {
             "To create, edit or delete notes, ABridge also needs permission to control Notes. "
                 + "Reading notes doesn’t need Automation."
         case .experimental:
-            "Choose the folders ABridge can use. Sending messages or changing notes also needs Automation."
+            "Show Notes and Messages permissions and the Remote Access option in MCP Server. "
+                + "Remote Access stays off until you enable it separately."
         }
     }
 

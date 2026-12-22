@@ -5,12 +5,15 @@ struct ServerLaunchRequest: Equatable {
     let bots: [BotAccess]
     let accounts: [MailAccount]
     var logging: Bool
+    var remote: RemoteAccess?
 }
 
 protocol ServerServing: Sendable {
     func refreshStatus() async -> ServerRunState
     func start(host: String, request: ServerLaunchRequest) async throws
     func stop() async throws
+    func remoteStatus() async -> RemoteStatus?
+    func beginRemotePairing() async throws -> RemotePairing
     func setUsageLoggingEnabled(_ enabled: Bool) async
     func usageLoggingEnabled() async -> Bool
     func usageAuditEntries() async -> [UsageAuditEntry]

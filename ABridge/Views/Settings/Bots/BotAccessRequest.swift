@@ -79,6 +79,10 @@ struct BotAccessRequest: View {
 
     private var message: String {
         var text = gate.explanation
+        if gate == .experimental, allowed {
+            text = "Turning this off hides Notes and Messages and disconnects all remote devices. "
+                + "Pairings are saved, but you’ll need to turn Remote Access back on separately."
+        }
         text += allowed
             ? "\n\nRemoving access blocks the affected tools for every bot. Their saved choices stay in place."
             : "\n\nThis applies to ABridge on this Mac. It doesn’t select tools for any bot."

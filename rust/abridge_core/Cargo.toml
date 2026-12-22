@@ -1,7 +1,7 @@
 [package]
 name = "abridge_core"
-edition = "2024"
-rust-version = "1.89"
+edition.workspace = true
+rust-version.workspace = true
 
 [lib]
 crate-type = ["lib", "staticlib"]
@@ -33,10 +33,15 @@ lopdf = { version = "=0.45.0", default-features = false }
 abridge_mail_content = { path = "../abridge_mail_content" }
 abridge_mail_net = { path = "../abridge_mail_net" }
 abridge_mail_store = { path = "../abridge_mail_store" }
+abridge-remote = { path = "../abridge_remote", default-features = false }
+tailcat-rust.workspace = true
+getrandom = "0.4"
+hex = "0.4"
 zeroize = "1.9.2"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+tokio = { version = "1", features = ["test-util"] }
 
 [build-dependencies]
 uniffi = { version = "0.31", features = ["build"] }

@@ -9,6 +9,8 @@ XCFRAMEWORK_DIR="$OUTPUT_DIR/abridge_core.xcframework"
 cd "$SCRIPT_DIR"
 
 TARGET="aarch64-apple-darwin"
+# Match project.yml so AWS-LC and other native dependencies don't target the build host's newer OS.
+export MACOSX_DEPLOYMENT_TARGET=26.0
 RELEASE_DIR="target/$TARGET/release"
 ARM64_LIB="$RELEASE_DIR/libabridge_core.a"
 

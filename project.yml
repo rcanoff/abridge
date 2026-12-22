@@ -26,6 +26,10 @@ targets:
       - path: ABridge
         excludes:
           - AGENTS.md
+          - Resources/Tailcat
+      - path: ABridge/Resources/Tailcat
+        type: folder
+        buildPhase: resources
     dependencies:
       - framework: ABridgeCore/abridge_core.xcframework
         embed: false
