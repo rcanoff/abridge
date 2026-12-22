@@ -79,9 +79,9 @@ struct SettingsWindowView: View {
             }
             .frame(width: 680, height: 530)
         }
-        .alert("Couldn’t update the bot", isPresented: Binding(
+        .alert(workspace.error?.title ?? "", isPresented: Binding(
             get: { workspace.error != nil }, set: { if !$0 { workspace.error = nil } }
-        )) { Button("OK") {} } message: { Text(workspace.error ?? "") }
+        )) { Button("OK") {} } message: { Text(workspace.error?.message ?? "") }
         .onChange(of: settingsStore.usageAuditEntries, initial: true) { _, entries in
             workspace.activity.update(entries)
         }
@@ -113,6 +113,15 @@ struct SettingsWindowView: View {
     @ViewBuilder private func modal(_ dialog: BotDialog) -> some View {
         if case .add = dialog {
             BotIdentityForm(context: context)
+        } else if case let .deleteBot(bot) = dialog {
+            SettingsConfirmation(
+                context: context, title: "Delete bot “\(bot.name)”?",
+                message: "This permanently deletes the bot and its permissions. "
+                    + "Any client using its token will lose access immediately.",
+                button: "Delete bot"
+            ) {
+                try await context.delete(bot)
+            }
         } else if case let .mailAccount(account) = dialog {
             MailAccountEditor(context: context, store: mailAccountsStore, account: account)
         } else if case let .removeMailAccount(account) = dialog {
@@ -124,7 +133,7 @@ struct SettingsWindowView: View {
 
     @ViewBuilder private func botModal(_ dialog: BotDialog, for bot: BotProfile) -> some View {
         switch dialog {
-        case .add, .mailAccount, .removeMailAccount: EmptyView()
+        case .add, .deleteBot, .mailAccount, .removeMailAccount: EmptyView()
         case .rename: BotIdentityForm(context: context, source: bot, rename: true)
         case .duplicate: BotIdentityForm(context: context, source: bot)
         case let .confirm(action): BotConfirmation(context: context, bot: bot, action: action)
@@ -163,6 +172,7 @@ struct SettingsWindowView: View {
                 } actions: {
                     Button("Add bot") { workspace.dialog = .add }.buttonStyle(BotButtonStyle(primary: true))
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         case .permissions:
             BotMacAccess(context: context)

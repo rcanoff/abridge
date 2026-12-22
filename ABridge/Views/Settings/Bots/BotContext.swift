@@ -13,6 +13,7 @@ enum BotAction {
 enum BotDialog {
     case add, rename, duplicate
     case confirm(BotAction)
+    case deleteBot(BotProfile)
     case mailAccount(MailAccount?)
     case removeMailAccount(MailAccount)
     case editor(ProviderPermissionKind)
@@ -25,7 +26,7 @@ final class BotWorkspace {
     var selectedID: String?
     var tab = BotTab.permissions
     var dialog: BotDialog?
-    var error: String?
+    var error: (title: String, message: String)?
     var showingDiagnostics = false
     var connecting = false
     let activity = BotActivity()
@@ -88,15 +89,35 @@ struct BotContext {
         workspace.dialog = nil
     }
 
+    func create(name: String, client: String, copying source: BotProfile?) async throws {
+        let bot = try BotStore.newProfile(name: name, client: client, copying: source)
+        try await settings.saveBots(profiles + [bot])
+        record(bot, event: source == nil ? "Bot created" : "Permissions copied", detail: "")
+        choose(bot)
+    }
+
     func save(_ bot: BotProfile, event: String) async throws {
-        var profiles = profiles
-        if let index = profiles.firstIndex(where: { $0.id == bot.id }) {
-            profiles[index] = bot
-        } else {
-            profiles.append(bot)
-        }
-        try await settings.saveBots(profiles)
+        // An edit that finishes after deletion must never reinsert the old token.
+        guard let index = profiles.firstIndex(where: { $0.id == bot.id }) else { throw BotStoreError.invalidProfile }
+        var updated = profiles
+        updated[index] = bot
+        try await settings.saveBots(updated)
         record(bot, event: event, detail: "")
+    }
+
+    func delete(_ bot: BotProfile) async throws {
+        guard let index = profiles.firstIndex(where: { $0.id == bot.id }) else { return }
+        var remaining = profiles
+        remaining.remove(at: index)
+        do {
+            try await settings.saveBots(remaining)
+        } catch let error as ServerOperationError {
+            // The profile is already gone. Report the restart failure instead of offering deletion again.
+            workspace.error = ("Bot deleted, but the server couldn’t restart", error.message)
+        }
+        workspace.selectedID = remaining.indices.contains(index) ? remaining[index].id : remaining.last?.id
+        workspace.tab = .permissions
+        record(bot, event: "Bot deleted", detail: "")
     }
 
     func record(_ bot: BotProfile, event: String, detail: String) {
@@ -124,7 +145,7 @@ struct BotContext {
             do {
                 try await save(updated, event: event)
             } catch {
-                workspace.error = error.localizedDescription
+                workspace.error = ("Couldn’t update the bot", error.localizedDescription)
             }
         }
     }

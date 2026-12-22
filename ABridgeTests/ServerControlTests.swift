@@ -5,6 +5,81 @@ import Testing
 @Suite("Native server controls")
 @MainActor
 struct ServerControlTests {
+    @Test(arguments: [false, true])
+    func deletingABotRemovesOnlyItsCredentialsAndCannotBeUndoneByAStaleEdit(revoked: Bool) async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let appSettings = AppSettings(defaults: defaults)
+        let storage = MockBearerTokenStore()
+        let bots = BotStore(settings: appSettings, calendars: nil, storage: storage)
+        let mock = MockServerService()
+        let settings = TestStores.settingsStore(
+            appSettings: appSettings, serverStore: ServerStore(serverService: mock), bots: bots
+        )
+        let context = BotContext(
+            settings: settings, app: TestStores.appStore(),
+            calendars: CalendarSharingStore(defaults: defaults) { _ in [] }, workspace: BotWorkspace()
+        )
+        let first = try BotStore.newProfile(name: "First", client: "omp")
+        var target = TestStores.bot(.mapkit, ["mapkit_search_places"])
+        if revoked { target.token = nil }
+        let last = try BotStore.newProfile(name: "Last", client: "omp")
+        try bots.replace([first, target, last])
+        await settings.applyMCPEnabledChange(true)
+        context.choose(target, tab: .token)
+        #expect(await mock.activeBots.contains { $0.botId == target.id } == !revoked)
+
+        try await context.delete(target)
+        #expect(context.selected?.id == last.id)
+        #expect(context.workspace.tab == .permissions)
+        #expect(await mock.activeBots.map(\.botId) == [first.id, last.id])
+        await #expect(throws: BotStoreError.invalidProfile) { try await context.save(target, event: "Stale edit") }
+        #expect(BotStore(settings: appSettings, calendars: nil, storage: storage).profiles == [first, last])
+
+        try await context.delete(last)
+        #expect(context.selected?.id == first.id)
+        #expect(await mock.activeBots.first?.bearerToken == first.token)
+        try await context.delete(first)
+        #expect(context.selected == nil)
+        #expect(context.workspace.selectedID == nil)
+        #expect(await mock.activeBots.isEmpty)
+        #expect(BotStore(settings: appSettings, calendars: nil, storage: storage).profiles.isEmpty)
+    }
+
+    @Test(arguments: [false, true])
+    func deletionDistinguishesAStorageFailureFromAFailedRestart(writeFails: Bool) async throws {
+        let suite = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let mock = MockServerService()
+        let target = try BotStore.newProfile(name: "Temporary", client: "dot")
+        let survivor = try BotStore.newProfile(name: "Keep", client: "omp")
+        let bots = BotStore(profiles: [target, survivor])
+        let settings = TestStores.settingsStore(
+            appSettings: AppSettings(defaults: defaults), serverStore: ServerStore(serverService: mock), bots: bots
+        )
+        let context = BotContext(
+            settings: settings, app: TestStores.appStore(),
+            calendars: CalendarSharingStore(defaults: defaults) { _ in [] }, workspace: BotWorkspace()
+        )
+        await settings.applyMCPEnabledChange(true)
+        context.choose(target)
+        if writeFails {
+            bots.useStorage(UnwritableBotStorage())
+            await #expect(throws: BotStoreError.saveFailed) { try await context.delete(target) }
+            #expect(context.selected == target)
+            #expect(bots.profiles == [target, survivor])
+        } else {
+            await mock.setStartError(ServerOperationError(message: "Port in use"))
+            try await context.delete(target)
+            #expect(context.selected == survivor)
+            #expect(bots.profiles == [survivor])
+            #expect(context.workspace.error?.message == "Port in use")
+        }
+        #expect(await mock.activeBots.isEmpty)
+    }
+
     @Test
     func revocationWinsWhileTheFirstBindIsSuspended() async throws {
         let mock = MockServerService()
