@@ -182,7 +182,7 @@ ABridge/
 - macOS 26+
 - Xcode 26+
 - Swift 6.0+ (project `SWIFT_VERSION` in `project.yml`)
-- Rust 1.89+ (edition 2024)
+- Stable Rust 1.100.1+ (edition 2024)
 - `just` (recommended task runner)
 
 ```sh
@@ -197,12 +197,12 @@ rustup target add aarch64-apple-darwin
 
 ```toml
 [workspace]
-members = ["abridge_core"]
+members = ["abridge_core", "abridge_mail_content", "abridge_mail_net", "abridge_mail_store", "abridge_remote"]
 resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100.1"
 ```
 
 `rust/abridge_core/Cargo.toml`:
@@ -211,8 +211,8 @@ rust-version = "1.89"
 [package]
 name = "abridge_core"
 version = "0.1.0"
-edition = "2024"
-rust-version = "1.89"
+edition.workspace = true
+rust-version.workspace = true
 
 [lib]
 crate-type = ["lib", "staticlib"]
@@ -1077,7 +1077,7 @@ Never discard the Rust error class at the Swift boundary. Translate it once, cen
 | Rule | Value |
 |------|-------|
 | Edition | 2024 |
-| MSRV | 1.89 |
+| MSRV | 1.100.1 |
 | UniFFI | 0.31 |
 | Formatting | `rustfmt.toml`: 120 cols, 2-space indent |
 | Lint | `cargo clippy -- -D warnings` |

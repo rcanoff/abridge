@@ -1,10 +1,13 @@
 [workspace]
-members = ["abridge_core", "abridge_mail_content", "abridge_mail_net", "abridge_mail_store"]
+members = ["abridge_core", "abridge_mail_content", "abridge_mail_net", "abridge_mail_store", "abridge_remote"]
 resolver = "2"
 
 [workspace.package]
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.100.1"
+
+[workspace.dependencies]
+tailcat-rust = "0.1.0"
 
 [profile.release]
 lto = true

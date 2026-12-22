@@ -27,6 +27,7 @@ enum BotStoreError: LocalizedError, Equatable {
 @MainActor
 final class BotStore {
     private(set) var profiles: [BotProfile] = []
+    private(set) var remote: RemoteAccess?
     private(set) var loadError: String?
 
     @ObservationIgnored private var storage: (any BearerTokenPersisting)?
@@ -41,11 +42,12 @@ final class BotStore {
                 let grants = BotPolicy.migratedGrants(settings: settings, calendars: calendars)
                 try replace([BotProfile(name: "Default", client: "custom", token: raw, permissions: grants)])
             } else {
-                let record = try BotRecord.decode(raw, accounts: settings.mailAccounts)
-                if record.migrated {
+                let (record, migrated) = try BotRecord.decode(raw, accounts: settings.mailAccounts)
+                if migrated {
                     try replace(record.profiles)
                 } else {
                     profiles = record.profiles
+                    remote = record.remote?.confirmed
                 }
             }
         } catch {
@@ -58,8 +60,26 @@ final class BotStore {
     }
 
     func replace(_ profiles: [BotProfile]) throws {
+        let kept = remote?.retainingDevices(from: self.profiles, in: profiles)
+        try persist(profiles, remote: kept)
+    }
+
+    func addRemoteDevice(_ device: RemoteDevice, host: RemoteHost, pending: Bool = false) throws {
+        if let remote, remote.host != host { throw BotStoreError.invalidProfile }
+        var updated = RemoteAccess(host: host, devices: (remote?.devices ?? []) + [device])
+        if pending { updated.pendingPeer = device.id }
+        try persist(profiles, remote: updated)
+    }
+
+    func removeRemoteDevice(_ device: RemoteDevice) throws {
+        guard var updated = remote, updated.devices.contains(device) else { throw BotStoreError.invalidProfile }
+        updated.devices.removeAll { $0.id == device.id }
+        try persist(profiles, remote: updated.devices.isEmpty ? nil : updated)
+    }
+
+    private func persist(_ profiles: [BotProfile], remote: RemoteAccess?) throws {
         guard loadError == nil else { throw BotStoreError.unavailable }
-        let record = try BotRecord(validating: profiles, previous: self.profiles)
+        let record = try BotRecord(validating: profiles, previous: self.profiles, remote: remote)
         if let storage {
             verifyStorage(storage)
             guard loadError == nil else { throw BotStoreError.unavailable }
@@ -72,6 +92,7 @@ final class BotStore {
             }
         }
         self.profiles = record.profiles
+        self.remote = record.remote?.confirmed
     }
 
     func removeMailAccess(for identifier: String) throws {
@@ -104,6 +125,7 @@ final class BotStore {
             // A read failure is not an empty store.
         }
         profiles = []
+        remote = nil
         lastRecord = nil
         loadError = BotStoreError.unavailable.localizedDescription
     }

@@ -153,8 +153,15 @@ struct BotConfirmation: View {
         }
     }
 
+    private var confirmationMessage: String {
+        guard action == .regenerate || action == .revoke,
+              context.settings.remoteDevices.contains(where: { $0.botID == bot.id })
+        else { return labels.message }
+        return labels.message + " Remote devices paired to this bot will need to pair again."
+    }
+
     var body: some View {
-        SettingsConfirmation(context: context, title: "\(labels.title) \(bot.name)?", message: labels.message,
+        SettingsConfirmation(context: context, title: "\(labels.title) \(bot.name)?", message: confirmationMessage,
                              button: labels.button, destructive: action != .issue)
         {
             var updated = bot

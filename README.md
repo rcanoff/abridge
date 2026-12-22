@@ -53,7 +53,7 @@ Both options install the same signed and notarized app. Manage automatic updates
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
 5. Reconnect your agent, then choose **Continue** to check for a new connection using that bot’s token. Open the bot’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
 
-Upgrading? ABridge keeps your previous key and access in **Default**. Clients sharing that key still share the same bot. For separate access, create one bot per client and update its connection. **Duplicate** copies permissions but generates a different token. Renaming a bot keeps its token. **Regenerate** replaces just its token; **Revoke access** disables it until you issue a new one.
+Upgrading? ABridge keeps your previous key and access in **Default**. Clients sharing that key still share the same bot. For separate access, create one bot per client and update its connection. **Duplicate** copies permissions but generates a different token. Renaming a bot keeps its token. **Regenerate** replaces its token and forgets its paired devices. **Revoke access** forgets those devices and disables the bot until you issue a new token.
 
 To permanently remove a bot and its permissions, select it and choose **Bot actions (…) → Delete bot…**. Once you confirm, clients using its token lose access immediately. Other bots keep their permissions and tokens.
 
@@ -89,9 +89,42 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
+### Connect Grok Bot (experimental)
+
+Grok Bot runs on a cloud computer, not on the Mac that runs ABridge. **Every Bot on your Grok account can use the current and future permissions you grant this connection.** If you need access limited to one Grok Bot, do not pair. No public server, ZIP upload, GitHub login or Rust installation is needed.
+
+1. In ABridge, create a bot with just the permissions you want to share. Turn on **macOS Access → Experimental features**. In **MCP Server**, enable or resume the server, turn on **Allow remote access** and wait for **Listening for paired devices**.
+2. Choose **Open Grok Bot**, then review and send the setup prompt. If you have no primary Bot or the message box is not empty, use **Copy Setup Prompt** and paste it into a new message. The [setup skill](skills/abridge-setup/SKILL.md) installs a verified Linux connector on the Bot computer.
+3. When Grok shows **Open secure form**, choose **Pair Device** on the Mac. Name the device, choose the bot and use **Copy Invitation**. Paste only into Grok’s masked `ABRIDGE_INVITATION` field, never an ordinary message. The invitation expires in five minutes. Grok may retain the expired value in its vault.
+4. Compare the 16-character fingerprint Grok shows with the Mac’s. Reject any mismatch. After approval, Grok can register the Command connector. In a new message ask it to call only `abridge_get_skill_guide` to verify access.
+
+Keep ABridge running on the Mac. To disconnect all Grok Bots, **Revoke** the device in ABridge before removing the connector from Grok. Removing a plugin alone does not revoke a key on the Bot computer.
+
+### Connect from another machine (experimental)
+
+Use this when the agent can run a local **stdio MCP** command on macOS or Linux. It does not create a public HTTPS URL. Leave ABridge running on the server Mac; no Tailscale account, port forwarding or ABridge-hosted service is needed.
+
+1. On the server Mac, create a bot with just the permissions this device needs. Enable **macOS Access → Experimental features**, then **MCP Server → Allow remote access**. Choose **Pair Device**.
+2. On the agent machine, build the connector from this checkout with stable Rust 1.100.1 or later and a native C toolchain: `cargo install --locked --path rust/abridge_remote`. Run `abridge-connect pair` and paste the private invitation at its prompt. Transfer it securely, never in a command, chat or log. It is single-use and expires within five minutes.
+3. Give the device a name and choose its bot on the Mac. Compare all 16 fingerprint characters with the connector’s terminal before choosing **Approve**. Reject any unexpected request.
+4. Configure the agent’s MCP server with `abridge-connect` as the command and `stdio` as its only argument. For example:
+
+```json
+{ "mcpServers": { "abridge": { "command": "abridge-connect", "args": ["stdio"] } } }
+```
+
+One connector can use a profile at a time. For separate agents or Macs, give each profile a name: `abridge-connect pair work` and `abridge-connect stdio work`. Profiles in `~/.abridge-connect/` contain private keys. Protect them like passwords. Anyone who can read a profile can use its bot’s current and future permissions. **Revoke** the device on the server Mac before deleting its `.key` file.
+
+For a machine that supports secure environment injection, a secret manager can provide the five-minute invitation as `ABRIDGE_INVITATION` to `abridge-connect pair --from-env work`. The flag is explicit: ordinary pairing reads the private prompt or stdin, and `stdio` never reads the invitation. Do not put its value in shell history or in the persistent MCP configuration.
+
+Pausing the server or turning off Remote Access disconnects devices but keeps pairings. Turning off Experimental features also turns off Remote Access; re-enable it separately. Changing pairings restarts the server, so reconnect existing clients if needed.
+
+Remote Access uses [tailcat-rust](https://crates.io/crates/tailcat-rust) and the public Tailcat relay map. Pairing uses an encrypted relay connection; normal requests can switch to direct UDP. Relays can see connection metadata, not tool contents. Paired machines can learn each other’s network addresses. If a call is interrupted, check its outcome before retrying a change or send.
+
 ## Privacy and permissions
 
-- **Local server.** ABridge listens only on `127.0.0.1` and requires a bearer token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
+- **Local server.** HTTP stays on `127.0.0.1`. MCP requests over HTTP require a bearer token. Optional Remote Access uses a separate encrypted connection tied to the approved device and bot. It does not share the HTTP token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
+- **Grok Bot.** Your account’s cloud computer stores the paired device key. The Mac’s HTTP bearer token stays on the Mac. Authorized requests and their results are handled by Grok and may include personal data. [Grok’s shared computer](https://docs.grok.com/grok-bot/computer-and-apps) is not a security boundary between Bots. ABridge does not operate a service that receives your tool traffic.
 - **macOS Access** authorizes ABridge on this Mac, not individual bots. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
 - **Your choice of tools.** A bot’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every bot.
 - **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in bot permissions, presets, and Test access. Choose only the data folder for each app you want to use. **Allowed → Forget Folder** stops ABridge from using that folder until you choose it again, even if macOS still allows access. If you previously granted Full Disk Access, remove it in System Settings → Privacy & Security, quit and reopen ABridge, then choose the folders. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
@@ -246,3 +279,5 @@ Report vulnerabilities privately. See [SECURITY.md](SECURITY.md).
 ## License
 
 Copyright © 2026 Roberto Canoff. Licensed under the [Apache License 2.0](LICENSE.md).
+
+Remote Access includes [tailcat-rust and its third-party notices](ABridge/Resources/Tailcat/). Include these notices when redistributing the connector.

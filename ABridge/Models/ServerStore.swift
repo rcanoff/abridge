@@ -45,9 +45,12 @@ final class ServerStore {
         bots: [BotAccess],
         mailAccounts: [MailAccount] = [],
         usageLoggingEnabled: Bool = true,
+        remote: RemoteAccess? = nil,
         forceRestart: Bool = false
     ) async {
-        let launch = ServerLaunchRequest(port: port, bots: bots, accounts: mailAccounts, logging: usageLoggingEnabled)
+        let launch = ServerLaunchRequest(
+            port: port, bots: bots, accounts: mailAccounts, logging: usageLoggingEnabled, remote: remote
+        )
         if !forceRestart, desired == launch, runState == .running || isStarting {
             await worker?.value
             return
@@ -132,6 +135,24 @@ final class ServerStore {
         let message = (error as? ServerOperationError)?.message ?? error.localizedDescription
         runState = .error(message)
         lastError = message
+    }
+
+    func remoteStatus() async -> RemoteStatus? {
+        guard runState == .running, desired?.remote != nil else { return nil }
+        let revision = generation
+        let status = await serverService.remoteStatus()
+        return revision == generation ? status : nil
+    }
+
+    func beginRemotePairing() async throws -> RemotePairing {
+        guard runState == .running, desired?.remote != nil else { throw RemoteAccessError.unavailable }
+        let revision = generation
+        let session = try await serverService.beginRemotePairing()
+        guard revision == generation, !Task.isCancelled else {
+            session.cancel()
+            throw RemoteAccessError.interrupted
+        }
+        return session
     }
 
     func refreshClients() async {

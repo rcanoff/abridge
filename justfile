@@ -124,6 +124,10 @@ preflight:
 build-rust: _rust-workspace
     cd rust && ./build-macos.sh
 
+# On the agent machine. No Apple frameworks or running ABridge instance required.
+build-connector: _rust-workspace
+    cd rust && cargo build --locked --release -p abridge-remote --bin abridge-connect
+
 test-all:
     just test-swift
     @if [ -f rust/Cargo.toml ]; then just test-rust; fi

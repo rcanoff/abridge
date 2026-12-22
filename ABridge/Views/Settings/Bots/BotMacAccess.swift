@@ -120,7 +120,7 @@ struct BotMacAccess: View {
             VStack(alignment: .leading, spacing: 2) {
                 Text(gate.title).fontWeight(.semibold)
                 Text(gate == .experimental && !context.settings.appSettings.experimentalFeaturesEnabled
-                    ? "Show additional apps and their access requirements in Settings." : gate.explanation)
+                    ? "Show additional app permissions and Remote Access settings." : gate.explanation)
                     .font(.system(size: 12.6))
                     .foregroundStyle(style.secondary)
                     .lineSpacing(2)

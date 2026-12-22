@@ -1,7 +1,7 @@
 name: Release
 
-# Publishes a Developer ID signed, notarized DMG and the Sparkle appcast for a `vX.Y.Z` tag,
-# then updates the cask in rcanoff/homebrew-tap.
+# Publish the signed Mac app, Sparkle appcast and attested Linux connectors together,
+# then update the cask in rcanoff/homebrew-tap.
 #
 # Secrets live in the `release` environment, which is limited to `v*` tags and requires
 # reviewer approval; jobs outside it never receive them.
@@ -20,14 +20,69 @@ on:
       - "v[0-9]+.[0-9]+.[0-9]+"
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release
   cancel-in-progress: false
 
 jobs:
+  connector:
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      attestations: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31
+        with:
+          toolchain: "1.100.1"
+      - run: TZ=UTC cargo test --locked --manifest-path rust/Cargo.toml -p abridge-remote
+      - run: bash scripts/package-connector.sh
+      - id: sign
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: build/connector/*.tar.gz
+          create-storage-record: false
+      - name: Include the signed provenance bundle
+        env:
+          BUNDLE: ${{ steps.sign.outputs.bundle-path }}
+        run: cp "$BUNDLE" "build/connector/abridge-connect-linux-$(uname -m).tar.gz.jsonl"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: connector-${{ matrix.runner }}
+          path: build/connector/
+          if-no-files-found: error
+
+  verify-connector:
+    needs: connector
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: connector-*
+          merge-multiple: true
+          path: build/connector
+      - run: bash scripts/ci/test-connector-install.sh "$GITHUB_REF_NAME"
+
   release:
+    needs: verify-connector
+    permissions:
+      contents: write
     runs-on: macos-26
     environment: release
     # Apple notarization usually takes under a minute but can queue for most of an hour per submission.
@@ -42,10 +97,16 @@ jobs:
 
       - uses: dtolnay/rust-toolchain@master
         with:
-          toolchain: "1.89"
+          toolchain: "1.100.1"
           targets: aarch64-apple-darwin
 
       - uses: extractions/setup-just@v2
+
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          pattern: connector-*
+          merge-multiple: true
+          path: build/connector
 
       - name: Install signing and notarization credentials
         env:
@@ -99,6 +160,7 @@ jobs:
           gh release create "$GITHUB_REF_NAME" \
             "build/release/ABridge-$version.dmg" \
             build/release/appcast.xml \
+            build/connector/abridge-connect-linux-{x86_64,aarch64}.tar.gz{,.jsonl} \
             --title "ABridge $version" \
             --generate-notes \
             --verify-tag
