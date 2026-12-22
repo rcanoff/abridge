@@ -19,7 +19,7 @@ struct ScriptedAppCapabilityGateTests {
     ]
 
     @Test
-    func sendsNothingWithoutFullDiskAccess() {
+    func sendsNothingWithoutFolderAccess() {
         let apps: [(gate: ScriptedAppCapabilityGate, enabled: [String])] = [
             (.notes, notesEnabled),
             (.messages, messagesEnabled),
@@ -28,14 +28,14 @@ struct ScriptedAppCapabilityGateTests {
             #expect(
                 gate.serverCapabilityIDs(
                     enabled: enabled,
-                    fullDiskAccessGranted: false,
+                    folderGranted: false,
                     automationDenied: false
                 ).isEmpty
             )
             #expect(
                 gate.serverCapabilityIDs(
                     enabled: enabled,
-                    fullDiskAccessGranted: false,
+                    folderGranted: false,
                     automationDenied: true
                 ).isEmpty
             )
@@ -43,18 +43,18 @@ struct ScriptedAppCapabilityGateTests {
     }
 
     @Test
-    func sendsReadsAndWritesWhenFullDiskAccessIsGrantedAndAutomationIsNotDenied() {
+    func sendsReadsAndWritesWhenFolderAccessIsGrantedAndAutomationIsNotDenied() {
         #expect(
             ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                 enabled: notesEnabled,
-                fullDiskAccessGranted: true,
+                folderGranted: true,
                 automationDenied: false
             ) == notesEnabled
         )
         #expect(
             ScriptedAppCapabilityGate.messages.serverCapabilityIDs(
                 enabled: messagesEnabled,
-                fullDiskAccessGranted: true,
+                folderGranted: true,
                 automationDenied: false
             ) == messagesEnabled
         )
@@ -65,14 +65,14 @@ struct ScriptedAppCapabilityGateTests {
         #expect(
             ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                 enabled: notesEnabled,
-                fullDiskAccessGranted: true,
+                folderGranted: true,
                 automationDenied: true
             ) == ["notes.read", "notes.search"]
         )
         #expect(
             ScriptedAppCapabilityGate.messages.serverCapabilityIDs(
                 enabled: messagesEnabled,
-                fullDiskAccessGranted: true,
+                folderGranted: true,
                 automationDenied: true
             ) == ["messages.read", "messages.search"]
         )
@@ -84,14 +84,14 @@ struct ScriptedAppCapabilityGateTests {
         #expect(
             ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                 enabled: mixed,
-                fullDiskAccessGranted: true,
+                folderGranted: true,
                 automationDenied: false
             ) == ["notes.delete", "notes.read"]
         )
         #expect(
             ScriptedAppCapabilityGate.messages.serverCapabilityIDs(
                 enabled: mixed,
-                fullDiskAccessGranted: true,
+                folderGranted: true,
                 automationDenied: false
             ) == ["messages.send", "messages.read"]
         )
@@ -107,35 +107,35 @@ struct ScriptedAppCapabilityGateTests {
     }
 
     @Test
-    func checkedAccessBlocksWritesOnlyAfterFullDiskAccessWhenAutomationIsDenied() {
+    func checkedAccessBlocksWritesOnlyAfterFolderAccessWhenAutomationIsDenied() {
         for gate in [ScriptedAppCapabilityGate.notes, .messages] {
             let reads = gate.readCapabilityIDs.sorted()
             let writes = gate.writeCapabilityIDs.sorted()
             #expect(
                 gate.access(
                     for: reads + writes,
-                    fullDiskAccessGranted: false,
+                    folderGranted: false,
                     automationDenied: true
                 ) == ScriptedAppCapabilityAccess(sendsAll: false, blocksWrites: false)
             )
             #expect(
                 gate.access(
                     for: reads,
-                    fullDiskAccessGranted: true,
+                    folderGranted: true,
                     automationDenied: true
                 ) == ScriptedAppCapabilityAccess(sendsAll: true, blocksWrites: false)
             )
             #expect(
                 gate.access(
                     for: writes,
-                    fullDiskAccessGranted: true,
+                    folderGranted: true,
                     automationDenied: true
                 ) == ScriptedAppCapabilityAccess(sendsAll: false, blocksWrites: true)
             )
             #expect(
                 gate.access(
                     for: writes,
-                    fullDiskAccessGranted: true,
+                    folderGranted: true,
                     automationDenied: false
                 ) == ScriptedAppCapabilityAccess(sendsAll: true, blocksWrites: false)
             )
@@ -143,16 +143,16 @@ struct ScriptedAppCapabilityGateTests {
     }
 
     @Test
-    func reconciliationReappliesOnFullDiskAccessChangeAndOnAutomationChangeForWrites() {
-        let allowed = ScriptedAppAccessGrant(fullDiskAccessGranted: true, automationAllowsWrite: true)
-        let automationDenied = ScriptedAppAccessGrant(fullDiskAccessGranted: true, automationAllowsWrite: false)
-        let fullDiskLost = ScriptedAppAccessGrant(fullDiskAccessGranted: false, automationAllowsWrite: true)
+    func reconciliationReappliesOnFolderAccessChangeAndOnAutomationChangeForWrites() {
+        let allowed = ScriptedAppAccessGrant(folderGranted: true, automationAllowsWrite: true)
+        let automationDenied = ScriptedAppAccessGrant(folderGranted: true, automationAllowsWrite: false)
+        let folderLost = ScriptedAppAccessGrant(folderGranted: false, automationAllowsWrite: true)
 
         #expect(ScriptedAppAccessGrantReconciliation.shouldReapply(
-            previous: allowed, current: fullDiskLost, requiresAccess: true, requiresWriteAccess: false
+            previous: allowed, current: folderLost, requiresAccess: true, requiresWriteAccess: false
         ))
         #expect(!ScriptedAppAccessGrantReconciliation.shouldReapply(
-            previous: allowed, current: fullDiskLost, requiresAccess: false, requiresWriteAccess: false
+            previous: allowed, current: folderLost, requiresAccess: false, requiresWriteAccess: false
         ))
         #expect(ScriptedAppAccessGrantReconciliation.shouldReapply(
             previous: allowed, current: automationDenied, requiresAccess: true, requiresWriteAccess: true
@@ -164,7 +164,7 @@ struct ScriptedAppCapabilityGateTests {
 
     @Test
     @MainActor
-    func losingAutomationAndFullDiskAccessRemovesNotesCapabilitiesFromServer() async throws {
+    func losingAutomationAndFolderAccessRemovesNotesCapabilitiesFromServer() async throws {
         try await assertLosingGrantsRemovesCapabilities(app: .notes, priorAutomation: .granted, label: "granted")
         try await assertLosingGrantsRemovesCapabilities(
             app: .notes,
@@ -175,7 +175,7 @@ struct ScriptedAppCapabilityGateTests {
 
     @Test
     @MainActor
-    func losingAutomationAndFullDiskAccessRemovesMessagesCapabilitiesFromServer() async throws {
+    func losingAutomationAndFolderAccessRemovesMessagesCapabilitiesFromServer() async throws {
         try await assertLosingGrantsRemovesCapabilities(app: .messages, priorAutomation: .granted, label: "granted")
         try await assertLosingGrantsRemovesCapabilities(
             app: .messages,
@@ -195,6 +195,43 @@ struct ScriptedAppCapabilityGateTests {
         #expect(Set(sent).isSuperset(of: ScriptedAppCapabilityGate.notes.writeCapabilityIDs))
         #expect(Set(sent).isDisjoint(with: ScriptedAppCapabilityGate.messages.writeCapabilityIDs))
         #expect(Set(sent).isSuperset(of: ScriptedAppCapabilityGate.messages.readCapabilityIDs))
+    }
+
+    @Test
+    @MainActor
+    func losingOneFolderPausesOnlyItsToolsOnTheRunningServer() async throws {
+        let harness = try makeGrantLossHarness(app: .messages, label: "folders", alsoEnableNotes: true)
+        let settings = harness.settingsStore
+        await settings.refreshBotAccess()
+        harness.disk.statuses[.messages] = .notGranted
+        await settings.refreshBotAccess()
+        let notesOnly = await harness.mock.activeBots.flatMap(\.toolNames)
+        #expect(notesOnly.contains("notes_list_notes"))
+        #expect(notesOnly.contains { $0.hasPrefix("messages_") } == false)
+        harness.disk.statuses = [.messages: .granted]
+        await settings.refreshBotAccess()
+        let messagesOnly = await harness.mock.activeBots.flatMap(\.toolNames)
+        #expect(messagesOnly.contains("messages_list_chats"))
+        #expect(messagesOnly.contains("messages_get_attachment") == false)
+        #expect(messagesOnly.contains { $0.hasPrefix("notes_") } == false)
+    }
+
+    @Test
+    @MainActor
+    func forgettingAttachmentsKeepsTextOnlySendsOnTheRunningServer() async throws {
+        let harness = try makeGrantLossHarness(app: .messages, label: "textOnly")
+        let settings = harness.settingsStore
+        var bot = try #require(settings.bots.profiles.first)
+        bot.permissions["messages"] = BotGrant(enabled: true, tools: ["messages_send_message"])
+        try await settings.saveBots([bot])
+        let initial = try #require(await harness.mock.activeBots.first)
+        #expect(initial.canSendMessageFiles)
+
+        harness.disk.forget(.attachments)
+        await settings.refreshBotAccess()
+        let restricted = try #require(await harness.mock.activeBots.first)
+        #expect(restricted.toolNames == ["messages_send_message"])
+        #expect(restricted.canSendMessageFiles == false)
     }
 
     @Test
@@ -286,10 +323,10 @@ private func assertLosingGrantsRemovesCapabilities(
 
     automation.status = priorAutomation
     await harness.settingsStore.refreshBotAccess()
-    harness.disk.status = .notGranted
+    harness.disk.statuses[app == .notes ? .notes : .messages] = .notGranted
     await harness.settingsStore.refreshBotAccess()
-    let afterFullDiskLoss = try await capabilityIDs(of: app, sentBy: harness.mock)
-    #expect(afterFullDiskLoss.isDisjoint(with: reads.union(writes)), "\(label) drops the app's caps")
+    let afterFolderLoss = try await capabilityIDs(of: app, sentBy: harness.mock)
+    #expect(afterFolderLoss.isDisjoint(with: reads.union(writes)), "\(label) drops the app's caps")
 }
 
 @MainActor
@@ -308,8 +345,8 @@ private func makeGrantLossHarness(
     if alsoEnableNotes {
         bot.permissions["notes"] = BotGrant(enabled: true, tools: Set(ProviderPermissionKind.notes.botTools.map(\.id)))
     }
-    let disk = MockFullDiskAccessService()
-    disk.status = .granted
+    let disk = MockFolderAccessService()
+    disk.statuses = [.messages: .granted, .notes: .granted, .attachments: .granted]
     let notes = MockAutomationService()
     notes.status = .granted
     let messages = MockAutomationService()
@@ -318,7 +355,7 @@ private func makeGrantLossHarness(
     let mock = MockServerService()
     let settings = TestStores.settingsStore(
         appSettings: appSettings, serverStore: ServerStore(serverService: mock), bots: BotStore(profiles: [bot]),
-        fullDiskAccessService: disk, notesAutomationService: notes, messagesAutomationService: messages
+        folderAccessService: disk, notesAutomationService: notes, messagesAutomationService: messages
     )
     return GrantLossHarness(
         settingsStore: settings, mock: mock, disk: disk, notes: notes, messages: messages
@@ -329,7 +366,7 @@ private func makeGrantLossHarness(
 private struct GrantLossHarness {
     let settingsStore: SettingsStore
     let mock: MockServerService
-    let disk: MockFullDiskAccessService
+    let disk: MockFolderAccessService
     let notes: MockAutomationService
     let messages: MockAutomationService
 }

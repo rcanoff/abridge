@@ -12,7 +12,7 @@ struct AppStoreMessagesTests {
         messagesAutomation.status = .notDetermined
         messagesAutomation.requestResult = .success(.granted)
         let store = TestStores.appStore(
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
@@ -34,7 +34,7 @@ struct AppStoreMessagesTests {
             MessagesAutomationRequestFailure(message: "Messages did not launch")
         )
         let store = TestStores.appStore(
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: MockAutomationService(),
             messagesAutomationService: messagesAutomation
         )
@@ -47,9 +47,9 @@ struct AppStoreMessagesTests {
 
     @Test
     @MainActor
-    func refreshStatusReadsSharedFullDiskAccessAndEachAppsAutomation() {
-        let fullDiskAccess = MockFullDiskAccessService()
-        fullDiskAccess.status = .granted
+    func refreshStatusChecksEachFolderAndAutomationIndependently() {
+        let folderAccess = MockFolderAccessService()
+        folderAccess.statuses = [.notes: .granted]
         let notesAutomation = MockAutomationService()
         notesAutomation.status = .denied
         let messagesAutomation = MockAutomationService()
@@ -59,14 +59,15 @@ struct AppStoreMessagesTests {
             eventsPermissionService: MockEventsPermissionService(),
             contactsPermissionService: MockContactsPermissionService(),
             locationPermissionService: MockLocationPermissionService(),
-            fullDiskAccessService: fullDiskAccess,
+            folderAccessService: folderAccess,
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
 
         store.refreshStatus()
 
-        #expect(store.fullDiskAccessStatus == .granted)
+        #expect(store.folderAccess[.notes] == .granted)
+        #expect(store.folderAccess[.messages] == .notGranted)
         #expect(store.notesAutomationStatus == .denied)
         #expect(store.messagesAutomationStatus == .granted)
     }
@@ -91,7 +92,7 @@ struct AppStoreMessagesTests {
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
@@ -104,8 +105,8 @@ struct AppStoreMessagesTests {
     @Test
     @MainActor
     func optOutSkipsDiskAndAutomationChecksAndPrompts() async {
-        let disk = MockFullDiskAccessService()
-        disk.status = .granted
+        let disk = MockFolderAccessService()
+        disk.statuses = [.messages: .granted]
         let automation = MockAutomationService()
         automation.status = .granted
         let store = TestStores.appStore(
@@ -113,7 +114,7 @@ struct AppStoreMessagesTests {
             eventsPermissionService: MockEventsPermissionService(),
             contactsPermissionService: MockContactsPermissionService(),
             locationPermissionService: MockLocationPermissionService(),
-            fullDiskAccessService: disk, notesAutomationService: automation, messagesAutomationService: automation,
+            folderAccessService: disk, notesAutomationService: automation, messagesAutomationService: automation,
             experimentalFeaturesEnabled: { false }
         )
         store.refreshStatus()
@@ -121,7 +122,9 @@ struct AppStoreMessagesTests {
         store.refreshNotesStatus()
         await store.requestMessagesAutomationAccess()
         await store.requestNotesAutomationAccess()
-        #expect(store.fullDiskAccessStatus == .unknown)
+        await store.requestFolderAccess(.messages)
+        #expect(store.folderAccess.isEmpty)
+        #expect(disk.requests.isEmpty)
         #expect(store.notesAutomationStatus == .unknown)
         #expect(store.messagesAutomationStatus == .unknown)
         #expect(automation.requestCallCount == 0)

@@ -116,7 +116,9 @@ struct BotPolicyTests {
         bot.permissions["notes"] = BotGrant(enabled: true, tools: ["notes_search_notes", "notes_move_note"])
         grants.messagesAutomationAllowsWrite = true
         #expect(try access(experimental: true).toolNames.isEmpty)
-        grants.fullDiskAccess = true
+        grants.folders[.messages] = .granted
+        #expect(try Set(access(experimental: true).toolNames) == ["messages_list_chats", "messages_send_message"])
+        grants.folders[.notes] = .granted
         #expect(try access().toolNames.isEmpty)
         #expect(try Set(access(experimental: true).toolNames) == [
             "messages_list_chats", "messages_send_message", "notes_search_notes",
@@ -126,6 +128,20 @@ struct BotPolicyTests {
         #expect(try Set(access(experimental: true).toolNames) == [
             "messages_list_chats", "notes_search_notes", "notes_move_note",
         ])
+    }
+
+    @Test
+    mutating func attachmentsRequireBothFoldersButTextDoesNot() throws {
+        bot.permissions["messages"] = BotGrant(enabled: true, tools: [
+            "messages_list_chats", "messages_get_attachment", "messages_send_message",
+        ])
+        grants.folders[.attachments] = .granted
+        #expect(try access(experimental: true).toolNames.isEmpty)
+        grants.folders[.messages] = .granted
+        #expect(try Set(access(experimental: true).toolNames) == ["messages_list_chats", "messages_get_attachment"])
+        grants.folders[.attachments] = .notGranted
+        grants.messagesAutomationAllowsWrite = true
+        #expect(try Set(access(experimental: true).toolNames) == ["messages_list_chats", "messages_send_message"])
     }
 
     @Test

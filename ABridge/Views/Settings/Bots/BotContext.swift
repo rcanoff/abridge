@@ -45,7 +45,8 @@ struct BotContext {
     }
 
     var experimentalGates: [BotAccessGate] {
-        settings.appSettings.experimentalFeaturesEnabled ? [.disk, .messages, .notes] : []
+        guard settings.appSettings.experimentalFeaturesEnabled else { return [] }
+        return [.folder(.messages), .folder(.attachments), .messages, .folder(.notes), .notes]
     }
 
     func applyingPreset(_ permissions: [String: BotGrant], to bot: BotProfile) -> BotProfile {

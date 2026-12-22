@@ -172,10 +172,10 @@ const MESSAGES: &[Part] = tips! {
     participants. `names_note` means contact names were unavailable. Use a phone number or address instead.",
   TOOL_MESSAGES_LIST_MESSAGES => "Pass `chat_name` or `chat_identifier`. A person's direct chats can be combined. \
     The newest page reads oldest first. For the latest incoming photo add \
-    `{\"from_me\":false,\"attachment_kind\":\"photo\",\"file_available\":true,\"limit\":1}`. `total` counts all matches.",
+    `{\"from_me\":false,\"attachment_kind\":\"photo\",\"limit\":1}`. `total` counts all matches.",
   TOOL_MESSAGES_SEARCH_MESSAGES => "Use `query` for message text, optionally narrowed by `chat_name`. Results rank \
     by relevance, not date. Attachment text, tapbacks and unsent messages are not searchable.",
-  TOOL_MESSAGES_GET_ATTACHMENT => "Skip entries marked `file_unavailable`. Use `attachment_identifier` with \
+  TOOL_MESSAGES_GET_ATTACHMENT => "Filter with `file_available: true` or skip entries marked `file_unavailable`. Use `attachment_identifier` with \
     `format: image` to view a photo or `format: original` for a temporary file on the server Mac.",
   TOOL_MESSAGES_SEND_MESSAGE => "Sends immediately. Show the user the recipient, full text and files and get approval \
     first. Use `to` for a new number or address. `chat_name` selects the most recent matching chat for one person. \

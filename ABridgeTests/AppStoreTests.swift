@@ -11,7 +11,7 @@ struct AppStoreTests {
         mock.status = .denied
         let store = TestStores.appStore(
             permissionService: mock,
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: MockAutomationService(),
             messagesAutomationService: MockAutomationService()
         )
@@ -46,7 +46,7 @@ struct AppStoreTests {
         )
         let store = TestStores.appStore(
             permissionService: mock,
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: MockAutomationService(),
             messagesAutomationService: MockAutomationService()
         )
@@ -93,7 +93,7 @@ struct AppStoreTests {
         let service = StaleRemindersPermissionService()
         let store = TestStores.appStore(
             permissionService: service,
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: MockAutomationService(),
             messagesAutomationService: MockAutomationService()
         )
@@ -124,7 +124,7 @@ struct AppStoreTests {
         mock.status = .denied
         let store = TestStores.appStore(
             eventsPermissionService: mock,
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: MockAutomationService(),
             messagesAutomationService: MockAutomationService()
         )

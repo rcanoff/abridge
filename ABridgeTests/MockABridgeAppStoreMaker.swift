@@ -21,7 +21,7 @@ final class MockABridgeAppStoreMaker: ABridgeAppStoreMaking, @unchecked Sendable
         let eventsPermissionService = EventsPermissionService()
         let contactsPermissionService = ContactsPermissionService()
         let locationPermissionService = LocationPermissionService()
-        let fullDiskAccessService = MockFullDiskAccessService()
+        let folderAccessService = MockFolderAccessService()
         let notesAutomationService = Self.grantedAutomation()
         let messagesAutomationService = Self.grantedAutomation()
         let store = TestStores.appStore(
@@ -29,7 +29,7 @@ final class MockABridgeAppStoreMaker: ABridgeAppStoreMaking, @unchecked Sendable
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
             locationPermissionService: locationPermissionService,
-            fullDiskAccessService: fullDiskAccessService,
+            folderAccessService: folderAccessService,
             notesAutomationService: notesAutomationService,
             messagesAutomationService: messagesAutomationService
         )
@@ -40,7 +40,7 @@ final class MockABridgeAppStoreMaker: ABridgeAppStoreMaking, @unchecked Sendable
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
             locationPermissionService: locationPermissionService,
-            fullDiskAccessService: fullDiskAccessService,
+            folderAccessService: folderAccessService,
             notesAutomationService: notesAutomationService,
             messagesAutomationService: messagesAutomationService
         )

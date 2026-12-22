@@ -84,15 +84,15 @@ struct SettingsStoreGatedCapabilitiesTests {
         defaults.set(["messages-send", "notes-read", "mapkit-search"], forKey: "savedCapabilityIDs")
         let appSettings = AppSettings(defaults: defaults)
         appSettings.mcpEnabled = true
-        let disk = MockFullDiskAccessService()
-        disk.status = .granted
+        let disk = MockFolderAccessService()
+        disk.statuses = [.messages: .granted, .notes: .granted]
         let automation = MockAutomationService()
         automation.status = .granted
         let credentials = MockBearerTokenStore(storedToken: "0123456789abcdef0123456789abcdef")
         let settings = TestStores.settingsStore(
             appSettings: appSettings, serverStore: ServerStore(serverService: mock),
             bots: BotStore(settings: appSettings, calendars: nil, storage: credentials),
-            fullDiskAccessService: disk, notesAutomationService: automation, messagesAutomationService: automation
+            folderAccessService: disk, notesAutomationService: automation, messagesAutomationService: automation
         )
         await settings.performLaunchRestoreIfNeeded()
         #expect(await mock.lastEnabledCapabilities == ["mapkit.search"])

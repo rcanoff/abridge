@@ -5,9 +5,7 @@ struct ScriptedAppCapabilityAccess: Equatable {
     var blocksWrites: Bool
 }
 
-/// Which capability IDs of an app without a public framework (Notes, Messages) the server may
-/// receive for a Full Disk Access and Automation pair. Reads open the app's store, so they need
-/// Full Disk Access; writes also require confirmed Automation for the target app.
+/// Reads require the corresponding app’s folder. Mutations also require Automation for that app.
 struct ScriptedAppCapabilityGate {
     let readCapabilityIDs: Set<String>
     let writeCapabilityIDs: Set<String>
@@ -28,10 +26,10 @@ struct ScriptedAppCapabilityGate {
 
     func shouldSend(
         capabilityID: String,
-        fullDiskAccessGranted: Bool,
+        folderGranted: Bool,
         automationDenied: Bool
     ) -> Bool {
-        guard fullDiskAccessGranted else { return false }
+        guard folderGranted else { return false }
         if readCapabilityIDs.contains(capabilityID) {
             return true
         }
@@ -43,13 +41,13 @@ struct ScriptedAppCapabilityGate {
 
     func serverCapabilityIDs(
         enabled: [String],
-        fullDiskAccessGranted: Bool,
+        folderGranted: Bool,
         automationDenied: Bool
     ) -> [String] {
         enabled.filter { capabilityID in
             shouldSend(
                 capabilityID: capabilityID,
-                fullDiskAccessGranted: fullDiskAccessGranted,
+                folderGranted: folderGranted,
                 automationDenied: automationDenied
             )
         }
@@ -57,26 +55,26 @@ struct ScriptedAppCapabilityGate {
 
     func access(
         for capabilityIDs: [String],
-        fullDiskAccessGranted: Bool,
+        folderGranted: Bool,
         automationDenied: Bool
     ) -> ScriptedAppCapabilityAccess {
         let sendsAll = capabilityIDs.allSatisfy { capabilityID in
             shouldSend(
                 capabilityID: capabilityID,
-                fullDiskAccessGranted: fullDiskAccessGranted,
+                folderGranted: folderGranted,
                 automationDenied: automationDenied
             )
         }
         let blocksWrites = capabilityIDs.contains { capabilityID in
-            isWrite(capabilityID) && fullDiskAccessGranted && automationDenied
+            isWrite(capabilityID) && folderGranted && automationDenied
         }
         return ScriptedAppCapabilityAccess(sendsAll: sendsAll, blocksWrites: blocksWrites)
     }
 }
 
-/// Full Disk Access and one app's Automation as they affect which of its capabilities the server may receive.
+/// Effective access for one scripted app, independent of the other app’s grants.
 struct ScriptedAppAccessGrant: Equatable {
-    var fullDiskAccessGranted: Bool
+    var folderGranted: Bool
     var automationAllowsWrite: Bool
 }
 
@@ -90,10 +88,10 @@ enum ScriptedAppAccessGrantReconciliation {
         requiresAccess: Bool,
         requiresWriteAccess: Bool
     ) -> Bool {
-        if previous.fullDiskAccessGranted != current.fullDiskAccessGranted, requiresAccess {
+        if previous.folderGranted != current.folderGranted, requiresAccess {
             return true
         }
         let automationWriteChanged = previous.automationAllowsWrite != current.automationAllowsWrite
-        return automationWriteChanged && current.fullDiskAccessGranted && requiresWriteAccess
+        return automationWriteChanged && current.folderGranted && requiresWriteAccess
     }
 }

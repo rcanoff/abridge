@@ -136,14 +136,14 @@ pub(crate) fn row_by_identifier<'a>(rows: &'a [EntityRow], identifier: &str) -> 
 }
 
 fn open_read_only(path: &Path) -> Result<Connection, NotesError> {
-  if !path.exists() {
+  if matches!(path.try_exists(), Ok(false)) {
     return Err(NotesError::new("notes_store_not_found", "notes store not found"));
   }
   let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY).map_err(|err| {
     if is_access_error(&err) {
       NotesError::new(
-        "full_disk_access_required",
-        format!("unable to open notes store: {err}"),
+        "folder_access_required",
+        "ABridge cannot read Notes; choose the Notes folder in macOS Access on the server Mac",
       )
     } else {
       NotesError::new("notes_error", format!("unable to open notes store: {err}"))

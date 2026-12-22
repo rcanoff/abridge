@@ -330,6 +330,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
       provider: Some(&state.provider),
       contacts: crate::messages::contact_names_allowed(&state.access.listed),
       vision: attachment_vision,
+      read_attachments: state.access.listed.contains(&tools::TOOL_MESSAGES_GET_ATTACHMENT),
     };
     let outcome = crate::messages::call(tool.operation, &arguments, &ctx);
     record_tool_call(tool.name, outcome.is_ok());
@@ -515,6 +516,7 @@ mod tests {
         reminder_list_ids: None,
         calendar_ids: None,
         mail_account_tools: Default::default(),
+        can_send_message_files: false,
       };
       let config = ServerConfig {
         host: "127.0.0.1".into(),
@@ -546,6 +548,7 @@ mod tests {
         provider: Some(&state.provider),
         contacts: false,
         vision: state.vision_text,
+        read_attachments: true,
       };
       let read = |args: Value| call_with_store(&store.path, "get_attachment", &args, &ctx);
       for args in [

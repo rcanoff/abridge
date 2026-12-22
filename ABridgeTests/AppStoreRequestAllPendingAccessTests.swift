@@ -20,7 +20,7 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.requestResult = .success(.authorized)
         location.requestResult = .success(.authorized)
 
-        let fullDiskAccess = MockFullDiskAccessService()
+        let folderAccess = MockFolderAccessService()
         let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
         notesAutomation.status = .notDetermined
@@ -32,7 +32,7 @@ struct AppStoreRequestAllPendingAccessTests {
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            fullDiskAccessService: fullDiskAccess,
+            folderAccessService: folderAccess,
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
@@ -72,7 +72,7 @@ struct AppStoreRequestAllPendingAccessTests {
         location.status = .restricted
         contacts.requestResult = .success(.authorized)
 
-        let fullDiskAccess = MockFullDiskAccessService()
+        let folderAccess = MockFolderAccessService()
         let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
         let messagesAutomation = MockAutomationService()
@@ -82,7 +82,7 @@ struct AppStoreRequestAllPendingAccessTests {
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            fullDiskAccessService: fullDiskAccess,
+            folderAccessService: folderAccess,
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
@@ -115,7 +115,7 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.requestResult = .success(.authorized)
         location.requestResult = .success(.authorized)
 
-        let fullDiskAccess = MockFullDiskAccessService()
+        let folderAccess = MockFolderAccessService()
         let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
         let messagesAutomation = MockAutomationService()
@@ -125,7 +125,7 @@ struct AppStoreRequestAllPendingAccessTests {
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            fullDiskAccessService: fullDiskAccess,
+            folderAccessService: folderAccess,
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
@@ -164,7 +164,7 @@ struct AppStoreRequestAllPendingAccessTests {
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
@@ -189,7 +189,7 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.status = .restricted
         location.status = .authorized
 
-        let fullDiskAccess = MockFullDiskAccessService()
+        let folderAccess = MockFolderAccessService()
         let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
         let messagesAutomation = MockAutomationService()
@@ -199,7 +199,7 @@ struct AppStoreRequestAllPendingAccessTests {
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            fullDiskAccessService: fullDiskAccess,
+            folderAccessService: folderAccess,
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )
@@ -235,7 +235,7 @@ struct AppStoreRequestAllPendingAccessTests {
         contacts.requestResult = .success(.authorized)
         location.requestResult = .success(.authorized)
 
-        let fullDiskAccess = MockFullDiskAccessService()
+        let folderAccess = MockFolderAccessService()
         let notesAutomation = MockAutomationService()
         notesAutomation.requestResult = .success(.granted)
         let messagesAutomation = MockAutomationService()
@@ -245,7 +245,7 @@ struct AppStoreRequestAllPendingAccessTests {
             eventsPermissionService: events,
             contactsPermissionService: contacts,
             locationPermissionService: location,
-            fullDiskAccessService: fullDiskAccess,
+            folderAccessService: folderAccess,
             notesAutomationService: notesAutomation,
             messagesAutomationService: messagesAutomation
         )

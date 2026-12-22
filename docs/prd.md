@@ -91,7 +91,7 @@ The application stores only:
 
 ## Modular
 
-Every Apple framework is implemented as an independent provider. An Apple app without a public framework may instead have a Rust-native provider named for the app. Notes and Messages bypass `ProviderBridge` for their own data; Swift only registers them, gates access on Full Disk Access and Automation, and presents their Permissions cards. Mail is Rust-native too and named for the service; Swift keeps its account list, its Keychain items, and the Mail settings tab.
+Every Apple framework is implemented as an independent provider. An Apple app without a public framework may instead have a Rust-native provider named for the app. Notes and Messages bypass `ProviderBridge` for their own data; Swift only registers them, checks the corresponding data folder and Automation separately, and presents their Permissions cards. Mail is Rust-native too and named for the service; Swift keeps its account list, its Keychain items, and the Mail settings tab.
 
 Adding a provider should not require modifying existing providers.
 
@@ -228,7 +228,7 @@ The precise rules are in `docs/conventions.md` § Mail security.
 
 The Messages provider gives agents the user's conversations in Apple Messages: iMessage, SMS, and RCS.
 
-Messages has no public framework. The provider reads the Messages database on the server Mac read-only and sends through the Messages app's scripting interface, so Messages owns every conversation and performs every send. Reading needs Full Disk Access. Sending also needs Automation access to Messages.
+Messages has no public framework. The provider reads the Messages database on the server Mac read-only and sends through the Messages app's scripting interface, so Messages owns every conversation and performs every send. Reading needs the Messages folder. Opening attachments also needs the Attachments subfolder. Sending also needs Automation access to Messages.
 
 ## Reading
 

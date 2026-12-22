@@ -10,12 +10,21 @@ struct BotAccessRequest: View {
         gate.allowed(in: context)
     }
 
+    private var canForgetFolder: Bool {
+        if case .folder = gate { return allowed }
+        return false
+    }
+
+    private var confirmationRole: ButtonRole? {
+        canForgetFolder || (gate == .experimental && allowed) ? .destructive : nil
+    }
+
     var body: some View {
         requestButton
             .disabled(context.app.isRequestingAnyOSAccess)
             .alert(prompt, isPresented: $confirming) {
                 Button("Cancel", role: .cancel) {}
-                Button(confirmation, role: gate == .experimental && allowed ? .destructive : nil) {
+                Button(confirmation, role: confirmationRole) {
                     let enable = !allowed
                     Task { await confirm(enable: enable) }
                 }
@@ -44,10 +53,15 @@ struct BotAccessRequest: View {
             .buttonStyle(.plain)
             .accessibilityLabel("Manage \(gate.title), allowed")
         } else {
-            Button("Request…") { confirming = true }
+            Button(requestTitle) { confirming = true }
                 .buttonStyle(BotButtonStyle())
                 .accessibilityLabel("Request \(gate.title)")
         }
+    }
+
+    private var requestTitle: String {
+        if case .folder = gate { return "Choose…" }
+        return "Request…"
     }
 
     private var prompt: String {
@@ -59,6 +73,7 @@ struct BotAccessRequest: View {
 
     private var confirmation: String {
         if gate == .experimental { return allowed ? "Turn off" : "Enable experimental features" }
+        if case .folder = gate { return allowed ? "Forget Folder" : "Choose Folder…" }
         return request == nil ? "Open System Settings" : "Continue"
     }
 
@@ -71,6 +86,8 @@ struct BotAccessRequest: View {
             bot.token != nil && ProviderPermissionKind.botOrder.contains { kind in
                 let grant = bot.grant(for: kind)
                 guard grant.enabled else { return false }
+                if gate == .folder(.attachments), kind == .messages,
+                   grant.tools.contains("messages_send_message") { return true }
                 let tools = kind.botTools.filter { grant.tools.contains($0.id) }
                 return !tools.isEmpty && BotAccessHint.gates(for: kind, tools: tools).contains(gate)
             }
@@ -79,8 +96,15 @@ struct BotAccessRequest: View {
             text += allowed ? "\n\nAffected bots: " : "\n\nPreviously configured tools may resume for: "
             text += affected.map(\.name).formatted()
         }
-        if gate == .disk, context.app.fullDiskAccessStatus == .notSetUp {
-            text += "\n\nOpen Notes or Messages once so ABridge can check access."
+        if case let .folder(folder) = gate {
+            if allowed {
+                text += "\n\nForget ~/\(folder.path)? ABridge won’t use this folder again until you choose it. "
+                    + "This doesn’t change macOS permissions. Remove any Full Disk Access separately in "
+                    + "System Settings → Privacy & Security."
+            } else {
+                text += "\n\nChoose only ~/\(folder.path)."
+                if context.app.folderAccess[folder] == .notSetUp { text += " \(folder.setupHint)" }
+            }
         }
         return text
     }
@@ -88,6 +112,8 @@ struct BotAccessRequest: View {
     private var request: (@MainActor () async -> Void)? {
         let app = context.app
         return switch gate {
+        case let .folder(folder) where allowed: { app.forgetFolder(folder) }
+        case let .folder(folder): { await app.requestFolderAccess(folder) }
         case .calendars where AppStore.isStillRequestable(app.calendarPermissionStatus): app.requestCalendarAccess
         case .reminders where AppStore.isStillRequestable(app.permissionStatus): app.requestAccess
         case .contacts where AppStore.isStillRequestable(app.contactsPermissionStatus): app.requestContactsAccess
@@ -121,9 +147,8 @@ struct BotAccessRequest: View {
         case .reminders: context.app.openRemindersPrivacySettings()
         case .contacts: context.app.openContactsPrivacySettings()
         case .location: context.app.openLocationPrivacySettings()
-        case .disk: context.app.openFullDiskAccessSettings()
         case .messages, .notes: context.app.openAutomationPrivacySettings()
-        case .experimental: break
+        case .folder, .experimental: break
         }
     }
 }

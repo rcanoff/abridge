@@ -47,16 +47,26 @@ enum BotAccessHint {
         case .reminders: [.reminders]
         case .contacts: [.contacts]
         case .corelocation: [.location]
-        case .messages, .notes:
+        case .notes:
             tools.contains(where: { !$0.isReadOnly })
-                ? [.experimental, .disk, kind == .notes ? .notes : .messages] : [.experimental, .disk]
+                ? [.experimental, .folder(.notes), .notes] : [.experimental, .folder(.notes)]
+        case .messages:
+            messageGates(for: tools)
         case .vision, .mapkit, .mail: []
         }
+    }
+
+    private static func messageGates(for tools: [BotTool]) -> [BotAccessGate] {
+        var gates: [BotAccessGate] = [.experimental, .folder(.messages)]
+        if tools.contains(where: \.needsMessageAttachments) { gates.append(.folder(.attachments)) }
+        if tools.contains(where: { !$0.isReadOnly }) { gates.append(.messages) }
+        return gates
     }
 }
 
 enum BotAccessGate: Hashable {
-    case calendars, reminders, contacts, location, disk, messages, notes
+    case calendars, reminders, contacts, location, messages, notes
+    case folder(AppFolder)
     case experimental
 
     static let standardPrivacy: [Self] = [.calendars, .reminders, .contacts, .location]
@@ -69,7 +79,9 @@ enum BotAccessGate: Hashable {
         case .location: .corelocation
         case .messages: .messages
         case .notes: .notes
-        case .disk, .experimental: nil
+        case .folder(.notes): .notes
+        case .folder(.messages), .folder(.attachments): .messages
+        case .experimental: nil
         }
     }
 
@@ -79,7 +91,7 @@ enum BotAccessGate: Hashable {
         case .reminders: "Reminders"
         case .contacts: "Contacts"
         case .location: "Location Services"
-        case .disk: "Full Disk Access"
+        case let .folder(folder): folder.title
         case .messages: "Messages Automation"
         case .notes: "Notes Automation"
         case .experimental: "Experimental features"
@@ -99,9 +111,12 @@ enum BotAccessGate: Hashable {
         case .location:
             "To get your current location, ABridge needs Location Services. "
                 + "Searching a place by name doesn’t require it."
-        case .disk:
-            "To read Notes or Messages, ABridge needs Full Disk Access in Privacy & Security. "
-                + "This is a broad macOS permission. It does not give a bot general file access."
+        case .folder(.messages):
+            "Read and search conversations in the Messages folder. Attachments have a separate access check."
+        case .folder(.attachments):
+            "Optional for text. Open shared photos and files, or let Messages send copies of files."
+        case .folder(.notes):
+            "Read and search notes and their attachments in the Notes data folder."
         case .messages:
             "To send a message, ABridge also needs permission to control Messages. "
                 + "Reading messages doesn’t need Automation."
@@ -109,7 +124,7 @@ enum BotAccessGate: Hashable {
             "To create, edit or delete notes, ABridge also needs permission to control Notes. "
                 + "Reading notes doesn’t need Automation."
         case .experimental:
-            "Notes and Messages need Full Disk Access. Sending messages or editing notes also needs Automation."
+            "Choose the folders ABridge can use. Sending messages or changing notes also needs Automation."
         }
     }
 
@@ -121,7 +136,7 @@ enum BotAccessGate: Hashable {
         case .reminders: return grants.reminders
         case .contacts: return grants.contacts
         case .location: return grants.location
-        case .disk: return grants.fullDiskAccess
+        case let .folder(folder): return grants.hasAccess(to: folder)
         case .messages: return grants.messagesAutomationAllowsWrite
         case .notes: return grants.notesAutomationAllowsWrite
         case .experimental: return context.settings.appSettings.experimentalFeaturesEnabled

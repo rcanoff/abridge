@@ -3,14 +3,12 @@ import CoreServices
 import Foundation
 
 enum PrivacySettingsURL {
-    static let fullDiskAccess =
-        "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
     static let automation =
         "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
 }
 
 /// An app ABridge writes through by scripting it, the way the Rust JXA scripts do.
-struct AutomationTarget: Sendable, Equatable {
+struct AutomationTarget: Equatable {
     let bundleIdentifier: String
     /// A JXA read that makes the app answer an Apple event, so macOS shows its consent panel for
     /// ABridge. JXA answers `name()` locally without sending an event, so the read is a count.

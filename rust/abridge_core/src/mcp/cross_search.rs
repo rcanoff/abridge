@@ -88,6 +88,7 @@ pub(super) fn search(
     provider: Some(provider),
     contacts: crate::messages::contact_names_allowed(listed),
     vision: false,
+    read_attachments: false, // Compact hits count attachments without checking their files.
   };
   let notes_selected = selected.contains(&"notes");
   let mail_selected = selected.contains(&"mail");

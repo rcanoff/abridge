@@ -31,7 +31,9 @@ struct ProviderPermissionPresentationTests {
         settings.experimentalFeaturesEnabled = true
         #expect(context.visibleApps.contains(.messages))
         #expect(context.visibleApps.contains(.notes))
-        #expect(context.experimentalGates == [.disk, .messages, .notes])
+        #expect(context.experimentalGates == [
+            .folder(.messages), .folder(.attachments), .messages, .folder(.notes), .notes,
+        ])
         #expect(Set(context.experimentalGates).isDisjoint(with: BotAccessGate.standardPrivacy))
         #expect(context.applyingPreset(["mail": mail], to: updated).permissions == ["mail": mail])
 
@@ -50,11 +52,11 @@ struct ProviderPermissionPresentationTests {
         settings.experimentalFeaturesEnabled = true
         let grant = BotGrant(enabled: true, tools: ["messages_list_chats", "messages_send_message"])
         let sharing = CalendarSharingStore(defaults: defaults) { _ in [] }
-        let disk = MockFullDiskAccessService()
-        disk.status = .granted
+        let disk = MockFolderAccessService()
+        disk.statuses = [.messages: .granted]
         let messages = MockAutomationService()
         messages.status = automation
-        let app = TestStores.appStore(fullDiskAccessService: disk, messagesAutomationService: messages)
+        let app = TestStores.appStore(folderAccessService: disk, messagesAutomationService: messages)
         app.refreshMessagesStatus()
 
         let context = BotContext(settings: TestStores.settingsStore(
@@ -65,9 +67,11 @@ struct ProviderPermissionPresentationTests {
         let read = BotGrant(enabled: true, tools: ["messages_list_chats"])
         #expect(BotAccessHint.text(for: .messages, grant: read, context: context) == nil)
         #expect(OSAccessGrantSnapshot(from: app).messagesAutomationAllowsWrite == (automation == .granted))
-        disk.status = .notGranted
+        let files = BotGrant(enabled: true, tools: ["messages_get_attachment"])
+        #expect(BotAccessHint.text(for: .messages, grant: files, context: context) == "Messages attachments")
+        disk.statuses[.messages] = .notGranted
         app.refreshMessagesStatus()
-        #expect(BotAccessHint.text(for: .messages, grant: grant, context: context) == "Full Disk Access")
+        #expect(BotAccessHint.text(for: .messages, grant: grant, context: context) == "Messages folder")
     }
 
     @Test

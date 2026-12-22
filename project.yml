@@ -62,7 +62,7 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: ABridge/ABridge-Bridging-Header.h
       configs:
         # Debug builds and the test host are signed differently from the installed app. A
-        # separate identifier keeps their privacy grants (Full Disk Access, Automation,
+        # separate identifier keeps their privacy grants (folder access, Automation,
         # Calendars) apart, so running tests never invalidates the installed app's grants.
         Debug:
           PRODUCT_BUNDLE_IDENTIFIER: io.github.rcanoff.ABridge.debug

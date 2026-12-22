@@ -22,6 +22,7 @@ fn bot(id: &str, key: &str, names: &[&str]) -> BotAccess {
     reminder_list_ids: None,
     calendar_ids: None,
     mail_account_tools: Default::default(),
+    can_send_message_files: false,
   }
 }
 
@@ -221,6 +222,60 @@ fn aggregate_uses_only_each_bots_search_tools_and_scopes() {
     }
   }
   assert_eq!(*mock.call_count.lock().unwrap(), 2);
+  handle.stop().unwrap();
+}
+
+#[test]
+fn message_files_are_scoped_separately_from_text() {
+  let send = "messages_send_message";
+  let list = "messages_list_messages";
+  let search = "messages_search_messages";
+  let red = bot("red", RED, &[send, list, search]);
+  let mut blue = bot("blue", BLUE, &[send, list, search, "messages_get_attachment"]);
+  blue.can_send_message_files = true;
+  let mut config = config(vec![red, blue]);
+  config.enabled_providers.push(ProviderConfig {
+    name: "messages".into(),
+    enabled: true,
+  });
+  config
+    .enabled_capabilities
+    .extend(["messages.read".into(), "messages.search".into(), "messages.send".into()]);
+  let port = config.port;
+  let handle = create_server(config, Box::new(MockProviderBridge::new())).unwrap();
+  handle.start().unwrap();
+  for (key, files) in [(RED, false), (BLUE, true)] {
+    let listed = rpc(port, key, "tools/list", json!({}));
+    let fields = |name: &str| {
+      &listed["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == name)
+        .unwrap()["inputSchema"]["properties"]
+    };
+    assert!(fields(send).get("text").is_some());
+    assert_eq!(fields(send).get("file_paths").is_some(), files);
+    for tool in [list, search] {
+      assert_eq!(fields(tool).get("file_available").is_some(), files);
+      assert!(fields(tool).get("attachment_kind").is_some());
+    }
+  }
+  // No recipient and no usable file, even if authorization regresses.
+  let error = call(
+    port,
+    RED,
+    send,
+    json!({"text":"hello", "file_paths":["relative.txt"]}),
+    true,
+  );
+  assert_eq!(error["code"], "capability_disabled");
+  assert!(
+    error["message"]
+      .as_str()
+      .unwrap()
+      .contains("nothing was changed or sent")
+  );
   handle.stop().unwrap();
 }
 
