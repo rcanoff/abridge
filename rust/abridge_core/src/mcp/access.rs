@@ -15,6 +15,7 @@ pub(super) struct Access {
   pub mail_unavailable: Vec<&'static str>,
   pub mail: HashMap<&'static str, MailRuntime>,
   inline: Vec<&'static str>,
+  can_send_message_files: bool,
 }
 
 impl Access {
@@ -60,6 +61,7 @@ impl Access {
       mail_unavailable,
       mail,
       inline,
+      can_send_message_files: bot.can_send_message_files,
     }
   }
 
@@ -111,6 +113,12 @@ impl Access {
   fn allows_field(&self, tool: &str, key: &str, value: Option<&Value>) -> bool {
     use tools::*;
     let required = match (tool, key) {
+      (TOOL_MESSAGES_SEND_MESSAGE, "file_paths") => return self.can_send_message_files,
+      (TOOL_MESSAGES_LIST_MESSAGES | TOOL_MESSAGES_SEARCH_MESSAGES, "file_available")
+        if value != Some(&Value::Bool(false)) =>
+      {
+        TOOL_MESSAGES_GET_ATTACHMENT
+      }
       (TOOL_CREATE_REMINDER | TOOL_UPDATE_REMINDER, "alarms") => {
         return self.inline.contains(&caps::EVENTKIT_REMINDERS_ALARMS);
       }

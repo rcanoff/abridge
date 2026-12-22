@@ -214,7 +214,7 @@ fn missing_and_unopenable_stores_use_distinct_errors() {
   std::fs::create_dir_all(&dir).unwrap();
   let err = call_with_store(&dir, "list_folders", &serde_json::json!({})).unwrap_err();
   let _ = std::fs::remove_dir_all(&dir);
-  assert_eq!(err.code, "full_disk_access_required");
+  assert_eq!(err.code, "folder_access_required");
 
   let absent = call_with_store(
     Path::new("/tmp/abridge-notes-missing-store.sqlite"),

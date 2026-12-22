@@ -4,6 +4,10 @@ struct BotTool: Identifiable, Hashable {
     let title: String
     let isReadOnly: Bool
     let requiresAllResources: Bool
+
+    var needsMessageAttachments: Bool {
+        id == "messages_get_attachment"
+    }
 }
 
 extension ProviderPermissionKind {

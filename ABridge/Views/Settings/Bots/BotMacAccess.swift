@@ -61,9 +61,6 @@ struct BotMacAccess: View {
                 }
             }
             .background(style.card, in: .rect(cornerRadius: 14))
-            if let error = context.app.lastError {
-                Text(error).foregroundStyle(style.red).textSelection(.enabled).padding(.top, 9)
-            }
             HStack(spacing: 4) {
                 Text("Connect email addresses in")
                 Button("Mail Accounts", action: context.openMail)
@@ -90,6 +87,9 @@ struct BotMacAccess: View {
             .padding(.top, 16)
             .padding(.bottom, 24)
             .id(BotAccessGate.experimental)
+            if let error = context.app.lastError {
+                Text(error).foregroundStyle(style.red).textSelection(.enabled).padding(.bottom, 12)
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }

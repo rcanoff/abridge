@@ -18,6 +18,9 @@ pub struct BotAccess {
   pub calendar_ids: Option<Vec<String>>,
   /// Account identifier to exact MCP names. Each tool must also appear in `tool_names`.
   pub mail_account_tools: std::collections::HashMap<String, Vec<String>>,
+  /// Sending text only needs Messages and Automation. File staging also needs the Attachments folder.
+  #[uniffi(default = false)]
+  pub can_send_message_files: bool,
 }
 
 impl std::fmt::Debug for BotAccess {

@@ -13,7 +13,8 @@ final class AppStore {
     private(set) var isRequestingContactsPermission = false
     private(set) var locationPermissionStatus: LocationPermissionStatus = .unknown
     private(set) var isRequestingLocationPermission = false
-    private(set) var fullDiskAccessStatus: FullDiskAccessStatus = .unknown
+    private(set) var folderAccess: [AppFolder: FolderAccessStatus] = [:]
+    private(set) var isChoosingFolder = false
     private(set) var notesAutomationStatus: AutomationStatus = .unknown
     private(set) var isRequestingNotesAutomation = false
     private(set) var messagesAutomationStatus: AutomationStatus = .unknown
@@ -25,7 +26,7 @@ final class AppStore {
     private let eventsPermissionService: any EventsPermissionChecking
     private let contactsPermissionService: any ContactsPermissionChecking
     private let locationPermissionService: any LocationPermissionChecking
-    private let fullDiskAccessService: any FullDiskAccessChecking
+    private let folderAccessService: any FolderAccessChecking
     private let notesAutomationService: any AutomationChecking
     private let messagesAutomationService: any AutomationChecking
     private let experimentalFeaturesEnabled: () -> Bool
@@ -53,16 +54,17 @@ final class AppStore {
             || isRequestingLocationPermission
             || isRequestingNotesAutomation
             || isRequestingMessagesAutomation
+            || isChoosingFolder
     }
 
-    /// The Full Disk Access and Automation services have no defaults: their real checks touch TCC
+    /// The folder and Automation services have no defaults: their real checks touch TCC
     /// and other apps, so every caller (tests included) picks them explicitly.
     init(
         permissionService: any RemindersPermissionChecking = RemindersPermissionService(),
         eventsPermissionService: any EventsPermissionChecking = EventsPermissionService(),
         contactsPermissionService: any ContactsPermissionChecking = ContactsPermissionService(),
         locationPermissionService: any LocationPermissionChecking = LocationPermissionService(),
-        fullDiskAccessService: any FullDiskAccessChecking,
+        folderAccessService: any FolderAccessChecking,
         notesAutomationService: any AutomationChecking,
         messagesAutomationService: any AutomationChecking,
         experimentalFeaturesEnabled: @escaping () -> Bool,
@@ -72,7 +74,7 @@ final class AppStore {
         self.eventsPermissionService = eventsPermissionService
         self.contactsPermissionService = contactsPermissionService
         self.locationPermissionService = locationPermissionService
-        self.fullDiskAccessService = fullDiskAccessService
+        self.folderAccessService = folderAccessService
         self.notesAutomationService = notesAutomationService
         self.messagesAutomationService = messagesAutomationService
         self.experimentalFeaturesEnabled = experimentalFeaturesEnabled
@@ -86,7 +88,7 @@ final class AppStore {
         contactsPermissionStatus = contactsPermissionService.currentStatus()
         locationPermissionStatus = locationPermissionService.currentStatus()
         let experimental = experimentalFeaturesEnabled()
-        fullDiskAccessStatus = experimental ? fullDiskAccessService.currentStatus() : .unknown
+        refreshFolders()
         notesAutomationStatus = experimental ? notesAutomationService.currentStatus() : .unknown
         messagesAutomationStatus = experimental ? messagesAutomationService.currentStatus() : .unknown
     }
@@ -293,14 +295,15 @@ extension AppStore {
     func refreshNotesStatus() {
         guard experimentalFeaturesEnabled() else { return }
         lastError = nil
-        fullDiskAccessStatus = fullDiskAccessService.currentStatus()
+        folderAccess[.notes] = folderAccessService.currentStatus(for: .notes)
         notesAutomationStatus = notesAutomationService.currentStatus()
     }
 
     func refreshMessagesStatus() {
         guard experimentalFeaturesEnabled() else { return }
         lastError = nil
-        fullDiskAccessStatus = fullDiskAccessService.currentStatus()
+        folderAccess[.messages] = folderAccessService.currentStatus(for: .messages)
+        folderAccess[.attachments] = folderAccessService.currentStatus(for: .attachments)
         messagesAutomationStatus = messagesAutomationService.currentStatus()
     }
 
@@ -336,11 +339,35 @@ extension AppStore {
         }
     }
 
-    func openFullDiskAccessSettings() {
-        openPrivacySettings(
-            urlString: PrivacySettingsURL.fullDiskAccess,
-            failureMessage: "Unable to open Full Disk Access settings."
-        )
+    private func refreshFolders() {
+        guard experimentalFeaturesEnabled() else {
+            folderAccessService.suspend()
+            folderAccess.removeAll()
+            return
+        }
+        for folder in AppFolder.allCases {
+            folderAccess[folder] = folderAccessService.currentStatus(for: folder)
+        }
+    }
+
+    func requestFolderAccess(_ folder: AppFolder) async {
+        guard experimentalFeaturesEnabled(), !isRequestingAnyOSAccess else { return }
+        isChoosingFolder = true
+        lastError = nil
+        defer { isChoosingFolder = false }
+        do {
+            try await folderAccessService.requestAccess(to: folder)
+        } catch {
+            lastError = error.localizedDescription
+        }
+        refreshFolders()
+    }
+
+    func forgetFolder(_ folder: AppFolder) {
+        guard !isRequestingAnyOSAccess, folderAccess[folder]?.grantsAccess == true else { return }
+        lastError = nil
+        folderAccessService.forget(folder)
+        refreshFolders()
     }
 
     func openAutomationPrivacySettings() {

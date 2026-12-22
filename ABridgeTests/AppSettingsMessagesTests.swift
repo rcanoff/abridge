@@ -15,17 +15,17 @@ struct AppSettingsMessagesTests {
         #expect(enabled == CapabilityCatalog.messagesCapabilities.filter(\.shipped).map(\.capabilityID))
         #expect(Set(enabled) == ["messages.read", "messages.search", "messages.send"])
 
-        #expect(messagesSent(by: appSettings, fullDiskAccessGranted: false, automationDenied: false).isEmpty)
-        #expect(messagesSent(by: appSettings, fullDiskAccessGranted: false, automationDenied: true).isEmpty)
+        #expect(messagesSent(by: appSettings, folderGranted: false, automationDenied: false).isEmpty)
+        #expect(messagesSent(by: appSettings, folderGranted: false, automationDenied: true).isEmpty)
         #expect(
-            Set(messagesSent(by: appSettings, fullDiskAccessGranted: true, automationDenied: true))
+            Set(messagesSent(by: appSettings, folderGranted: true, automationDenied: true))
                 == ["messages.read", "messages.search"]
         )
         #expect(
-            messagesSent(by: appSettings, fullDiskAccessGranted: true, automationDenied: false)
+            messagesSent(by: appSettings, folderGranted: true, automationDenied: false)
                 == ScriptedAppCapabilityGate.messages.serverCapabilityIDs(
                     enabled: enabled,
-                    fullDiskAccessGranted: true,
+                    folderGranted: true,
                     automationDenied: false
                 )
         )
@@ -46,7 +46,8 @@ struct AppSettingsMessagesTests {
                 eventsAuthorized: false,
                 contactsAuthorized: false,
                 locationAuthorized: false,
-                fullDiskAccessGranted: true,
+                notesFolderGranted: true,
+                messagesFolderGranted: true,
                 notesAutomationDenied: true,
                 messagesAutomationDenied: false
             )
@@ -67,7 +68,7 @@ struct AppSettingsMessagesTests {
     @MainActor
     private func messagesSent(
         by appSettings: AppSettings,
-        fullDiskAccessGranted: Bool,
+        folderGranted: Bool,
         automationDenied: Bool
     ) -> [String] {
         appSettings.serverEnabledMCPCapabilityIDs(
@@ -75,7 +76,7 @@ struct AppSettingsMessagesTests {
             eventsAuthorized: false,
             contactsAuthorized: false,
             locationAuthorized: false,
-            fullDiskAccessGranted: fullDiskAccessGranted,
+            messagesFolderGranted: folderGranted,
             messagesAutomationDenied: automationDenied
         ).filter { $0.hasPrefix("messages.") }
     }

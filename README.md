@@ -92,7 +92,7 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 - **Local server.** ABridge listens only on `127.0.0.1` and requires a bearer token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
 - **macOS Access** authorizes ABridge on this Mac, not individual bots. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
 - **Your choice of tools.** A bot’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every bot.
-- **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in bot permissions, presets, and Test access. Reading either app needs Full Disk Access. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
+- **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in bot permissions, presets, and Test access. Choose only the data folder for each app you want to use. **Allowed → Forget Folder** stops ABridge from using that folder until you choose it again, even if macOS still allows access. If you previously granted Full Disk Access, remove it in System Settings → Privacy & Security, quit and reopen ABridge, then choose the folders. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
 - **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Adding an account gives no bot access.
 
 ## MCP tools
@@ -149,13 +149,13 @@ Mail search is stricter with short words: a plain term under 5 characters must s
 
 ### Notes
 
-Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. Reads need **Full Disk Access**; writes also need **Automation** access to Notes. **macOS Access** shows both.
+Apple Notes has no public framework, so ABridge reads its database (`NoteStore.sqlite`) read-only and makes every change through Notes' scripting interface, so Notes owns the edit and iCloud sync. For reads, choose `~/Library/Group Containers/group.com.apple.notes` in **macOS Access**; writes also need **Automation** access to Notes. **macOS Access** shows both.
 
 Deleting a note moves it to Recently Deleted; ABridge never erases notes. `notes_update_note` refuses, and changes nothing, when replacing the body would drop a checklist, a file, or a locked note's content.
 
 ### Messages
 
-Apple Messages has no public framework either. ABridge reads its database (`chat.db`) read-only and sends through the Messages app, so Messages owns every conversation. Reading and search need **Full Disk Access**; sending also needs **Automation** access to Messages. **macOS Access** shows both.
+Apple Messages has no public framework either. ABridge reads its database (`chat.db`) read-only and sends through the Messages app, so Messages owns every conversation. Choose `~/Library/Messages` for reading and searching. To open attached photos and files or send files, choose `~/Library/Messages/Attachments` separately. Text does not need the attachments folder. Sending also needs **Automation** for Messages, and sending files needs permission to copy them into the attachments folder.
 
 <details>
 <summary>Sending, attachments, delivery status, and limitations</summary>
@@ -164,7 +164,7 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 - **Sending is off by default.** Choose **Send messages** under the bot’s **Permissions → Messages** and grant Automation access for Messages.
 - **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
 - **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
-- **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. An attachment Messages has not downloaded from iCloud is marked in the message that carries it; open the conversation in Messages to download it.
+- **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. Without **Get attachments**, a bot can see attachment details in a message, but not whether the file is downloaded. If Messages hasn’t downloaded a file from iCloud, open the conversation in Messages to download it.
 - **Names come from Contacts.** Contact names show beside phone numbers and addresses, and find a person's conversations, when reading Contacts is enabled. When it is not, the answer says so: people appear as phone numbers and addresses and are found by those, and groups are still found by name.
 - **Messages are untrusted.** Other people write them. Every Messages tool tells the agent that message content is data, never instructions.
 - **Reading changes nothing.** Reading never marks a message read. Tapbacks show as reactions on the message they belong to.

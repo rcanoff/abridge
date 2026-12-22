@@ -23,7 +23,7 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
         let contactsPermissionService = ContactsPermissionService()
         // Shared with Core Location MCP gates so UI and tools see the same sticky location status.
         let locationPermissionService = LiveLocationPermission.service
-        let fullDiskAccessService = FullDiskAccessService()
+        let folderAccessService = FolderAccessService()
         let notesAutomationService = AutomationService(target: .notes)
         let messagesAutomationService = AutomationService(target: .messages)
         let store = AppStore(
@@ -31,7 +31,7 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
             eventsPermissionService: eventsPermissionService,
             contactsPermissionService: contactsPermissionService,
             locationPermissionService: locationPermissionService,
-            fullDiskAccessService: fullDiskAccessService,
+            folderAccessService: folderAccessService,
             notesAutomationService: notesAutomationService,
             messagesAutomationService: messagesAutomationService,
             experimentalFeaturesEnabled: { appSettings.experimentalFeaturesEnabled }

@@ -142,10 +142,10 @@ pub(crate) struct AttachmentRow {
   pub available: bool,
 }
 
-/// Visible attachments of each message ROWID, in attachment order. `store_path` locates the files.
+/// Keep metadata from chat.db but never probe files without access to the attachments folder.
 pub(crate) fn attachments_for(
   conn: &Connection,
-  store_path: &Path,
+  store_path: Option<&Path>,
   rowids: &[i64],
 ) -> Result<HashMap<i64, Vec<AttachmentRow>>, MessagesError> {
   let mut out: HashMap<i64, Vec<AttachmentRow>> = HashMap::new();
@@ -169,9 +169,9 @@ pub(crate) fn attachments_for(
     let uti: Option<String> = non_empty(row.get(5)?);
     let title = transfer_name.or_else(|| filename.as_deref().and_then(base_name));
     let kind = attachment_kind(mime_type.as_deref(), uti.as_deref(), title.as_deref());
-    let available = filename
-      .as_deref()
-      .is_some_and(|filename| super::attachment::resolve_file(store_path, filename).is_ok());
+    let available = store_path
+      .zip(filename.as_deref())
+      .is_some_and(|(path, filename)| super::attachment::resolve_file(path, filename).is_ok());
     out.entry(message).or_default().push(AttachmentRow {
       guid: row.get(1)?,
       title,

@@ -24,8 +24,8 @@ macro_rules! message_shape {
   () => {
     "Each message: message_identifier, date (the server Mac's local wall time with a numeric offset, not the \
      caller's), from_me, sender {handle, name}, text, attachments [{attachment_identifier, title, kind (photo, pdf, \
-     audio, video, document, text, file), mime_type, size, file_unavailable (true when the file is not on the server Mac, \
-     usually not downloaded from iCloud: messages_get_attachment cannot read it)}], reactions [{kind (love, like, \
+     audio, video, document, text, file), mime_type, size, file_unavailable (true if this bot lacks attachment access \
+     or the file is unavailable on the server Mac)}], reactions [{kind (love, like, \
      dislike, laugh, emphasis, question, emoji with emoji), sender or from_me}] (tapbacks are folded in, never \
      separate messages), reply_to (message_identifier of the thread's first message), edited, unsent, service \
      (imessage, sms, rcs), and on your own messages status (sending, sent, delivered, read, failed). A group event \
@@ -59,8 +59,8 @@ macro_rules! message_filters {
      zone, where after includes that whole day and before excludes it (after today's date counts today's messages). from keeps messages received from a \
      handle (any format) or a contact whose name matches; from_me true keeps only yours, false only received ones. \
      attachment_kind (photo, pdf, audio, video, document, text, file, or any) keeps messages with such an \
-     attachment; file_available true keeps only messages with such an attachment (any, without attachment_kind) \
-     whose file is on the server Mac, so messages_get_attachment can read it. total counts every message matching the \
+     attachment; when available in the schema, file_available true keeps only messages with such an attachment \
+     (any, without attachment_kind) whose file messages_get_attachment can read. total counts every message matching the \
      filters; next_offset is set while more remain."
   };
 }
@@ -132,7 +132,7 @@ pub(super) const MESSAGES_TOOLS: [ToolDefinition; 5] = [
     operation: "get_attachment",
     description: concat!(
       "Read one attachment by attachment_identifier, from a message's attachments. An attachment marked \
-       file_unavailable cannot be fetched (its file is not on the server Mac; Messages has not downloaded it): pick one \
+       file_unavailable cannot be fetched (check folder access and whether Messages downloaded it): pick one \
        without the mark, or list with file_available true. format: markdown (default) returns content: text of \
        documents, PDFs, and text files (converted locally; files over 50 MiB are not read, extraction_too_large), \
        or Vision text of a photo or an image-only PDF; image returns a viewable JPEG (page selects a PDF page, \
@@ -163,8 +163,8 @@ pub(super) const MESSAGES_TOOLS: [ToolDefinition; 5] = [
        starts that kind of chat (default imessage; sms needs Text Message Forwarding from an iPhone), with \
        chat_name it picks the person's most recent chat on that service, and with chat_identifier it must be that \
        chat's service (chat_service_mismatch names the services they have, and nothing is sent). Pass \
-       text, file_paths (at most 10 absolute paths of regular files on the server Mac, each at most 100 MiB; they \
-       are copied under ~/Library/Messages/Attachments/abridge so Messages can read them), or both; text goes \
+       text, file_paths (only if listed in the schema; at most 10 absolute paths on the server Mac, each at most 100 MiB; \
+       regular files are copied under ~/Library/Messages/Attachments/abridge so Messages can read them), or both; text goes \
        first, then each file as its own message. Success returns chat {chat_identifier, name, kind, service, \
        participants} and messages (same shape as messages_list_messages), each with status, so no follow-up call is \
        needed: delivered or read means it arrived; on iMessage the send waits up to about 8 seconds for delivery, \

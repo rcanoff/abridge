@@ -73,7 +73,9 @@ struct BotEditor: View {
 
     private func requirements() -> [BotAccessGate] {
         if off { return [] }
-        let chosen = kind.botTools.filter { tools.isEmpty ? $0.isReadOnly : tools.contains($0.id) }
+        let chosen = kind.botTools.filter { tool in
+            tools.isEmpty ? tool.isReadOnly && !tool.needsMessageAttachments : tools.contains(tool.id)
+        }
         return BotAccessHint.missing(for: kind, tools: chosen, context: context)
     }
 

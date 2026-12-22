@@ -133,7 +133,15 @@ pub(crate) fn search_messages(path: &Path, arguments: &Value, ctx: &Context<'_>)
   let hits: Vec<fuzzy::Hit> = all.into_iter().skip(offset).take(limit).collect();
   let rowids: Vec<i64> = hits.iter().map(|hit| selected[hit.index].rowid).collect();
   let shown = store::with_snapshot(path, |conn| {
-    shape_hits(conn, path, &index, &hits, &selected, &rowids, &names)
+    shape_hits(
+      conn,
+      ctx.read_attachments.then_some(path),
+      &index,
+      &hits,
+      &selected,
+      &rowids,
+      &names,
+    )
   })?;
   let mut object = Map::new();
   let count = shown.len();
@@ -144,7 +152,7 @@ pub(crate) fn search_messages(path: &Path, arguments: &Value, ctx: &Context<'_>)
 
 fn shape_hits(
   conn: &Connection,
-  path: &Path,
+  attachment_store: Option<&Path>,
   index: &Index,
   hits: &[fuzzy::Hit],
   selected: &[&Doc],
@@ -155,7 +163,7 @@ fn shape_hits(
   let mut shaped: HashMap<i64, Map<String, Value>> = page
     .iter()
     .map(|row| row.rowid)
-    .zip(query::shaped_messages(conn, path, &page, names)?)
+    .zip(query::shaped_messages(conn, attachment_store, &page, names)?)
     .collect();
   let mut out = Vec::with_capacity(hits.len());
   for hit in hits {

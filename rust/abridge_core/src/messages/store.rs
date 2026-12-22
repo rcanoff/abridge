@@ -65,7 +65,7 @@ pub(crate) fn fail_snapshots_after(ok: u32) -> SnapshotFaultGuard {
 }
 
 fn open_read_only(path: &Path) -> Result<Connection, MessagesError> {
-  if !path.exists() {
+  if matches!(path.try_exists(), Ok(false)) {
     return Err(MessagesError::new(
       "messages_store_not_found",
       "the Messages store (~/Library/Messages/chat.db) was not found; Messages has not been set up on the server Mac",
@@ -75,8 +75,8 @@ fn open_read_only(path: &Path) -> Result<Connection, MessagesError> {
     .map_err(|error| {
       if is_access_error(&error) {
         MessagesError::new(
-          "full_disk_access_required",
-          "ABridge cannot open the Messages store; grant it Full Disk Access in System Settings > Privacy & Security",
+          "folder_access_required",
+          "ABridge cannot read Messages; choose the Messages folder in macOS Access on the server Mac",
         )
       } else {
         MessagesError::new("messages_error", format!("unable to open the Messages store: {error}"))

@@ -19,20 +19,20 @@ struct AppSettingsNotesTests {
         let enabled = appSettings.enabledNotesCapabilityIDs
         #expect(enabled == CapabilityCatalog.notesCapabilities.filter(\.shipped).map(\.capabilityID))
 
-        #expect(notesSent(by: appSettings, fullDiskAccessGranted: false, automationDenied: false).isEmpty)
+        #expect(notesSent(by: appSettings, folderGranted: false, automationDenied: false).isEmpty)
         #expect(
-            notesSent(by: appSettings, fullDiskAccessGranted: true, automationDenied: true)
+            notesSent(by: appSettings, folderGranted: true, automationDenied: true)
                 == ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                     enabled: enabled,
-                    fullDiskAccessGranted: true,
+                    folderGranted: true,
                     automationDenied: true
                 )
         )
         #expect(
-            notesSent(by: appSettings, fullDiskAccessGranted: true, automationDenied: false)
+            notesSent(by: appSettings, folderGranted: true, automationDenied: false)
                 == ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                     enabled: enabled,
-                    fullDiskAccessGranted: true,
+                    folderGranted: true,
                     automationDenied: false
                 )
         )
@@ -41,7 +41,7 @@ struct AppSettingsNotesTests {
     @MainActor
     private func notesSent(
         by appSettings: AppSettings,
-        fullDiskAccessGranted: Bool,
+        folderGranted: Bool,
         automationDenied: Bool
     ) -> [String] {
         appSettings.serverEnabledMCPCapabilityIDs(
@@ -49,7 +49,7 @@ struct AppSettingsNotesTests {
             eventsAuthorized: false,
             contactsAuthorized: false,
             locationAuthorized: false,
-            fullDiskAccessGranted: fullDiskAccessGranted,
+            notesFolderGranted: folderGranted,
             notesAutomationDenied: automationDenied
         ).filter { $0.hasPrefix("notes.") }
     }

@@ -755,19 +755,27 @@ public struct BotAccess: Equatable, Hashable {
      * Account identifier to exact MCP names. Each tool must also appear in `tool_names`.
      */
     public var mailAccountTools: [String: [String]]
+    /**
+     * Sending text only needs Messages and Automation. File staging also needs the Attachments folder.
+     */
+    public var canSendMessageFiles: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(botId: String, bearerToken: String, toolNames: [String], reminderListIds: [String]?, calendarIds: [String]?, 
         /**
          * Account identifier to exact MCP names. Each tool must also appear in `tool_names`.
-         */mailAccountTools: [String: [String]]) {
+         */mailAccountTools: [String: [String]], 
+        /**
+         * Sending text only needs Messages and Automation. File staging also needs the Attachments folder.
+         */canSendMessageFiles: Bool = false) {
         self.botId = botId
         self.bearerToken = bearerToken
         self.toolNames = toolNames
         self.reminderListIds = reminderListIds
         self.calendarIds = calendarIds
         self.mailAccountTools = mailAccountTools
+        self.canSendMessageFiles = canSendMessageFiles
     }
 
     
@@ -791,7 +799,8 @@ public struct FfiConverterTypeBotAccess: FfiConverterRustBuffer {
                 toolNames: FfiConverterSequenceString.read(from: &buf), 
                 reminderListIds: FfiConverterOptionSequenceString.read(from: &buf), 
                 calendarIds: FfiConverterOptionSequenceString.read(from: &buf), 
-                mailAccountTools: FfiConverterDictionaryStringSequenceString.read(from: &buf)
+                mailAccountTools: FfiConverterDictionaryStringSequenceString.read(from: &buf), 
+                canSendMessageFiles: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -802,6 +811,7 @@ public struct FfiConverterTypeBotAccess: FfiConverterRustBuffer {
         FfiConverterOptionSequenceString.write(value.reminderListIds, into: &buf)
         FfiConverterOptionSequenceString.write(value.calendarIds, into: &buf)
         FfiConverterDictionaryStringSequenceString.write(value.mailAccountTools, into: &buf)
+        FfiConverterBool.write(value.canSendMessageFiles, into: &buf)
     }
 }
 

@@ -231,7 +231,8 @@ final class AppSettings {
         eventsAuthorized: Bool,
         contactsAuthorized: Bool,
         locationAuthorized: Bool,
-        fullDiskAccessGranted: Bool = false,
+        notesFolderGranted: Bool = false,
+        messagesFolderGranted: Bool = false,
         notesAutomationDenied: Bool = true,
         messagesAutomationDenied: Bool = true
     ) -> [String] {
@@ -249,14 +250,14 @@ final class AppSettings {
         capabilities.append(
             contentsOf: ScriptedAppCapabilityGate.notes.serverCapabilityIDs(
                 enabled: enabledNotesCapabilityIDs,
-                fullDiskAccessGranted: fullDiskAccessGranted,
+                folderGranted: notesFolderGranted,
                 automationDenied: notesAutomationDenied
             )
         )
         capabilities.append(
             contentsOf: ScriptedAppCapabilityGate.messages.serverCapabilityIDs(
                 enabled: enabledMessagesCapabilityIDs,
-                fullDiskAccessGranted: fullDiskAccessGranted,
+                folderGranted: messagesFolderGranted,
                 automationDenied: messagesAutomationDenied
             )
         )

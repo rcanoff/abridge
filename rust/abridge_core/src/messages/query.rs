@@ -450,7 +450,7 @@ pub(crate) fn list_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -
     page.reverse();
     let merged = set.chats.len() > 1;
     let guid_of: HashMap<i64, &str> = set.chats.iter().map(|chat| (chat.rowid, chat.guid.as_str())).collect();
-    let messages: Vec<Value> = shaped_messages(conn, path, &page, &names)?
+    let messages: Vec<Value> = shaped_messages(conn, ctx.read_attachments.then_some(path), &page, &names)?
       .into_iter()
       .zip(page.iter())
       .map(|(mut message, row)| {
@@ -478,13 +478,13 @@ pub(crate) fn list_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -
 /// Message shapes for rows, with their attachments and folded reactions.
 pub(crate) fn shaped_messages(
   conn: &Connection,
-  path: &Path,
+  attachment_store: Option<&Path>,
   page: &[MessageRow],
   names: &Names,
 ) -> Result<Vec<Map<String, Value>>, MessagesError> {
   let rowids: Vec<i64> = page.iter().map(|row| row.rowid).collect();
   let guids: Vec<&str> = page.iter().map(|row| row.guid.as_str()).collect();
-  let attachments = rows::attachments_for(conn, path, &rowids)?;
+  let attachments = rows::attachments_for(conn, attachment_store, &rowids)?;
   let reactions = rows::reactions_for(conn, &guids)?;
   Ok(
     page

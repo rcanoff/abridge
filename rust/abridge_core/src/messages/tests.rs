@@ -48,6 +48,7 @@ fn with_contacts(bridge: &Contacts) -> Context<'_> {
     provider: Some(bridge),
     contacts: true,
     vision: false,
+    read_attachments: true,
   }
 }
 
@@ -190,6 +191,7 @@ fn names_participants_through_contacts_when_enabled() {
     provider: Some(&bridge),
     contacts: false,
     vision: false,
+    read_attachments: true,
   };
   let plain = call_with_store(&store.path, "list_chats", &json!({}), &disabled)
     .map(|output| output.payload)
@@ -565,6 +567,7 @@ fn contact_names_need_the_list_contacts_tool() {
     provider: Some(&bridge),
     contacts: contact_names_allowed(&no_read),
     vision: false,
+    read_attachments: true,
   };
   let plain = call_with_store(&store.path, "list_chats", &json!({}), &gated)
     .map(|output| output.payload)
@@ -624,6 +627,7 @@ fn every_list_response_says_when_names_are_unavailable() {
     provider: Some(&Failing),
     contacts: true,
     vision: false,
+    read_attachments: true,
   };
   let failed = call_with_store(&store.path, "list_chats", &json!({}), &failing)
     .map(|output| output.payload)
@@ -1021,6 +1025,34 @@ fn one_persons_chats_merge_and_different_people_stay_ambiguous() {
   .unwrap_or_else(|| panic!("group and person"));
   assert_eq!(mixed.code, "chat_name_ambiguous");
   assert_eq!(mixed.json()["candidates"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn text_only_reads_keep_attachment_metadata_without_checking_files() {
+  let store = sample_store();
+  let ctx = Context {
+    read_attachments: false,
+    ..Context::store_only()
+  };
+  for (operation, args, key) in [
+    (
+      "list_messages",
+      json!({ "chat_identifier": GROUP, "attachment_kind": "text" }),
+      "messages",
+    ),
+    (
+      "search_messages",
+      json!({ "query": "packing", "attachment_kind": "text" }),
+      "hits",
+    ),
+  ] {
+    let restricted = call_with_store(&store.path, operation, &args, &ctx).unwrap().payload;
+    let card = &restricted[key][0]["attachments"][0];
+    assert_eq!(card["attachment_identifier"], "A-LIST");
+    assert_eq!(card["file_unavailable"], true);
+    let allowed = run(&store, operation, args);
+    assert!(allowed[key][0]["attachments"][0].get("file_unavailable").is_none());
+  }
 }
 
 #[test]

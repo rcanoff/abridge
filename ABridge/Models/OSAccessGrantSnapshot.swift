@@ -5,7 +5,7 @@ struct OSAccessGrantSnapshot: Equatable {
     var contacts: Bool
     var contactsWrite: Bool
     var location: Bool
-    var fullDiskAccess: Bool
+    var folders: [AppFolder: FolderAccessStatus]
     var notesAutomationAllowsWrite: Bool
     var messagesAutomationAllowsWrite: Bool
 
@@ -15,21 +15,25 @@ struct OSAccessGrantSnapshot: Equatable {
         contacts = appStore.contactsPermissionStatus.grantsReadAccess
         contactsWrite = appStore.contactsPermissionStatus.grantsWriteAccess
         location = appStore.locationPermissionStatus.grantsReadAccess
-        fullDiskAccess = appStore.fullDiskAccessStatus.grantsAccess
+        folders = appStore.folderAccess
         notesAutomationAllowsWrite = appStore.notesAutomationStatus == .granted
         messagesAutomationAllowsWrite = appStore.messagesAutomationStatus == .granted
     }
 
+    func hasAccess(to folder: AppFolder) -> Bool {
+        folders[folder]?.grantsAccess == true
+    }
+
     var notesGrant: ScriptedAppAccessGrant {
         ScriptedAppAccessGrant(
-            fullDiskAccessGranted: fullDiskAccess,
+            folderGranted: hasAccess(to: .notes),
             automationAllowsWrite: notesAutomationAllowsWrite
         )
     }
 
     var messagesGrant: ScriptedAppAccessGrant {
         ScriptedAppAccessGrant(
-            fullDiskAccessGranted: fullDiskAccess,
+            folderGranted: hasAccess(to: .messages),
             automationAllowsWrite: messagesAutomationAllowsWrite
         )
     }

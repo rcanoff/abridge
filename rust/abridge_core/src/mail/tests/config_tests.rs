@@ -24,6 +24,7 @@ fn server_config(accounts: Vec<crate::mail::MailAccountConfig>, dir: &str) -> Se
         .iter()
         .map(|account| (account.identifier.clone(), vec!["mail_list_accounts".into()]))
         .collect(),
+      can_send_message_files: false,
     }],
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {

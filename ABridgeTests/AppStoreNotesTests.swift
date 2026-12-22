@@ -26,7 +26,7 @@ struct AppStoreNotesTests {
         let automation = MockAutomationService()
         automation.requestResult = .failure(NotesAutomationRequestFailure(message: "Notes did not launch"))
         let store = TestStores.appStore(
-            fullDiskAccessService: MockFullDiskAccessService(),
+            folderAccessService: MockFolderAccessService(),
             notesAutomationService: automation
         )
 
@@ -38,17 +38,32 @@ struct AppStoreNotesTests {
 
     @Test
     @MainActor
-    func openFullDiskAccessSettingsUsesPrivacyAllFiles() {
-        let urlOpener = MockURLOpener()
-        let store = TestStores.appStore(urlOpener: urlOpener)
+    func requestingNotesDoesNotRequestMessages() async {
+        let folders = MockFolderAccessService()
+        let store = TestStores.appStore(folderAccessService: folders)
+        await store.requestFolderAccess(.notes)
+        #expect(store.folderAccess[.notes] == .granted)
+        #expect(store.folderAccess[.messages] == .notGranted)
+        #expect(folders.requests == [.notes])
+    }
 
-        store.openFullDiskAccessSettings()
+    @Test
+    @MainActor
+    func forgettingNotesPreservesMessagesAndAttachments() async {
+        let folders = MockFolderAccessService()
+        let store = TestStores.appStore(folderAccessService: folders)
+        await store.requestFolderAccess(.messages)
+        await store.requestFolderAccess(.attachments)
+        await store.requestFolderAccess(.notes)
+        #expect(OSAccessGrantSnapshot(from: store).notesGrant.folderGranted)
 
-        #expect(
-            urlOpener.openedURL?.absoluteString
-                == "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"
-        )
-        #expect(store.lastError == nil)
+        store.forgetFolder(.notes)
+        #expect(OSAccessGrantSnapshot(from: store).notesGrant.folderGranted == false)
+        store.refreshStatus()
+        let grants = OSAccessGrantSnapshot(from: store)
+        #expect(grants.notesGrant.folderGranted == false)
+        #expect(grants.messagesGrant.folderGranted)
+        #expect(grants.hasAccess(to: .attachments))
     }
 
     @Test
@@ -64,18 +79,6 @@ struct AppStoreNotesTests {
                 == "x-apple.systempreferences:com.apple.preference.security?Privacy_Automation"
         )
         #expect(store.lastError == nil)
-    }
-
-    @Test
-    @MainActor
-    func openFullDiskAccessSettingsSetsErrorOnFailure() {
-        let urlOpener = MockURLOpener()
-        urlOpener.shouldSucceed = false
-        let store = TestStores.appStore(urlOpener: urlOpener)
-
-        store.openFullDiskAccessSettings()
-
-        #expect(store.lastError == "Unable to open Full Disk Access settings.")
     }
 }
 

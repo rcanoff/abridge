@@ -322,7 +322,7 @@ fn stage_one(root: &Path, file: &Path, made: &mut Vec<PathBuf>) -> Result<String
 fn before_send(mut error: MessagesError) -> MessagesError {
   let store_or_chat = matches!(
     error.code,
-    "full_disk_access_required"
+    "folder_access_required"
       | "messages_store_not_found"
       | "messages_error"
       | "chat_not_found"
@@ -362,7 +362,7 @@ fn unique_folder() -> String {
 fn staging_failed() -> MessagesError {
   MessagesError::new(
     "send_failed",
-    "could not copy the files where Messages can read them; nothing was sent",
+    "could not copy the files; check Messages attachments access on the server Mac; nothing was sent",
   )
 }
 
@@ -523,7 +523,7 @@ fn finish(conn: &Connection, path: &Path, rows: Vec<MessageRow>, names: &Names) 
   {
     object.insert("chat".into(), shape::chat_header(&chat, names));
   }
-  let messages = query::shaped_messages(conn, path, &rows, names)?;
+  let messages = query::shaped_messages(conn, Some(path), &rows, names)?;
   object.insert(
     "messages".into(),
     Value::Array(messages.into_iter().map(Value::Object).collect()),

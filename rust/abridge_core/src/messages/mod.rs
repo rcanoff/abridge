@@ -34,6 +34,7 @@ pub struct Context<'a> {
   pub provider: Option<&'a dyn ProviderBridge>,
   pub contacts: bool,
   pub vision: bool,
+  pub read_attachments: bool,
 }
 
 impl Context<'_> {
@@ -44,6 +45,7 @@ impl Context<'_> {
       provider: None,
       contacts: false,
       vision: false,
+      read_attachments: true,
     }
   }
 

@@ -75,7 +75,7 @@ struct BotGrantTests {
         defaults.set(["messages-send", "notes-edit", "contacts-read"], forKey: "savedCapabilityIDs")
         let storage = try MockBearerTokenStore(storedToken: APIKeyFormatting.generateAPIKey())
         var grants = OSAccessGrantSnapshot(from: TestStores.appStore())
-        grants.fullDiskAccess = true
+        grants.folders = [.messages: .granted, .notes: .granted]
         grants.notesAutomationAllowsWrite = true
         grants.messagesAutomationAllowsWrite = true
         func enabled() throws -> Set<String> {

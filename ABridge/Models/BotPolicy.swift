@@ -78,7 +78,8 @@ enum BotPolicy {
         // A live credential with no grants can still connect, but cannot use any provider.
         return BotAccess(
             botId: bot.id, bearerToken: token, toolNames: names,
-            reminderListIds: lists, calendarIds: calendars, mailAccountTools: mail
+            reminderListIds: lists, calendarIds: calendars, mailAccountTools: mail,
+            canSendMessageFiles: grants.hasAccess(to: .attachments) && names.contains("messages_send_message")
         )
     }
 
@@ -145,10 +146,11 @@ enum BotPolicy {
         case .corelocation: return grants.location
         case .mapkit, .vision: return true
         case .notes, .messages:
+            if tool.needsMessageAttachments, !grants.hasAccess(to: .attachments) { return false }
             let gate: ScriptedAppCapabilityGate = kind == .notes ? .notes : .messages
             let access = kind == .notes ? grants.notesGrant : grants.messagesGrant
             return gate.shouldSend(
-                capabilityID: tool.capabilityID, fullDiskAccessGranted: access.fullDiskAccessGranted,
+                capabilityID: tool.capabilityID, folderGranted: access.folderGranted,
                 automationDenied: !access.automationAllowsWrite
             )
         case .mail: return true
