@@ -67,6 +67,37 @@ async fn backpressure_in_one_direction_does_not_block_the_other() {
   assert_eq!(stdout, message);
 }
 
+#[tokio::test(start_paused = true)]
+async fn full_stdout_does_not_block_the_next_request() {
+  let (input, mut agent) = duplex(4);
+  let (output, mut replies) = duplex(4);
+  let (stream, mut server) = duplex(128);
+  let first = b"{\"id\":1,\"method\":\"tools/list\"}\n";
+  let second = b"{\"id\":2,\"method\":\"tools/list\"}\n";
+  let response = b"{\"id\":1,\"result\":{\"tools\":[]}}\n";
+  let next = b"{\"id\":2,\"result\":{\"tools\":[]}}\n";
+  let exercise = async {
+    let mut request = vec![0; first.len()];
+    agent.write_all(first).await.unwrap();
+    server.read_exact(&mut request).await.unwrap();
+    assert_eq!(request, first);
+    server.write_all(response).await.unwrap();
+    // The first reply has begun, but the client will not drain it until its next request is sent.
+    let mut received = vec![replies.read_u8().await.unwrap()];
+    agent.write_all(second).await.unwrap();
+    server.read_exact(&mut request).await.unwrap();
+    assert_eq!(request, second);
+    agent.shutdown().await.unwrap();
+    server.write_all(next).await.unwrap();
+    server.shutdown().await.unwrap();
+    replies.read_to_end(&mut received).await.unwrap();
+    assert_eq!(received, [response.as_slice(), next].concat());
+  };
+  let run = async { tokio::join!(one_stream(input, output, stream), exercise) };
+  let (result, ()) = timeout(Duration::from_secs(1), run).await.unwrap();
+  result.unwrap();
+}
+
 #[tokio::test]
 async fn bad_frames_never_reach_the_other_side() {
   for invalid in [

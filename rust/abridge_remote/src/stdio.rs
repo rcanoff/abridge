@@ -9,6 +9,8 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 
 use session::Session;
 
+const DRAIN_LIMIT: Duration = Duration::from_secs(300);
+
 pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
   input: impl AsyncRead + Unpin,
   mut output: impl AsyncWrite + Unpin,
@@ -20,7 +22,7 @@ pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
   let mut session = Session::default();
   loop {
     let end = exchange(&mut input, &mut request, &mut output, stream, &mut session).await?;
-    session.interrupted(&mut output).await?;
+    timeout(DRAIN_LIMIT, session.interrupted(&mut output)).await??;
     if matches!(end, End::Stdin) || !session.ready() {
       return Ok(());
     }
@@ -36,7 +38,7 @@ pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
         reconnect.await??
       }
     };
-    write_line(&mut output, session::CHANGED).await?;
+    timeout(DRAIN_LIMIT, write_line(&mut output, session::CHANGED)).await??;
   }
 }
 
@@ -72,6 +74,13 @@ enum End {
   Disconnected,
 }
 
+// Keep one response in flight. write_all_buf advances the cursor even when another branch
+// wins select!, so the client never sees a duplicate prefix or a truncated JSON frame.
+async fn deliver(output: &mut (impl AsyncWrite + Unpin), reply: &mut io::Cursor<Vec<u8>>) -> io::Result<()> {
+  output.write_all_buf(reply).await?;
+  output.flush().await
+}
+
 async fn exchange(
   input: &mut BufReader<impl AsyncRead + Unpin>,
   request: &mut Vec<u8>,
@@ -82,24 +91,26 @@ async fn exchange(
   let (reader, mut writer) = tokio::io::split(stream);
   let mut reader = BufReader::new(reader);
   let mut response = Vec::new();
+  let mut reply = io::Cursor::new(Vec::new());
   let mut sending = Vec::new();
   let mut sent = 0;
   let mut closing = false;
   let mut probing = false;
   let mut activity = Instant::now();
   loop {
-    let idle = session.idle() && sending.is_empty();
+    let delivering = !reply.get_ref().is_empty();
+    let idle = session.idle() && sending.is_empty() && !delivering;
     let wait = if probing {
-      10
+      Duration::from_secs(10)
     } else if idle && !closing {
-      15
+      Duration::from_secs(15)
     } else {
-      300
+      DRAIN_LIMIT
     };
     tokio::select! {
       // Observe a waiting FIN before committing a new request to a dead connection.
       biased;
-      result = continue_line(&mut reader, &mut response, MAX_RESPONSE) => {
+      result = continue_line(&mut reader, &mut response, MAX_RESPONSE), if !delivering => {
         match result {
           Ok(true) => {}
           Err(error) if !session.ready() => return Err(error),
@@ -110,14 +121,20 @@ async fn exchange(
             return Err(io::ErrorKind::InvalidData.into());
           }
           probing = false;
+          response.clear();
         } else {
           session.response(&mut response)?;
-          write_line(output, &response).await?;
+          response.push(b'\n');
+          reply = io::Cursor::new(std::mem::take(&mut response));
         }
-        response.clear();
         if !closing {
           activity = Instant::now();
         }
+      }
+      result = deliver(output, &mut reply), if delivering => {
+        result?;
+        response = std::mem::take(reply.get_mut());
+        response.clear();
       }
       result = continue_line(input, request, MAX_REQUEST),
         if !closing && !probing && sending.is_empty() && session.has_capacity() => {
@@ -149,8 +166,8 @@ async fn exchange(
           sent = 0;
         }
       }
-      _ = sleep_until(activity + Duration::from_secs(wait)), if closing || session.ready() => {
-        if closing {
+      _ = sleep_until(activity + wait), if closing || delivering || session.ready() => {
+        if closing || delivering {
           return Err(io::ErrorKind::TimedOut.into());
         }
         if probing || !idle {
@@ -164,6 +181,10 @@ async fn exchange(
         activity = Instant::now();
       }
     }
+  }
+  if !reply.get_ref().is_empty() {
+    // A failed remote write must not interleave interruption errors with an earlier partial reply.
+    timeout(DRAIN_LIMIT, deliver(output, &mut reply)).await??;
   }
   Ok(if closing { End::Stdin } else { End::Disconnected })
 }
