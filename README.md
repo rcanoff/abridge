@@ -100,6 +100,8 @@ Grok Bot runs on a cloud computer, not on the Mac that runs ABridge. **Every Bot
 
 Keep ABridge running on the Mac. To disconnect all Grok Bots, **Revoke** the device in ABridge before removing the connector from Grok. Removing a plugin alone does not revoke a key on the Bot computer.
 
+Already paired? To upgrade, use the setup skill to install the new connector and point the existing Command at the new path. Keep the same profile. Updating the Mac app alone does not update Grok’s computer.
+
 ### Connect from another machine (experimental)
 
 Use this when the agent can run a local **stdio MCP** command on macOS or Linux. It does not create a public HTTPS URL. Leave ABridge running on the server Mac; no Tailscale account, port forwarding or ABridge-hosted service is needed.
@@ -117,7 +119,9 @@ One connector can use a profile at a time. For separate agents or Macs, give eac
 
 For a machine that supports secure environment injection, a secret manager can provide the five-minute invitation as `ABRIDGE_INVITATION` to `abridge-connect pair --from-env work`. The flag is explicit: ordinary pairing reads the private prompt or stdin, and `stdio` never reads the invitation. Do not put its value in shell history or in the persistent MCP configuration.
 
-Pausing the server or turning off Remote Access disconnects devices but keeps pairings. Turning off Experimental features also turns off Remote Access; re-enable it separately. Changing pairings restarts the server, so reconnect existing clients if needed.
+When you change permissions, the connector reconnects automatically and asks the agent to refresh its tools. If your agent still shows the old list, refresh its tools or restart the connector. Interrupted calls are never replayed.
+
+Pausing the server or turning off Remote Access disconnects devices but keeps pairings. If the Mac stays unavailable, restart the connector after Remote Access is listening again. Turning off Experimental features also turns off Remote Access; re-enable it separately.
 
 Remote Access uses [tailcat-rust](https://crates.io/crates/tailcat-rust) and the public Tailcat relay map. Pairing uses an encrypted relay connection; normal requests can switch to direct UDP. Relays can see connection metadata, not tool contents. Paired machines can learn each other’s network addresses. If a call is interrupted, check its outcome before retrying a change or send.
 

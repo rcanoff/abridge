@@ -22,11 +22,21 @@ pub fn peer_id(key: PeerKey) -> String {
 /// One complete line, without the delimiter. Partial input must never become a tool call on disconnect.
 pub async fn read_line(reader: &mut (impl AsyncBufRead + Unpin), line: &mut Vec<u8>, limit: usize) -> io::Result<bool> {
   line.clear();
+  continue_line(reader, line, limit).await
+}
+
+/// Cancel-safe variant for a duplex pump. Keep the partial line across polls and clear it after delivery.
+pub async fn continue_line(
+  reader: &mut (impl AsyncBufRead + Unpin),
+  line: &mut Vec<u8>,
+  limit: usize,
+) -> io::Result<bool> {
   if reader
-    .take(limit.saturating_add(2) as u64)
+    .take(limit.saturating_add(2).saturating_sub(line.len()) as u64)
     .read_until(b'\n', line)
     .await?
     == 0
+    && line.is_empty()
   {
     return Ok(false);
   }
