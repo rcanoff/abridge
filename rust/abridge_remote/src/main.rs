@@ -17,8 +17,10 @@ use profile::Profile;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
-  #[error("usage: abridge-connect pair [profile] | abridge-connect stdio [profile]")]
+  #[error("usage: abridge-connect pair [--from-env] [profile] | abridge-connect stdio [profile]")]
   Usage,
+  #[error("provide ABRIDGE_INVITATION using a secure secret field before running pair --from-env")]
+  MissingInvitation,
   #[error("use a profile name of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit")]
   Name,
   #[error("profile already exists; choose another profile name")]
@@ -63,8 +65,9 @@ fn main() -> ExitCode {
 }
 
 fn run() -> Result<(), Error> {
-  let mut args = env::args_os().skip(1);
+  let mut args = env::args_os().skip(1).peekable();
   let action = args.next().ok_or(Error::Usage)?;
+  let from_env = action == "pair" && args.next_if(|arg| arg == "--from-env").is_some();
   let name = args.next().unwrap_or_else(|| "default".into());
   if args.next().is_some() || (action != "pair" && action != "stdio") {
     return Err(Error::Usage);
@@ -74,7 +77,12 @@ fn run() -> Result<(), Error> {
   let _lease;
   let mut config = if action == "pair" {
     profile.ensure_new()?;
-    let mut config = ClientConfig::new(pair::invitation()?);
+    let invitation = if from_env {
+      pair::from_environment()?
+    } else {
+      pair::invitation()?
+    };
+    let mut config = ClientConfig::new(invitation);
     config.udp = UdpMode::Disabled;
     config
   } else {

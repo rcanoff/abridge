@@ -43,9 +43,9 @@ struct RemotePairingSheet: View {
                     Text("Resume the server and enable Remote Access to connect. No new invitation is needed.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Text("On that device, set your agent’s MCP server command to:")
+                Text("Grok Bot can now finish setup. For another agent, set its MCP server command to:")
                 Text("abridge-connect stdio").monospaced().textSelection(.enabled)
-                Text("For Grok Bot, use `stdio grok`. For another named profile, append its name after `stdio`.")
+                Text("If you named the profile, append its name after `stdio`.")
                     .font(.callout).foregroundStyle(.secondary)
             case .approving:
                 ProgressView("Finishing pairing…")
@@ -53,7 +53,7 @@ struct RemotePairingSheet: View {
                 deviceFields
                 Divider()
                 if case let .comparing(key) = phase {
-                    Text("Compare this fingerprint with the one in the other device’s terminal.")
+                    Text("Compare this fingerprint with the one shown by Grok Bot or your connector.")
                     Text(verbatim: String(key.prefix(16))).font(.title2.monospaced().bold())
                     Text("Approve only if all 16 characters match. Otherwise, reject the request.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -100,16 +100,15 @@ struct RemotePairingSheet: View {
 
     private var invitation: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("For Grok Bot, use the open `pair grok` terminal. "
-                + "For another agent, run this on its device:")
+            Text("For Grok Bot, paste the invitation into the masked ABRIDGE_INVITATION field. "
+                + "For another agent, run this command and use its private prompt:")
             HStack {
                 Text("abridge-connect pair").monospaced().textSelection(.enabled)
                 Spacer()
                 CopyButton(title: "Copy Invitation", sensitive: true, value: currentInvitation)
                     .disabled(phase != .inviting || !current)
             }
-            Text("Paste the private invitation only at the hidden terminal prompt, never in chat. "
-                + "It expires in five minutes.")
+            Text("Never paste an invitation into a message. It expires in five minutes.")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

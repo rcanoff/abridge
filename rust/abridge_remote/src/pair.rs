@@ -1,4 +1,5 @@
 use std::io::{self, BufRead, IsTerminal, Read};
+use std::os::unix::ffi::OsStringExt;
 use std::time::Duration;
 
 use abridge_remote::{MAX_ADDRESS, PAIR_HELLO, PAIRED, SAVED, read_line};
@@ -8,6 +9,14 @@ use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use crate::{Error, Profile, parse_address};
+
+pub(super) fn from_environment() -> Result<Address, Error> {
+  let value = std::env::var_os("ABRIDGE_INVITATION")
+    .filter(|value| !value.is_empty())
+    .ok_or(Error::MissingInvitation)?;
+  let bytes = Zeroizing::new(value.into_vec());
+  parse_address(&bytes).ok_or(Error::Invitation)
+}
 
 pub(super) fn invitation() -> Result<Address, Error> {
   let stdin = io::stdin();

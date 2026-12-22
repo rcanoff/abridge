@@ -95,8 +95,8 @@ Grok Bot runs on a cloud computer, not on the Mac that runs ABridge. **Every Bot
 
 1. In ABridge, create a bot with just the permissions you want to share. Turn on **macOS Access → Experimental features**. In **MCP Server**, enable or resume the server, turn on **Allow remote access** and wait for **Listening for paired devices**.
 2. Choose **Open Grok Bot**, then review and send the setup prompt. If you have no primary Bot or the message box is not empty, use **Copy Setup Prompt** and paste it into a new message. The [setup skill](skills/abridge-setup/SKILL.md) installs a verified Linux connector on the Bot computer.
-3. Wait until Grok opens the connector’s terminal. Choose **Pair Device** on the Mac, name the connection and select the ABridge bot. Take control of Grok’s computer and paste **Copy Invitation** only at the hidden `ABridge invitation:` prompt. Never share it in chat. Approve on the Mac only if all 16 fingerprint characters match.
-4. Once the terminal confirms pairing, give control back. Grok can add the **Command** connector with the installed executable’s absolute path and two arguments: `stdio` and `grok`. In a new message, ask it to call only `abridge_get_skill_guide` to verify access.
+3. When Grok shows **Open secure form**, choose **Pair Device** on the Mac. Name the device, choose the bot and use **Copy Invitation**. Paste only into Grok’s masked `ABRIDGE_INVITATION` field, never an ordinary message. The invitation expires in five minutes. Grok may retain the expired value in its vault.
+4. Compare the 16-character fingerprint Grok shows with the Mac’s. Reject any mismatch. After approval, Grok can register the Command connector. In a new message ask it to call only `abridge_get_skill_guide` to verify access.
 
 Keep ABridge running on the Mac. To disconnect all Grok Bots, **Revoke** the device in ABridge before removing the connector from Grok. Removing a plugin alone does not revoke a key on the Bot computer.
 
@@ -114,6 +114,8 @@ Use this when the agent can run a local **stdio MCP** command on macOS or Linux.
 ```
 
 One connector can use a profile at a time. For separate agents or Macs, give each profile a name: `abridge-connect pair work` and `abridge-connect stdio work`. Profiles in `~/.abridge-connect/` contain private keys. Protect them like passwords. Anyone who can read a profile can use its bot’s current and future permissions. **Revoke** the device on the server Mac before deleting its `.key` file.
+
+For a machine that supports secure environment injection, a secret manager can provide the five-minute invitation as `ABRIDGE_INVITATION` to `abridge-connect pair --from-env work`. The flag is explicit: ordinary pairing reads the private prompt or stdin, and `stdio` never reads the invitation. Do not put its value in shell history or in the persistent MCP configuration.
 
 Pausing the server or turning off Remote Access disconnects devices but keeps pairings. Turning off Experimental features also turns off Remote Access; re-enable it separately. Changing pairings restarts the server, so reconnect existing clients if needed.
 
