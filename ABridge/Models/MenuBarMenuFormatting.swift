@@ -1,29 +1,27 @@
 import SwiftUI
 
-enum MenuBarMCPStatusFormatting {
-    static func statusLabel(for runState: ServerRunState) -> String {
-        switch runState {
-        case .running:
-            "MCP Server Running"
-        case .stopped:
-            "MCP Server Stopped"
-        case .starting:
-            "MCP Server Starting…"
-        case .error:
-            "MCP Server Error"
-        }
-    }
+struct MenuBarServerStatus {
+    let label: String
+    let color: Color
+    let symbol: String
+    let actionSymbol: String
 
-    static func statusColor(for runState: ServerRunState) -> Color {
-        switch runState {
+    init(_ state: ServerRunState, isPaused: Bool) {
+        label = "MCP Server \(isPaused ? "Paused" : state.displayName)"
+        if isPaused {
+            (color, symbol, actionSymbol) = (.orange, "pause.circle.fill", "play.fill")
+            return
+        }
+
+        switch state {
         case .running:
-            .green
+            (color, symbol, actionSymbol) = (.green, "checkmark.circle.fill", "pause.fill")
         case .stopped:
-            .red
+            (color, symbol, actionSymbol) = (.red, "stop.circle.fill", "play.fill")
         case .starting:
-            .yellow
+            (color, symbol, actionSymbol) = (.yellow, "clock.fill", "hourglass")
         case .error:
-            .red
+            (color, symbol, actionSymbol) = (.red, "exclamationmark.triangle.fill", "arrow.clockwise")
         }
     }
 }

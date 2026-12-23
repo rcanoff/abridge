@@ -90,6 +90,7 @@ struct ABridgeApp: App {
                 updaterService: updaterService,
                 appQuitter: appQuitter
             )
+            .labelStyle(.titleAndIcon)
             .onAppear {
                 refreshAppAndServerState()
             }
