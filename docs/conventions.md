@@ -197,9 +197,11 @@ just test-swift
 
 | Workflow | Runner | Path filter |
 |----------|--------|-------------|
-| Rust CI | `macos-26` | `rust/**`, `justfile`, `scripts/ci/**`, `.github/workflows/ci-rust.yml` (macOS because SQLCipher links CommonCrypto and the mail store sets macOS backup attributes) |
-| macOS CI | `macos-26` | `ABridge/**`, `ABridgeTests/**`, `project.yml`, `rust/**` |
+| Rust CI | Mac mini or `macos-26`; Linux for the connector | `rust/**`, `justfile`, `scripts/ci/**`, `.github/workflows/ci-rust.yml` (macOS because SQLCipher links CommonCrypto and the mail store sets macOS backup attributes) |
+| macOS CI | Mac mini or `xcode-27` | `ABridge/**`, `ABridgeTests/**`, `project.yml`, `rust/**` |
 | Release | `macos-26` | `vX.Y.Z` tags; runs `just release-build` (see README § Releasing) |
+
+Trusted Apple Silicon builds run in a fresh VM on the Mac mini. The Ubuntu step waits for the build; it does not compile the Mac target. Forks and other contributors use GitHub-hosted Macs. If the PR merge commit changes while waiting, update the branch to start a new check.
 
 Local parity: `just ci`. Pre-push runs a fast subset (skips `build-rust`); install via `git config core.hooksPath .githooks`.
 

@@ -67,7 +67,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           GH_TOKEN: ${{ secrets.MINI_CI_DISPATCH }}
-        run: bash scripts/ci/mini.sh rust
+        run: exec bash scripts/ci/mini.sh rust
 
       - uses: dtolnay/rust-toolchain@master
         if: runner.os == 'macOS'
@@ -86,6 +86,7 @@ jobs:
 
       - name: Rust CI
         if: runner.os == 'macOS'
+        timeout-minutes: 30
         run: just ci-rust
         env:
           TZ: UTC
