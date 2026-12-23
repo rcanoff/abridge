@@ -10,43 +10,52 @@ struct MenuBarNativeMenuView: View {
     let appQuitter: any AppQuitting
 
     var body: some View {
-        Button("Open ABridge") { open(.overview) }
+        let status = MenuBarServerStatus(serverStore.runState, isPaused: settingsStore.isPaused)
+        Button("Open ABridge", systemImage: "macwindow") { open(.overview) }
 
         Divider()
 
-        Button {} label: {
-            statusLabel
+        Label {
+            if serverStore.clients.isEmpty {
+                Text(status.label)
+            } else {
+                Text("\(status.label) · \(serverStore.clients.count) authenticated")
+            }
+        } icon: {
+            Image(systemName: status.symbol)
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(status.color)
         }
         .disabled(true)
 
-        Button("\(settingsStore.serverActionTitle) Server") {
+        Button("\(settingsStore.serverActionTitle) Server", systemImage: status.actionSymbol) {
             Task { await settingsStore.toggleServer() }
         }
         .disabled(serverStore.isStarting)
 
-        Button("Copy MCP Endpoint") { copyEndpoint() }
+        Button("Copy MCP Endpoint", systemImage: "doc.on.doc") { copyEndpoint() }
             .disabled(!settingsStore.canConfigureAgent)
 
         Divider()
         Group {
-            Button("Manage Bots…") { open(.overview) }
-            Button("macOS Access…") { open(.permissions) }
-            Button("Recent Activity…") { open(.activity) }
-            Button("Mail Accounts…") { open(.mail) }
-            Button("MCP Server…") { open(.mcp) }
-            Button("General Settings…") { open(.general) }
+            Button("Manage Bots…", systemImage: "cpu") { open(.overview) }
+            Button("macOS Access…", systemImage: "checkmark.shield") { open(.permissions) }
+            Button("Recent Activity…", systemImage: "waveform.path.ecg") { open(.activity) }
+            Button("Mail Accounts…", systemImage: "envelope") { open(.mail) }
+            Button("MCP Server…", systemImage: "server.rack") { open(.mcp) }
+            Button("General Settings…", systemImage: "gearshape") { open(.general) }
                 .keyboardShortcut(",")
         }
         .disabled(inSetup)
 
         Divider()
 
-        Button(updaterService.updateTitle) {
+        Button(updaterService.updateTitle, systemImage: "arrow.triangle.2.circlepath") {
             updaterService.checkForUpdates()
         }
         .disabled(!updaterService.canCheckForUpdates)
 
-        Button("Quit ABridge") {
+        Button("Quit ABridge", systemImage: "power") {
             appQuitter.terminate()
         }
         .disabled(AppQuitCoordinator.isQuitDisabled(serverStore: serverStore))
@@ -55,25 +64,6 @@ struct MenuBarNativeMenuView: View {
     private func open(_ tab: SettingsTab) {
         settingsStore.selectedTab = tab
         presentationStore.requestSettingsWindow()
-    }
-
-    private var statusLabel: some View {
-        let runState = serverStore.runState
-        let label = settingsStore.isPaused ? "MCP Server Paused" : MenuBarMCPStatusFormatting.statusLabel(for: runState)
-        let color = settingsStore.isPaused ? Color.orange : MenuBarMCPStatusFormatting.statusColor(for: runState)
-
-        return HStack(spacing: 6) {
-            Circle()
-                .fill(color)
-                .frame(width: 8, height: 8)
-                .accessibilityHidden(true)
-            Text(label)
-            if !serverStore.clients.isEmpty {
-                Text("· \(serverStore.clients.count) authenticated")
-            }
-        }
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel(label)
     }
 
     private func copyEndpoint() {

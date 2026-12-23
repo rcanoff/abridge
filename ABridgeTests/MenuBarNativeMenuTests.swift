@@ -6,33 +6,25 @@ import Testing
 @Suite("MenuBarNativeMenu")
 struct MenuBarNativeMenuTests {
     @Test(arguments: [
-        (ServerRunState.running, "MCP Server Running"),
-        (ServerRunState.stopped, "MCP Server Stopped"),
-        (ServerRunState.starting, "MCP Server Starting…"),
-        (ServerRunState.error("bind failed"), "MCP Server Error"),
+        (ServerRunState.running, false, "MCP Server Running", Color.green, "pause.fill"),
+        (.stopped, false, "MCP Server Stopped", .red, "play.fill"),
+        (.stopped, true, "MCP Server Paused", .orange, "play.fill"),
+        (.running, true, "MCP Server Paused", .orange, "play.fill"),
+        (.starting, false, "MCP Server Starting…", .yellow, "hourglass"),
+        (.error("bind failed"), false, "MCP Server Error", .red, "arrow.clockwise"),
+        (.error(""), false, "MCP Server Error", .red, "arrow.clockwise"),
     ])
-    func statusLabelMapsRunState(runState: ServerRunState, expectedLabel: String) {
-        #expect(MenuBarMCPStatusFormatting.statusLabel(for: runState) == expectedLabel)
-    }
-
-    @Test
-    func statusColorForRunningIsGreen() {
-        #expect(MenuBarMCPStatusFormatting.statusColor(for: .running) == .green)
-    }
-
-    @Test
-    func statusColorForStoppedIsRed() {
-        #expect(MenuBarMCPStatusFormatting.statusColor(for: .stopped) == .red)
-    }
-
-    @Test
-    func statusColorForStartingIsYellow() {
-        #expect(MenuBarMCPStatusFormatting.statusColor(for: .starting) == .yellow)
-    }
-
-    @Test(arguments: [ServerRunState.error("timeout"), ServerRunState.error("")])
-    func statusColorForErrorIsRed(runState: ServerRunState) {
-        #expect(MenuBarMCPStatusFormatting.statusColor(for: runState) == .red)
+    @MainActor
+    func serverMenuDistinguishesStatusFromNextAction(
+        state: ServerRunState, paused: Bool, label: String, color: Color, action: String
+    ) {
+        let status = MenuBarServerStatus(state, isPaused: paused)
+        #expect(status.label == label)
+        #expect(status.color == color)
+        #expect(status.actionSymbol == action)
+        #expect(status.symbol != status.actionSymbol)
+        #expect(NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil) != nil)
+        #expect(NSImage(systemSymbolName: status.actionSymbol, accessibilityDescription: nil) != nil)
     }
 
     @Test
