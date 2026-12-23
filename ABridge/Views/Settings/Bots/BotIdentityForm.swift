@@ -2,19 +2,19 @@ import SwiftUI
 
 struct BotIdentityForm: View {
     let context: BotContext
-    let source: BotProfile?
+    let source: BotProfile
     let rename: Bool
     @State private var name: String
     @State private var client: String
     @FocusState private var enteringName: Bool
     @Environment(\.colorScheme) private var scheme
 
-    init(context: BotContext, source: BotProfile? = nil, rename: Bool = false) {
+    init(context: BotContext, source: BotProfile, rename: Bool = false) {
         self.context = context
         self.source = source
         self.rename = rename
-        _name = State(initialValue: source.map { rename ? $0.name : String($0.name.prefix(43)) + " copy" } ?? "")
-        _client = State(initialValue: source?.client ?? "custom")
+        _name = State(initialValue: rename ? source.name : String(source.name.prefix(43)) + " copy")
+        _client = State(initialValue: source.client)
     }
 
     private var style: BotStyle {
@@ -27,19 +27,18 @@ struct BotIdentityForm: View {
 
     private var duplicate: Bool {
         context.profiles.contains { bot in
-            !(rename && bot.id == source?.id) && bot.name.caseInsensitiveCompare(trimmed) == .orderedSame
+            !(rename && bot.id == source.id) && bot.name.caseInsensitiveCompare(trimmed) == .orderedSame
         }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 10) {
-                if let source { BotAvatar(bot: source, size: 41) } else { BotSymbol(name: "plus") }
+                BotAvatar(bot: source, size: 41)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(rename ? "Rename bot" : source == nil ? "Add bot" : "Duplicate bot")
+                    Text(rename ? "Rename bot" : "Duplicate bot")
                         .font(.system(size: 17, weight: .semibold))
-                    Text(rename ? "Changing the name keeps the same token." : source == nil
-                        ? "Each bot gets its own access token." : "Copy choices, not credentials.")
+                    Text(rename ? "Changing the name keeps the same token." : "Copy choices, not credentials.")
                         .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                 }
             }
@@ -65,9 +64,7 @@ struct BotIdentityForm: View {
                 if !rename {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "info.circle").font(.system(size: 15))
-                        Text(source == nil
-                            ? "New bots start without access to any apps. Choose what this bot can do after setup."
-                            : "The copy gets the same permissions and its own token. Later changes won’t be shared.")
+                        Text("The copy gets the same permissions and its own token. Later changes won’t be shared.")
                             .font(.system(size: 12.5)).lineSpacing(2).fixedSize(horizontal: false, vertical: true)
                     }
                     .foregroundStyle(style.secondary).padding(.horizontal, 14).padding(.vertical, 12)
@@ -76,8 +73,8 @@ struct BotIdentityForm: View {
                 }
             }
             .padding(.horizontal, 23).padding(.bottom, 20)
-            BotFormButtons(context: context, title: rename ? "Save" : source == nil ? "Create bot" : "Duplicate",
-                           disabled: trimmed.isEmpty || duplicate || (rename && trimmed == source?.name), save: save)
+            BotFormButtons(context: context, title: rename ? "Save" : "Duplicate",
+                           disabled: trimmed.isEmpty || duplicate || (rename && trimmed == source.name), save: save)
         }
         .frame(width: 434)
         .onAppear { enteringName = true }
@@ -86,17 +83,13 @@ struct BotIdentityForm: View {
     private var clientPicker: some View {
         let label = AgentHarness(rawValue: client)?.label ?? client.capitalized
         return BotPicker(title: "Client", value: label, selection: $client) {
-            Text("Custom").tag("custom")
-            ForEach([AgentHarness.grok, .omp]) { Text($0.label).tag($0.rawValue) }
-            Text("Dot").tag("dot")
-            ForEach(AgentHarness.allCases.filter { $0 != .grok && $0 != .omp }) { agent in
-                Text(agent.label).tag(agent.rawValue)
-            }
+            BotClientChoices()
         }
     }
 
     private func save() async throws {
-        if rename, var bot = source {
+        if rename {
+            var bot = source
             bot.name = trimmed
             try await context.save(bot, event: "Bot renamed")
         } else {
@@ -154,10 +147,15 @@ struct BotConfirmation: View {
     }
 
     private var confirmationMessage: String {
-        guard action == .regenerate || action == .revoke,
-              context.settings.remoteDevices.contains(where: { $0.botID == bot.id })
-        else { return labels.message }
-        return labels.message + " Remote devices paired to this bot will need to pair again."
+        guard action == .regenerate || action == .revoke else { return labels.message }
+        var message = labels.message
+        if context.settings.remoteDevices.contains(where: { $0.botID == bot.id }) {
+            message += " Remote devices paired to this bot will need to pair again."
+        }
+        if context.settings.tunnels.record(for: bot.id) != nil {
+            message += " Its OpenAI tunnel will disconnect and the saved OpenAI key will be removed."
+        }
+        return message
     }
 
     var body: some View {

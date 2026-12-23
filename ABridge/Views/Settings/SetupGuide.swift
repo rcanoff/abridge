@@ -44,7 +44,7 @@ struct SetupGuide: View {
                     } description: {
                         Text(settings.bots.loadError ?? "Choose a name, then select the apps this bot can use.")
                     } actions: {
-                        Button("Add bot") { context.workspace.dialog = .add }
+                        Button("Add bot", action: context.addBot)
                             .buttonStyle(BotButtonStyle(primary: true)).disabled(settings.bots.loadError != nil)
                     }
                 }

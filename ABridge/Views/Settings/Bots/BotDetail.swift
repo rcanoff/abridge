@@ -17,6 +17,10 @@ struct BotDetail: View {
         context.settings.serverStore.runState == .running
     }
 
+    private var connection: DotConnectionState? {
+        bot.client == "dot" ? DotConnectionState(context: context, bot: bot) : nil
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             header.padding(.horizontal, 28).padding(.top, 25).padding(.bottom, 19)
@@ -24,6 +28,7 @@ struct BotDetail: View {
             ScrollView {
                 Group {
                     switch workspace.tab {
+                    case .connection: DotConnection(context: context, bot: bot)
                     case .permissions: BotPermissions(context: context, bot: bot)
                     case .token: BotTokenView(context: context, bot: bot)
                     case .activity: BotActivityView(context: context, bot: bot)
@@ -53,7 +58,7 @@ struct BotDetail: View {
                 }
                 .frame(height: 28)
                 HStack(spacing: 6) {
-                    BotPoint(active: running, revoked: bot.token == nil)
+                    BotPoint(active: connection.map { $0 == .connected } ?? running, revoked: bot.token == nil)
                     Text(status)
                     Text("·")
                     TimelineView(.periodic(from: .now, by: 60)) { timeline in
@@ -84,6 +89,18 @@ struct BotDetail: View {
         Menu {
             Button("Rename…", systemImage: "pencil") { workspace.dialog = .rename }
             Button("Duplicate…", systemImage: "doc.on.doc") { workspace.dialog = .duplicate }
+            if let record = context.settings.tunnels.record(for: bot.id) {
+                Divider()
+                if record.mode != .draft {
+                    Button("Replace OpenAI key…", systemImage: "key") {
+                        workspace.tab = .connection
+                        workspace.tunnelSetup = .replace
+                    }
+                }
+                Button("Disconnect tunnel…", systemImage: "link.badge.minus") {
+                    workspace.dialog = .disconnectTunnel
+                }
+            }
             Divider()
             Button("Clear permissions…", systemImage: "shield") { workspace.dialog = .confirm(.clear) }
             if bot.token == nil {
@@ -108,6 +125,7 @@ struct BotDetail: View {
     }
 
     private var status: String {
+        if let connection { return connection.label }
         if bot.token == nil { return "Revoked" }
         if context.settings.isPaused { return "Paused" }
         return running ? "Active" : "Offline"
@@ -123,7 +141,7 @@ struct BotDetail: View {
 
     private var tabs: some View {
         HStack(spacing: 2) {
-            ForEach(BotTab.allCases, id: \.self) { tab in
+            ForEach(BotTab.allCases.filter { $0 != .connection || bot.client == "dot" }, id: \.self) { tab in
                 let selected = workspace.tab == tab
                 Button { workspace.tab = tab } label: {
                     Text(tab.rawValue).font(.system(size: 12.8, weight: selected ? .semibold : .regular)).tracking(-0.1)
@@ -140,7 +158,7 @@ struct BotDetail: View {
                 .buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected : [])
             }
         }
-        .padding(3).frame(width: 382)
+        .padding(3).frame(width: bot.client == "dot" ? 476 : 382)
         .background(style.segment, in: .rect(cornerRadius: 10))
         .accessibilityElement(children: .contain).accessibilityLabel("Bot settings")
     }

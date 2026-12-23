@@ -125,7 +125,7 @@ struct DiagnosticsSettingsView: View {
                         if let provider = entry.provider,
                            let bot = context.profiles.first(where: { $0.id == entry.botId })
                         {
-                            context.choose(bot)
+                            context.choose(bot, tab: .permissions)
                             context.workspace.dialog = .editor(provider)
                         } else {
                             settingsStore.selectedTab = entry.provider == .mail ? .mail : .mcp

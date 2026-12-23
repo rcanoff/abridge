@@ -39,6 +39,15 @@ targets:
       - sdk: WebKit.framework
       - package: Sparkle
     postBuildScripts:
+      - name: Embed OpenAI Tunnel Client
+        script: '"$SRCROOT/scripts/embed-openai-tunnel.sh"'
+        inputFiles:
+          - $(SRCROOT)/scripts/embed-openai-tunnel.sh
+        outputFiles:
+          - $(TARGET_BUILD_DIR)/$(CONTENTS_FOLDER_PATH)/Helpers/tunnel-client
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/OpenAI-Tunnel/NOTICE
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/OpenAI-Tunnel/LICENSE
+          - $(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/OpenAI-Tunnel/tunnel-client-v0.0.23-darwin-arm64-licenses.txt
       - name: Stamp Git Version
         script: '"$SRCROOT/scripts/stamp-build-version.sh"'
         basedOnDependencyAnalysis: false

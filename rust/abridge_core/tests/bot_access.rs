@@ -93,6 +93,63 @@ fn names(port: u16, key: &str) -> Vec<String> {
 }
 
 #[test]
+fn tunnel_uses_only_its_bot_and_only_successful_tunneled_requests_verify_it() {
+  let config = config(vec![bot("red", RED, &[]), bot("blue", BLUE, &[LIST])]);
+  let port = config.port;
+  let handle = create_server(config, Box::new(MockProviderBridge::new())).unwrap();
+  assert!(handle.open_tunnel("red".into()).is_err());
+  handle.start().unwrap();
+  handle.set_usage_logging_enabled(false);
+  assert!(handle.open_tunnel("unknown".into()).is_err());
+  let red = handle.open_tunnel("red".into()).unwrap();
+  let blue = handle.open_tunnel("blue".into()).unwrap();
+  let token = red.bearer_token();
+  assert_ne!(token, RED);
+  assert_eq!(names(port, RED), [GUIDE]);
+  call(port, RED, GUIDE, json!({}), false);
+  call(port, &blue.bearer_token(), GUIDE, json!({}), false);
+  assert_eq!(red.last_list_micros(), 0);
+  assert_eq!(names(port, &token), [GUIDE]);
+  assert!(red.last_list_micros() > 0);
+  assert_eq!(call(port, &token, LIST, json!({}), true)["code"], "capability_disabled");
+  call(port, &token, GUIDE, json!({"topic":"contacts"}), true);
+  assert_eq!(red.last_guide_micros(), 0);
+  call(port, &token, GUIDE, json!({}), false);
+  assert!(red.last_guide_micros() > 0);
+  handle.stop().unwrap();
+}
+
+#[test]
+fn tunnel_keys_die_on_pause_replacement_drop_and_restart_without_revoking_the_bot() {
+  let config = config(vec![bot("red", RED, &[])]);
+  let port = config.port;
+  let handle = create_server(config, Box::new(MockProviderBridge::new())).unwrap();
+  handle.start().unwrap();
+  let denied = |key: &str| {
+    assert_eq!(http_post("/mcp", "127.0.0.1", port, "{}", Some(key)).0, 401);
+  };
+  let first = handle.open_tunnel("red".into()).unwrap();
+  let key = first.bearer_token();
+  assert_eq!(http_post(&format!("/mcp/{key}"), "127.0.0.1", port, "{}", None).0, 401);
+  first.cancel();
+  denied(&key);
+  let previous = handle.open_tunnel("red".into()).unwrap();
+  let next = handle.open_tunnel("red".into()).unwrap();
+  denied(&previous.bearer_token());
+  previous.cancel();
+  let active = next.bearer_token();
+  assert_eq!(names(port, &active), [GUIDE]);
+  drop(next);
+  denied(&active);
+  let last = handle.open_tunnel("red".into()).unwrap();
+  handle.stop().unwrap();
+  handle.start().unwrap();
+  denied(&last.bearer_token());
+  assert_eq!(names(port, RED), [GUIDE]);
+  handle.stop().unwrap();
+}
+
+#[test]
 fn header_and_path_cannot_borrow_a_sibling_or_another_bots_guide() {
   let mut red = bot(
     "red",

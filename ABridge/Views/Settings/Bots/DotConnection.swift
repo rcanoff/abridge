@@ -1,0 +1,205 @@
+import SwiftUI
+
+enum DotConnectionState {
+    case revoked, serverPaused, serverOff, paused, rejected, missing, keychain, failed, starting, offline
+    case setup, ready, connected
+
+    @MainActor init(context: BotContext, bot: BotProfile) {
+        let settings = context.settings
+        let tunnels = settings.tunnels
+        let record = tunnels.record(for: bot.id)
+        if bot.token == nil {
+            self = .revoked
+        } else if settings.isPaused {
+            self = .serverPaused
+        } else if settings.serverStore.isStarting {
+            self = .starting
+        } else if !settings.canConfigureAgent {
+            self = .serverOff
+        } else if record?.mode == .paused {
+            self = .paused
+        } else {
+            self.init(status: tunnels.status(for: bot.id), verified: record?.verifiedAt != nil)
+        }
+    }
+
+    private init(status: TunnelStatus, verified: Bool) {
+        self = switch status {
+        case .rejected: .rejected
+        case .notFound: .missing
+        case .keychain: .keychain
+        case .failed: .failed
+        case .offline: .offline
+        case .starting: .starting
+        case .online: verified ? .connected : .ready
+        case .stopped: .setup
+        }
+    }
+
+    var label: String {
+        switch self {
+        case .revoked: "Revoked"
+        case .serverPaused, .paused: "Paused"
+        case .serverOff, .offline: "Offline"
+        case .rejected: "Key rejected"
+        case .missing: "Tunnel not found"
+        case .keychain: "Key unavailable"
+        case .failed: "Connection failed"
+        case .starting: "Connecting…"
+        case .setup: "Setup needed"
+        case .ready: "Tunnel ready"
+        case .connected: "Connected"
+        }
+    }
+
+    var seal: DotChain.Seal {
+        switch self {
+        case .connected: .done
+        case .setup, .starting, .ready: .locked
+        default: .warning
+        }
+    }
+}
+
+struct DotConnection: View {
+    let context: BotContext
+    let bot: BotProfile
+    @Environment(\.colorScheme) private var scheme
+
+    private var style: BotStyle {
+        BotStyle(scheme: scheme)
+    }
+
+    private var tunnels: OpenAITunnelStore {
+        context.settings.tunnels
+    }
+
+    private var record: OpenAITunnel? {
+        tunnels.record(for: bot.id)
+    }
+
+    private var state: DotConnectionState {
+        DotConnectionState(context: context, bot: bot)
+    }
+
+    private var apps: [String] {
+        context.visibleApps.filter { bot.grant(for: $0).enabled }.map(\.title)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(spacing: 0) {
+                DotChain(bot: bot, seal: state.seal).padding(.bottom, 13)
+                Text(message.title).font(.system(size: 21, weight: .semibold)).tracking(-0.74)
+                    .frame(minHeight: 29).accessibilityAddTraits(.isHeader)
+                Text(message.subtitle).font(.system(size: 13)).lineSpacing(2).foregroundStyle(style.secondary)
+                    .frame(maxWidth: 424, minHeight: 19).padding(.top, 5)
+                HStack(spacing: 8) { actions }.buttonStyle(DotButtonStyle()).padding(.top, 17)
+            }
+            .multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.top, 24).padding(.bottom, 30)
+            Text("OpenAI connection").font(.system(size: 14, weight: .semibold))
+                .padding(.horizontal, 9).frame(height: 22).padding(.bottom, 9)
+            DotCard {
+                DotRow(icon: "lock", title: "Secure MCP Tunnel", detail: record?.id ?? "Not configured",
+                       compact: true, monospaced: record != nil) { toggle }
+                Divider()
+                DotRow(icon: "key", title: "Restricted API key", detail: keySummary, compact: true) {
+                    if state == .rejected { Text("Rejected").foregroundStyle(style.orange) }
+                }
+                if let date = record?.verifiedAt {
+                    Divider()
+                    TimelineView(.periodic(from: .now, by: 60)) { timeline in
+                        DotRow(icon: "waveform.path.ecg", title: "Last connection test",
+                               detail: "Get skill guide · " + BotTime.ago(date, now: timeline.date).lowercased(),
+                               compact: true)
+                        {
+                            Button("Test again") { context.workspace.tunnelSetup = .test }.disabled(state != .connected)
+                        }
+                    }
+                }
+                Divider()
+                DotRow(icon: "checkmark.shield", title: "App permissions",
+                       detail: apps.isEmpty ? "All off" : "\(apps.count) enabled", compact: true)
+                {
+                    Button("Review", action: permissions)
+                }
+            }
+            .buttonStyle(DotButtonStyle(.row))
+            DotNote(text: """
+            OpenAI can see tool requests and results. The ABridge token stays on this Mac. \
+            Pausing the tunnel stops new requests.
+            """, icon: "info.circle")
+        }
+    }
+
+    private var message: (title: String, subtitle: String) {
+        switch state {
+        case .revoked: ("Access revoked", "This bot can’t connect until you issue a new access token.")
+        case .serverPaused: ("Server paused", "The local server is paused for every bot.")
+        case .serverOff:
+            ("Server stopped", context.settings.serverStore.lastError ?? "Start the MCP server to connect.")
+        case .paused: ("Tunnel paused", "\(bot.name) can’t reach this Mac. Other bots are unaffected.")
+        case .rejected:
+            ("OpenAI key rejected", "The key may have expired or lack Tunnels access. "
+                + "Your plugin and permissions are saved.")
+        case .missing: ("Tunnel not found", "Check the ID and make sure the key belongs to the same organization.")
+        case .keychain: ("OpenAI key unavailable", "Unlock Keychain and try again, or replace the saved key.")
+        case .failed: ("Couldn’t start the tunnel", "Check that ABridge can run the bundled OpenAI client.")
+        case .starting: ("Connecting to OpenAI…", "Waiting for the secure tunnel to come online.")
+        case .offline: ("Reconnecting…", "Keep this Mac awake and online. The tunnel will retry automatically.")
+        case .setup, .ready: ("Finish connecting", "Your setup progress is saved for this bot.")
+        case .connected: ("Connection verified", apps.isEmpty ? "\(bot.name) can reach ABridge. No apps are shared."
+                : "\(bot.name) has access to \(apps.formatted(.list(type: .and))).")
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        switch state {
+        case .revoked: Button("Issue token…") { context.workspace.dialog = .confirm(.issue) }
+        case .serverPaused, .serverOff: Button(context.settings.serverActionTitle + " server") { context.resume() }
+        case .paused: Button("Resume tunnel", action: resume)
+        case .rejected, .keychain, .missing:
+            Button("Replace key…") { context.workspace.tunnelSetup = .replace }
+            if state == .missing {
+                Button("Change tunnel…") { context.workspace.dialog = .disconnectTunnel }
+                    .buttonStyle(DotButtonStyle(.secondary))
+            } else {
+                Button("Try again", action: resume).buttonStyle(DotButtonStyle(.secondary))
+            }
+        case .failed: Button("Try again", action: resume)
+        case .starting, .offline: ProgressView().controlSize(.small)
+        case .setup, .ready: Button("Continue setup") { context.workspace.tunnelSetup = .connect }
+        case .connected:
+            Button("Choose permissions", action: permissions)
+            Button("View activity") { context.workspace.tab = .activity }.buttonStyle(DotButtonStyle(.secondary))
+        }
+    }
+
+    @ViewBuilder private var toggle: some View {
+        if state == .paused {
+            Button("Resume", action: resume)
+        } else if record?.mode == .active, context.settings.canConfigureAgent,
+                  !tunnels.status(for: bot.id).needsAttention
+        {
+            Button("Pause") {
+                tunnels.pause(bot.id)
+                context.record(bot, event: "Tunnel paused", detail: "OpenAI · This bot only")
+            }
+        }
+    }
+
+    private var keySummary: String {
+        if state == .rejected { return "Expired or missing Tunnels access" }
+        if state == .keychain { return "Keychain unavailable" }
+        return record == nil || record?.mode == .draft ? "Not configured" : "Keychain · Requires Tunnels: Read and Use"
+    }
+
+    private func permissions() {
+        context.workspace.tab = .permissions
+    }
+
+    private func resume() {
+        tunnels.resume(bot.id)
+        context.record(bot, event: "Tunnel requested", detail: "OpenAI · This bot only")
+    }
+}

@@ -390,6 +390,7 @@ impl ServerHandle {
         .iter()
         .map(|bot| BotSession {
           token: zeroize::Zeroizing::new(bot.bearer_token.clone()),
+          tunnel: Default::default(),
           state: Arc::new(McpState::new(
             bot,
             &inner.config,
@@ -492,6 +493,20 @@ impl ServerHandle {
     inner.phase = ServerPhase::Stopped;
     inner.status = initial_status(&inner.config);
     Ok(())
+  }
+
+  /// Issue a transient, header-only credential for one already authorized bot.
+  pub fn open_tunnel(&self, bot_id: String) -> Result<Arc<crate::TunnelSession>, CoreError> {
+    let inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
+    if inner.phase != ServerPhase::Running {
+      return Err(CoreError::StateUnavailable);
+    }
+    let sessions = inner.sessions.as_deref().ok_or(CoreError::StateUnavailable)?;
+    let session = sessions
+      .iter()
+      .find(|bot| bot.state.bot_id() == bot_id)
+      .ok_or(CoreError::StateUnavailable)?;
+    session.tunnel.open()
   }
 
   /// Explicit opt-in only after local startup. Network errors do not take down localhost.

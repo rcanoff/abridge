@@ -122,7 +122,7 @@ private struct MailBotRow: View {
         let style = BotStyle(scheme: scheme)
         let summary = BotMailSummary.access(for: bot, accounts: context.accounts)
         Button {
-            context.choose(bot)
+            context.choose(bot, tab: .permissions)
             context.workspace.dialog = .editor(.mail)
         } label: {
             HStack(spacing: 12) {

@@ -15,6 +15,7 @@ use crate::mcp::McpState;
 
 pub(crate) struct BotSession {
   pub token: Zeroizing<String>,
+  pub tunnel: crate::tunnel::TunnelSlot,
   pub state: Arc<McpState>,
 }
 
@@ -80,15 +81,24 @@ pub async fn require_bearer(
   };
   // Compare every key. Only the matching immutable state, never the credentials, reaches dispatch.
   let mut selected = None;
+  let mut traffic = None;
+  let tunnel = request.uri().path() == "/mcp" && provided.starts_with(crate::tunnel::PREFIX);
   for session in sessions.iter() {
     if constant_time_eq(provided.as_bytes(), session.token.as_bytes()) {
       selected = Some(&session.state);
+    }
+    if tunnel && let Some(observation) = session.tunnel.authenticate(provided) {
+      selected = Some(&session.state);
+      traffic = Some(observation);
     }
   }
   let Some(state) = selected else {
     return unauthorized_response();
   };
   request.extensions_mut().insert(Arc::clone(state));
+  if let Some(traffic) = traffic {
+    request.extensions_mut().insert(traffic);
+  }
   next.run(request).await
 }
 

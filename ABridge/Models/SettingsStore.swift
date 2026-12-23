@@ -30,6 +30,7 @@ final class SettingsStore {
     let appSettings: AppSettings
     let bots: BotStore
     let serverStore: ServerStore
+    let tunnels: OpenAITunnelStore
     private let appStore: AppStore
     private let launchAtLoginService: any LaunchAtLoginManaging
     private let makeStorage: (Bool) -> any BearerTokenPersisting
@@ -50,6 +51,8 @@ final class SettingsStore {
         self.appStore = appStore
         self.launchAtLoginService = launchAtLoginService
         self.makeStorage = makeStorage
+        tunnels = OpenAITunnelStore(settings: appSettings, bots: bots, server: serverStore)
+        serverStore.tunnels = tunnels
     }
 
     var endpointURL: String {
@@ -149,6 +152,7 @@ final class SettingsStore {
     func saveBots(_ profiles: [BotProfile]) async throws {
         do {
             try bots.replace(profiles)
+            tunnels.profilesChanged()
         } catch let error as BotStoreError where error == .saveFailed || error == .unavailable {
             // A failed revocation must not leave the old key serving or restore it at next launch.
             await disableStaleAccess()
@@ -240,6 +244,7 @@ final class SettingsStore {
         guard !didPerformLaunchRestore else { return }
         didPerformLaunchRestore = true
 
+        tunnels.profilesChanged()
         await refreshBotAccess()
     }
 }

@@ -25,7 +25,7 @@ struct SettingsWindowView: View {
     var body: some View {
         ZStack {
             Group {
-                if let setup {
+                if let setup, !workspace.adding, workspace.tunnelSetup == nil {
                     SetupGuide(context: context, step: setup, move: moveSetup)
                 } else {
                     HStack(spacing: 0) {
@@ -95,9 +95,23 @@ struct SettingsWindowView: View {
         }
         .onChange(of: settingsStore.selectedTab) { _, tab in
             if setup != nil, tab == .mail { moveSetup(nil) }
+            if tab != .overview {
+                workspace.adding = false
+                workspace.tunnelSetup = nil
+            }
+        }
+        .onChange(of: workspace.tunnelSetup) { _, step in
+            if setup != nil, step != nil { moveSetup(nil) }
+        }
+        .onChange(of: settingsStore.tunnels.removalFailed, initial: true) { _, failed in
+            if failed {
+                workspace.error = ("Tunnel stopped",
+                                   "Unlock Keychain and reopen ABridge to remove the saved OpenAI key.")
+            }
         }
         .onAppear {
             presentationStore.settingsWindowDidOpen()
+            if workspace.selectedID == nil, context.selected?.client == "dot" { workspace.tab = .connection }
             refreshAccess()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -105,15 +119,15 @@ struct SettingsWindowView: View {
         }
         .onDisappear {
             context.dismiss()
-            workspace.tab = .permissions
+            workspace.adding = false
+            workspace.tunnelSetup = nil
+            workspace.tab = context.selected?.client == "dot" ? .connection : .permissions
             presentationStore.settingsWindowDidClose()
         }
     }
 
     @ViewBuilder private func modal(_ dialog: BotDialog) -> some View {
-        if case .add = dialog {
-            BotIdentityForm(context: context)
-        } else if case let .deleteBot(bot) = dialog {
+        if case let .deleteBot(bot) = dialog {
             SettingsConfirmation(
                 context: context, title: "Delete bot “\(bot.name)”?",
                 message: "This permanently deletes the bot and its permissions. "
@@ -133,7 +147,16 @@ struct SettingsWindowView: View {
 
     @ViewBuilder private func botModal(_ dialog: BotDialog, for bot: BotProfile) -> some View {
         switch dialog {
-        case .add, .deleteBot, .mailAccount, .removeMailAccount: EmptyView()
+        case .deleteBot, .mailAccount, .removeMailAccount: EmptyView()
+        case .disconnectTunnel:
+            SettingsConfirmation(context: context, title: "Disconnect this tunnel?",
+                                 message: "This stops the tunnel and removes its key from this Mac. "
+                                     + "It doesn’t delete the OpenAI tunnel or plugin.",
+                                 button: "Disconnect tunnel")
+            {
+                try settingsStore.tunnels.disconnect(bot.id)
+                context.record(bot, event: "Tunnel disconnected", detail: "OpenAI · This bot only")
+            }
         case .rename: BotIdentityForm(context: context, source: bot, rename: true)
         case .duplicate: BotIdentityForm(context: context, source: bot)
         case let .confirm(action): BotConfirmation(context: context, bot: bot, action: action)
@@ -162,6 +185,12 @@ struct SettingsWindowView: View {
             if let message = settingsStore.bots.loadError {
                 ContentUnavailableView("Couldn’t open bots", systemImage: "lock.trianglebadge.exclamationmark",
                                        description: Text(message))
+            } else if workspace.adding {
+                AddBotView(context: context)
+            } else if let bot = context.selected, bot.client == "dot", bot.token != nil,
+                      let mode = workspace.tunnelSetup
+            {
+                DotSetupView(context: context, bot: bot, mode: mode).id(bot.id)
             } else if let bot = context.selected {
                 BotDetail(context: context, bot: bot).id(bot.id)
             } else {
@@ -170,7 +199,7 @@ struct SettingsWindowView: View {
                 } description: {
                     Text("Each bot gets its own token. Nothing is shared until you choose its tools.")
                 } actions: {
-                    Button("Add bot") { workspace.dialog = .add }.buttonStyle(BotButtonStyle(primary: true))
+                    Button("Add bot", action: context.addBot).buttonStyle(BotButtonStyle(primary: true))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }

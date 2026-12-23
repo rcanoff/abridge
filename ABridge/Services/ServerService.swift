@@ -96,6 +96,11 @@ actor ServerService: ServerServing {
         }
     }
 
+    func openTunnel(for botID: String) throws -> TunnelSession {
+        guard let handle, !Task.isCancelled else { throw TunnelSetupError.unavailable }
+        return try handle.openTunnel(botId: botID)
+    }
+
     func remoteStatus() -> RemoteStatus? {
         remoteSetupFailed ? .unavailable : handle?.remoteStatus()
     }
