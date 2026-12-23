@@ -166,23 +166,217 @@ struct ProviderPermissionPresentationTests {
         #expect(!ProviderPermissionKind.mail.needsOSAccess)
         #expect(ProviderPermissionKind.mail.calendarSharingKind == nil)
     }
+}
+
+/// Mail account rows: what the owner reads for each server and sync state.
+extension ProviderPermissionPresentationTests {
+    @Test(arguments: [
+        (MailAccountState.connecting, "Connecting"),
+        (.syncing, "Syncing"),
+        (.idle, "Up to date"),
+        (.offline, "Sync interrupted, retrying"),
+        (.authFailed, "Login failed"),
+        (.error, "Sync error, retrying"),
+    ])
+    func mailRowNamesEachStateAndWarnsOnlyOnFailures(state: MailAccountState, title: String) {
+        let row = mailRow(mailStatus(state, messages: 5, bodies: 5))
+        let failed = [.offline, .authFailed, .error].contains(state)
+        #expect(row.title == title)
+        #expect(row.isProblem == failed)
+        #expect((row.guidance != nil) == failed)
+    }
+
+    @Test(arguments: [
+        (UInt64(0), UInt64(0), "Up to date", "messages", "bodies"),
+        (1, 0, "Body search incomplete", "message", "bodies"),
+        (1, 1, "Up to date", "message", "body"),
+        (44250, 2948, "Body search incomplete", "messages", "bodies"),
+    ])
+    func mailRowSeparatesIndexedMessagesFromCachedBodies(
+        messages: UInt64, bodies: UInt64, title: String, messageNoun: String, bodyNoun: String
+    ) {
+        let row = mailRow(mailStatus(.idle, messages: messages, bodies: bodies))
+        #expect(row.title == title)
+        #expect(row.isProblem == false)
+        #expect(row.counts == "\(messages.formatted()) \(messageNoun) indexed · "
+            + "\(bodies.formatted()) \(bodyNoun) cached")
+    }
 
     @Test
-    func mailStatusWordsArePlain() {
-        #expect(MailAccountStatusPresentation.stateTitle(.idle) == "Up to date")
-        #expect(MailAccountStatusPresentation.stateTitle(.authFailed) == "Password rejected, change it to resume")
-        #expect(MailAccountStatusPresentation.isProblem(.offline))
-        #expect(!MailAccountStatusPresentation.isProblem(.syncing))
-        let status = MailAccountStatus(
-            identifier: "jpark001",
-            state: .syncing,
-            messageCount: 1,
-            indexedCount: 0,
-            lastSyncUtc: "2026-11-27T12:00:00Z",
-            lastError: nil
+    func populatedMailCacheStillWaitsForTheFirstSyncOfTheSession() {
+        let row = mailRow(mailStatus(.syncing, messages: 44250, bodies: 44250, lastSync: nil))
+        #expect(row.title == "Syncing")
+        #expect(row.lastSync == nil)
+        #expect(row.timing == "Waiting for first sync this session")
+    }
+
+    @Test(arguments: [("2026-11-27T12:00:00Z", 0.0), ("2026-11-27T12:00:00.250Z", 0.25)])
+    func mailRowReadsWholeAndFractionalSyncTimes(value: String, fraction: Double) throws {
+        let row = mailRow(mailStatus(.idle, lastSync: value))
+        let date = try #require(row.lastSync)
+        let expected = try Date("2026-11-27T12:00:00Z", strategy: .iso8601).addingTimeInterval(fraction)
+        #expect(abs(date.timeIntervalSince(expected)) < 0.001)
+        #expect(row.timing == nil)
+    }
+
+    @Test(arguments: [(MailAccountState.idle, String?.none), (.idle, "yesterday"), (.syncing, "")])
+    func mailRowAdmitsAnUnavailableSyncTime(state: MailAccountState, value: String?) {
+        let row = mailRow(mailStatus(state, lastSync: value))
+        #expect(row.lastSync == nil)
+        #expect(row.timing == "Last sync unavailable")
+    }
+
+    @Test
+    func missingMailStatusIsStartingWithoutCounts() {
+        let unobserved = mailRow(sample: nil)
+        #expect(unobserved.title == "Starting")
+        #expect(unobserved.timing == nil)
+        let missing = mailRow(nil)
+        #expect(missing.title == "Starting")
+        #expect(missing.isProblem == false)
+        #expect(missing.counts == nil)
+        #expect(missing.timing == "Waiting for first sync this session")
+    }
+
+    @Test(arguments: [MailAccountState.offline, .authFailed, .error])
+    func mailFailureShowsItsReasonOrAFallback(state: MailAccountState) {
+        let reason = "The mail server timed out. Check your connection."
+        #expect(mailRow(mailStatus(state, lastError: reason)).guidance == reason)
+        let fallback = mailRow(mailStatus(state)).guidance
+        #expect(fallback?.isEmpty == false)
+        #expect(mailRow(mailStatus(state, lastError: "")).guidance == fallback)
+    }
+
+    @Test
+    func throttledMailAccountIsNotCalledOffline() {
+        let reason = "The provider is limiting requests. ABridge will retry automatically."
+        let row = mailRow(mailStatus(.offline, lastError: reason))
+        #expect(row.title == "Sync interrupted, retrying")
+        #expect(row.guidance == reason)
+        #expect(row.isProblem)
+    }
+
+    @Test(arguments: [MailAccountState.connecting, .syncing, .idle])
+    func recoveredMailAccountHidesItsPreviousError(state: MailAccountState) {
+        let row = mailRow(mailStatus(state, lastError: "The mail server timed out. Check your connection."))
+        #expect(row.guidance == nil)
+        #expect(row.isProblem == false)
+    }
+
+    @Test(arguments: [nil, MailAccountState.connecting, .syncing])
+    func delayedMailProgressGetsAHintWithoutClaimingFailure(state: MailAccountState?) {
+        let status = state.map { mailStatus($0, lastError: "Old failure") }
+        let row = mailRow(sample: delayedMailSample(status))
+        #expect(row.title == mailRow(status).title)
+        #expect(row.isProblem)
+        #expect(row.guidance == "No visible progress for 5 minutes. Check your connection.")
+    }
+
+    @Test(arguments: [
+        (ServerRunState.starting, false, "Starting"),
+        (.starting, true, "Pausing"),
+        (.running, true, "Pausing"),
+        (.stopped, false, "Server stopped"),
+        (.stopped, true, "Paused"),
+        (.error("private detail"), false, "Server error"),
+        (.error("private detail"), true, "Server error"),
+    ])
+    func inactiveServerHidesStaleMailProgress(server: ServerRunState, paused: Bool, title: String) {
+        let stale = MailSyncSample(status: mailStatus(.idle, lastError: "Old failure"), previous: nil, now: .now)
+        let row = MailAccountStatusPresentation(
+            sample: stale, server: server, paused: paused, issue: nil, needsPassword: true
         )
-        #expect(MailAccountStatusPresentation.countsLine(status) == "1 message, 0 indexed for search")
-        #expect(MailAccountStatusPresentation.lastSyncDate(status) != nil)
+        #expect(row.title == title)
+        #expect(row.isProblem == (title == "Server error"))
+        #expect(row.counts == nil)
+        #expect(row.lastSync == nil)
+        #expect(row.timing == nil)
+        #expect(row.guidance?.contains("private detail") != true)
+        #expect(row.guidance?.contains("Old failure") != true)
+    }
+
+    @Test
+    func stoppedOrFailedServerExplainsTheNextStep() {
+        func guidance(_ server: ServerRunState, paused: Bool) -> String? {
+            MailAccountStatusPresentation(
+                sample: nil, server: server, paused: paused, issue: nil, needsPassword: false
+            ).guidance
+        }
+        #expect(guidance(.stopped, paused: false)?.contains("Start") == true)
+        #expect(guidance(.stopped, paused: true)?.contains("Resume") == true)
+        #expect(guidance(.error("private detail"), paused: false)?.contains("Retry") == true)
+        #expect(guidance(.error("private detail"), paused: true)
+            == "Couldn't confirm the server stopped. Check MCP Server settings.")
+    }
+
+    @Test(arguments: [(false, "Starting"), (true, "Pausing")])
+    func stalledServerTransitionPointsToServerSettings(paused: Bool, title: String) {
+        let row = MailAccountStatusPresentation(
+            sample: delayedMailSample(nil), server: .starting, paused: paused, issue: nil, needsPassword: false
+        )
+        #expect(row.title == title)
+        #expect(row.isProblem)
+        #expect(row.guidance
+            == "No visible progress for 5 minutes. Check MCP Server settings. Restart ABridge if this continues.")
+    }
+
+    @Test(arguments: [
+        (MailAccountInputError.invalidAddress,
+         "This email address is invalid. Remove the account and add it again with the correct address."),
+        (.duplicateAddress, "More than one account uses this address. Remove the duplicate account."),
+        (.invalidAlias, MailAccountInputError.invalidAlias.message),
+        (.duplicateAlias, MailAccountInputError.duplicateAlias.message),
+        (.invalidSettings, MailAccountInputError.invalidSettings.message),
+        (.requiresVerification, MailAccountInputError.requiresVerification.message),
+    ])
+    func savedAccountIssueOffersARepairThatWorks(issue: MailAccountInputError, guidance: String) {
+        let row = MailAccountStatusPresentation(
+            sample: nil, server: .running, paused: false, issue: issue, needsPassword: false
+        )
+        #expect(row.title == "Check account settings")
+        #expect(row.isProblem)
+        #expect(row.guidance == guidance)
+    }
+
+    @Test
+    func mailRepairsTakePriorityOverStaleProgress() {
+        let sample = MailSyncSample(status: mailStatus(.idle), previous: nil, now: .now)
+        let invalid = MailAccountStatusPresentation(
+            sample: sample, server: .error("private detail"), paused: true, issue: .invalidSettings, needsPassword: true
+        )
+        #expect(invalid.guidance == MailAccountInputError.invalidSettings.message)
+        #expect(invalid.isProblem)
+        #expect(invalid.counts == nil)
+        let locked = MailAccountStatusPresentation(
+            sample: sample, server: .running, paused: false, issue: nil, needsPassword: true
+        )
+        #expect(locked.title == "Password unavailable")
+        #expect(locked.guidance?.contains("Keychain") == true)
+        #expect(locked.isProblem)
+        #expect(locked.counts == nil)
+        #expect(locked.lastSync == nil)
+    }
+
+    private func mailStatus(
+        _ state: MailAccountState, messages: UInt64 = 0, bodies: UInt64 = 0,
+        lastSync: String? = "2026-11-27T12:00:00Z", lastError: String? = nil
+    ) -> MailAccountStatus {
+        MailAccountStatus(identifier: "jpark001", state: state, messageCount: messages, indexedCount: bodies,
+                          lastSyncUtc: lastSync, lastError: lastError)
+    }
+
+    private func mailRow(_ status: MailAccountStatus?) -> MailAccountStatusPresentation {
+        mailRow(sample: MailSyncSample(status: status, previous: nil, now: .now))
+    }
+
+    private func mailRow(sample: MailSyncSample?) -> MailAccountStatusPresentation {
+        MailAccountStatusPresentation(sample: sample, server: .running, paused: false, issue: nil, needsPassword: false)
+    }
+
+    private func delayedMailSample(_ status: MailAccountStatus?) -> MailSyncSample {
+        let start = SuspendingClock.now
+        let first = MailSyncSample(status: status, previous: nil, now: start)
+        return MailSyncSample(status: status, previous: first, now: start.advanced(by: .seconds(300)))
     }
 }
 

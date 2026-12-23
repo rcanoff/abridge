@@ -111,3 +111,23 @@ enum MailAccountIdentifier {
         }
     }
 }
+
+/// One account's sync status as the open Mail pane last saw it. Never persisted.
+struct MailSyncSample: Equatable {
+    /// Awake time without a visible change before a sync counts as delayed.
+    static let delay: Duration = .seconds(300)
+
+    /// Nil when the server has no status for the account yet.
+    let status: MailAccountStatus?
+    let isDelayed: Bool
+    private let unchangedSince: SuspendingClock.Instant
+
+    init(status: MailAccountStatus?, previous: Self?, now: SuspendingClock.Instant) {
+        self.status = status
+        unchangedSince = if let previous, previous.status == status { previous.unchangedSince } else { now }
+        isDelayed = switch status?.state {
+        case nil, .connecting, .syncing: unchangedSince.duration(to: now) >= Self.delay
+        case .idle, .offline, .authFailed, .error: false
+        }
+    }
+}

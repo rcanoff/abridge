@@ -85,6 +85,8 @@ pub(crate) struct State {
   pub(crate) command_delay: std::time::Duration,
   /// The next this many body fetches (`BODY.PEEK[]` or part sections) are answered `NO [LIMIT]`.
   pub(crate) throttle_body_fetches: usize,
+  /// Answer every body fetch with a plain `NO` (not a limit).
+  pub(crate) reject_body_fetch: bool,
   /// Logins beyond this many live connections are refused with `NO [UNAVAILABLE]`.
   pub(crate) max_connections: Option<usize>,
   /// Connections logged in now, and the most at once.
@@ -150,6 +152,7 @@ impl FakeServer {
         version: 0,
         command_delay: std::time::Duration::ZERO,
         throttle_body_fetches: 0,
+        reject_body_fetch: false,
         max_connections: None,
         live: 0,
         peak_live: 0,

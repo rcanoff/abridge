@@ -1,15 +1,17 @@
-//! Sync visibility and counting: `sync_note` phases on every list, one store counter, newest-first ordering of
-//! sender-only matches, trashed drafts left out of threads, and paging through a large inbox.
+//! Sync visibility and counting: `sync_note` phases on every list, safe failure reasons, one store counter,
+//! newest-first ordering of sender-only matches, trashed drafts left out of threads, and paging through a large inbox.
 
 use std::sync::Arc;
 
+use abridge_mail_net::MailNetError;
 use abridge_mail_store::{MailboxRole, StoreStats};
 use serde_json::{Value, json};
 
 use super::fixture::{Harness, JORDAN, RILEY, message, tuning};
 use crate::config::{ProviderRequest, ProviderResponse};
-use crate::mail::fake::FakeServer;
+use crate::mail::fake::{FakeServer, PASSWORD};
 use crate::mail::runtime::MailRuntime;
+use crate::mail::status::MailAccountState;
 use crate::providers::ProviderBridge;
 
 struct NoProvider;
@@ -124,6 +126,145 @@ fn counts_come_from_the_store() {
     2,
     "the FFI status reads the same counter"
   );
+}
+
+#[test]
+fn failures_never_quote_the_server() {
+  let (h, mail) = setup(|_| {});
+  let hostile = || "SENTINEL password=made-up-secret Subject: Private lunch".to_owned();
+  let timeout = ("timed out", "Check your connection");
+  let tls = ("secure connection failed", "Check the server name and certificate");
+  let unreachable = ("Cannot reach", "Check your network and server settings");
+  let unsupported = ("does not support this connection", "Check the IMAP settings");
+  let cases = [
+    (
+      MailNetError::CommandRejected {
+        command: "LIST",
+        reason: hostile(),
+      },
+      MailAccountState::Error,
+      ("refused a sync request", "Check account access with your provider"),
+    ),
+    (
+      MailNetError::Throttled { reason: hostile() },
+      MailAccountState::Offline,
+      ("limiting requests", "retry automatically"),
+    ),
+    (
+      MailNetError::TlsFailed {
+        host: hostile(),
+        reason: hostile(),
+      },
+      MailAccountState::Error,
+      tls,
+    ),
+    (MailNetError::StartTlsUnavailable, MailAccountState::Error, tls),
+    (
+      MailNetError::ConnectTimeout {
+        host: hostile(),
+        port: 993,
+        seconds: 30,
+      },
+      MailAccountState::Offline,
+      timeout,
+    ),
+    (
+      MailNetError::CommandTimeout {
+        command: "FETCH",
+        seconds: 60,
+      },
+      MailAccountState::Offline,
+      timeout,
+    ),
+    (
+      MailNetError::NetworkUnreachable {
+        host: hostile(),
+        port: 993,
+        reason: hostile(),
+      },
+      MailAccountState::Offline,
+      unreachable,
+    ),
+    (MailNetError::ConnectionClosed, MailAccountState::Offline, unreachable),
+    (
+      MailNetError::ProtocolError { reason: hostile() },
+      MailAccountState::Offline,
+      ("Unexpected mail server response", "Verify the IMAP settings"),
+    ),
+    (
+      MailNetError::AuthUnsupported { reason: hostile() },
+      MailAccountState::Error,
+      unsupported,
+    ),
+    (
+      MailNetError::Unsupported { capability: "MOVE" },
+      MailAccountState::Error,
+      unsupported,
+    ),
+    (
+      MailNetError::MailboxNotFound { mailbox: hostile() },
+      MailAccountState::Error,
+      ("Mail sync failed", "Check the account settings"),
+    ),
+    (
+      MailNetError::AuthFailed,
+      MailAccountState::AuthFailed,
+      ("rejected the login", "check the username and password"),
+    ),
+  ];
+  for (error, state, (reason, action)) in cases {
+    h.account.status.set_network_failure(&error);
+    let status = mail.statuses().remove(0);
+    assert_eq!(status.state, state, "{}", error.code());
+    let listed = &call(&mail, "list_accounts", json!({}))["accounts"][0];
+    assert_eq!(listed["last_error"], json!(status.last_error));
+    let shown = format!("{status:?} {listed}");
+    for private in ["SENTINEL", "made-up-secret", "Private lunch"] {
+      assert!(!shown.contains(private), "{}: {shown}", error.code());
+    }
+    let message = status.last_error.unwrap();
+    assert!(message.contains(reason), "{}: {message}", error.code());
+    assert!(message.contains(action), "{}: {message}", error.code());
+  }
+}
+
+#[test]
+fn rejected_login_on_demand_is_safe() {
+  let (h, mail) = setup(|server| server.change(|state| state.password = "rotated-secret".into()));
+  let error = h
+    .account
+    .block_on(async { h.account.connected_session().await.map(|_| ()) })
+    .unwrap_err();
+  assert_eq!(error.code, "auth_failed");
+
+  let status = mail.statuses().remove(0);
+  assert_eq!(status.state, MailAccountState::AuthFailed);
+  let listed = &call(&mail, "list_accounts", json!({}))["accounts"][0];
+  assert_eq!(listed["state"], "auth_failed");
+  let shown = format!("{status:?} {listed}");
+  assert!(
+    !shown.contains(PASSWORD) && !shown.contains("rotated-secret"),
+    "{shown}"
+  );
+  let message = status.last_error.unwrap();
+  assert!(message.contains("check the username and password"), "{message}");
+}
+
+#[test]
+fn completed_pass_clears_the_failure() {
+  let (h, mail) = setup(|_| {});
+  h.account.status.set_network_failure(&MailNetError::ConnectionClosed);
+  assert!(mail.statuses()[0].last_error.is_some());
+
+  h.account.status.set_synced(StoreStats::default(), 1_767_225_600);
+  h.account.status.set_state(MailAccountState::Idle);
+  let status = mail.statuses().remove(0);
+  assert_eq!(status.state, MailAccountState::Idle);
+  assert_eq!(status.last_error, None);
+  let listed = &call(&mail, "list_accounts", json!({}))["accounts"][0];
+  assert_eq!(listed["state"], "idle");
+  assert_eq!(listed["last_sync"], "2026-01-01T00:00:00Z");
+  assert!(listed.get("last_error").is_none(), "{listed}");
 }
 
 #[test]

@@ -3,6 +3,7 @@
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use abridge_mail_net::MailNetError;
 use abridge_mail_store::StoreStats;
 
 /// What an account's sync is doing.
@@ -91,12 +92,23 @@ impl StatusCell {
     self.update(|status| status.state = state);
   }
 
-  /// Records a failure and the state it leaves the account in.
-  pub(crate) fn set_failure(&self, state: MailAccountState, message: &str) {
+  /// Records a failure and the state it leaves the account in. The message reaches the UI and agents, so it is fixed
+  /// text: never server text or a formatted error.
+  pub(crate) fn set_failure(&self, state: MailAccountState, message: &'static str) {
     self.update(|status| {
       status.state = state;
       status.last_error = Some(message.to_owned());
     });
+  }
+
+  /// Records a network failure as a fixed reason and remedy.
+  pub(crate) fn set_network_failure(&self, error: &MailNetError) {
+    let state = match error {
+      MailNetError::AuthFailed => MailAccountState::AuthFailed,
+      error if error.is_retryable() => MailAccountState::Offline,
+      _ => MailAccountState::Error,
+    };
+    self.set_failure(state, network_failure_text(error));
   }
 
   /// Records a complete sync pass.
@@ -114,6 +126,32 @@ impl StatusCell {
       status.message_count = stats.message_count;
       status.indexed_count = stats.indexed_count;
     });
+  }
+}
+
+fn network_failure_text(error: &MailNetError) -> &'static str {
+  match error {
+    MailNetError::AuthFailed => {
+      "The mail server rejected the login. Edit the account and check the username and password."
+    }
+    MailNetError::Throttled { .. } => "The provider is limiting requests. ABridge will retry automatically.",
+    MailNetError::TlsFailed { .. } | MailNetError::StartTlsUnavailable => {
+      "The secure connection failed. Check the server name and certificate."
+    }
+    MailNetError::ConnectTimeout { .. } | MailNetError::CommandTimeout { .. } => {
+      "The mail server timed out. Check your connection."
+    }
+    MailNetError::ConnectionClosed | MailNetError::NetworkUnreachable { .. } => {
+      "Cannot reach the mail server. Check your network and server settings."
+    }
+    MailNetError::ProtocolError { .. } => "Unexpected mail server response. Verify the IMAP settings.",
+    MailNetError::CommandRejected { .. } => {
+      "The mail server refused a sync request. Check account access with your provider."
+    }
+    MailNetError::AuthUnsupported { .. } | MailNetError::Unsupported { .. } => {
+      "The server does not support this connection. Check the IMAP settings."
+    }
+    _ => "Mail sync failed. Check the account settings.",
   }
 }
 

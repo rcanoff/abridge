@@ -217,6 +217,8 @@ ABridge is its own IMAP and SMTP client. It does not use the Mail app and needs 
 
 Open **Settings → Mail Accounts → Add account…** and choose **iCloud**, **Gmail**, or **Other (IMAP)**. Enter your address and password, then choose **Verify account**. For iCloud and Gmail, use an **app password**, not your account password. Other providers also need IMAP and SMTP server details. Review the verified account, then choose **Save account**. Each address or alias can belong to only one account.
 
+While **Mail Accounts** is open, each account’s sync status, message counts and last sync time update automatically. Agents can search the text of a message once its body is cached. **Body search incomplete** means some bodies aren’t cached yet, so a search of message text can miss matches.
+
 Under **Access by bot**, select a bot to open **Permissions → Mail**. Choose **No access**, **Read-only**, **Full access**, or **Custom** for each account. For example, grant one bot search on Work and leave Personal private. Adding another account later won’t share it with that bot.
 
 <details>

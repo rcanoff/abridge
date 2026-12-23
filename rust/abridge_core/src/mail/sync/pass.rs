@@ -97,14 +97,16 @@ pub(super) async fn sync_loop(account: &Arc<MailAccount>, session: &mut Session,
   }
 }
 
-/// Probes every mailbox, syncs the ones that changed, and fetches the bodies of what that found.
+/// Probes every mailbox, syncs the ones that changed, and fetches the bodies of what that found. Success is a
+/// completed pass, whether or not anything changed.
 async fn probe_and_fetch(account: &Arc<MailAccount>, session: &mut Session) -> Result<(), SyncError> {
   account.status.set_state(MailAccountState::Syncing);
   let outcome = probe_pass(account, session).await?;
   if !outcome.synced.is_empty() {
     body_pass(account, session, None).await?;
-    update_counts(account).await?;
   }
+  let stats = blocking(account, |a| a.cache.write(|s| s.stats())).await??;
+  account.status.set_synced(stats, now_utc());
   account.status.set_state(MailAccountState::Idle);
   Ok(())
 }
@@ -123,18 +125,19 @@ pub(crate) async fn full_pass(account: &Arc<MailAccount>, session: &mut Session)
   account.status.set_headers_loaded();
   body_pass(account, session, inbox).await?;
   let before = now_utc() - account.tuning.orphan_margin_secs;
-  let stats = blocking(account, move |a| {
+  let (stats, mailbox) = blocking(account, move |a| {
     a.cache.write(|s| {
       s.purge_orphans(before)?;
-      s.stats()
+      let mailbox = match inbox {
+        Some(id) => s.mailbox(id)?,
+        None => None,
+      };
+      Ok((s.stats()?, mailbox))
     })
   })
   .await??;
   account.status.set_synced(stats, now_utc());
-  match inbox {
-    Some(id) => reload_mailbox(account, id).await,
-    None => Ok(None),
-  }
+  Ok(mailbox)
 }
 
 /// Lists mailboxes and syncs each one's metadata, inbox first. Returns the inbox row id.
@@ -556,6 +559,70 @@ fn log_gone(report: &BatchReport) {
     tracing::debug!(
       count = report.gone.len(),
       "messages moved before their bodies were fetched"
+    );
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use abridge_mail_store::StoreStats;
+
+  use super::*;
+  use crate::mail::fake::FakeServer;
+  use crate::mail::sync::SyncTuning;
+  use crate::mail::tests::fixture::{Harness, RILEY, message, tuning};
+
+  #[test]
+  fn completed_probe_advances_last_sync() {
+    let server = FakeServer::new(true);
+    server.add("INBOX", &message("m1", RILEY, "Lunch", "Noodles?", 9), &[]);
+    let h = Harness::new(server.clone(), tuning());
+    let mut session = h.session();
+    h.full_pass(&mut session);
+    server.add("INBOX", &message("m2", RILEY, "Train times", "It is late.", 10), &[]);
+    for case in ["new mail", "nothing new"] {
+      h.account.status.set_synced(StoreStats::default(), 0);
+      h.rt.block_on(probe_and_fetch(&h.account, &mut session)).unwrap();
+      // The snapshot, not `account.status()`, which reads the counts from the cache again.
+      let status = h.account.status.snapshot();
+      assert_eq!(status.state, MailAccountState::Idle, "{case}");
+      assert_eq!((status.message_count, status.indexed_count), (2, 2), "{case}");
+      assert!(
+        status.last_sync_utc.as_deref() > Some("1970-01-01T00:00:00Z"),
+        "{case}: {status:?}"
+      );
+    }
+  }
+
+  #[test]
+  fn failed_body_fetch_keeps_the_old_sync_time() {
+    let server = FakeServer::new(true);
+    server.add("INBOX", &message("m1", RILEY, "Lunch", "Noodles?", 9), &[]);
+    let one_connection = SyncTuning {
+      body_connections: 1,
+      ..tuning()
+    };
+    let h = Harness::new(server.clone(), one_connection);
+    let mut session = h.session();
+    h.full_pass(&mut session);
+    h.account.status.set_synced(StoreStats::default(), 0);
+    server.add("INBOX", &message("m2", RILEY, "Train times", "It is late.", 10), &[]);
+    server.state().reject_body_fetch = true;
+
+    let error = h.rt.block_on(probe_and_fetch(&h.account, &mut session)).unwrap_err();
+    assert!(
+      matches!(error, SyncError::Net(MailNetError::CommandRejected { .. })),
+      "{error:?}"
+    );
+    let stats = h.read(|s| s.stats());
+    assert_eq!(
+      (stats.message_count, stats.indexed_count),
+      (2, 1),
+      "listed without its body"
+    );
+    assert_eq!(
+      h.account.status.snapshot().last_sync_utc.as_deref(),
+      Some("1970-01-01T00:00:00Z")
     );
   }
 }

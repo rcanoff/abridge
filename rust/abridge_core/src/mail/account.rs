@@ -267,8 +267,8 @@ impl MailAccount {
     }
     match self.cache.read(|store| store.own_sender_name()) {
       Ok(name) => name,
-      Err(error) => {
-        tracing::debug!(error = %error, "could not read the sender name from Sent");
+      Err(_) => {
+        tracing::debug!("could not read the sender name from Sent");
         None
       }
     }
@@ -352,8 +352,12 @@ impl MailAccount {
   /// Persists the server kind so a later run knows it before connecting (blocking).
   pub(crate) fn save_server_kind(&self) {
     let value = if self.is_gmail() { "1" } else { "0" };
-    if let Err(error) = self.cache.write(|store| store.set_sync_value(GMAIL_KEY, value)) {
-      tracing::debug!(error = %error, "could not record the server kind");
+    if self
+      .cache
+      .write(|store| store.set_sync_value(GMAIL_KEY, value))
+      .is_err()
+    {
+      tracing::debug!("could not record the server kind");
     }
   }
 

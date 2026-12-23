@@ -94,35 +94,27 @@ async fn open_cache(account: &Arc<MailAccount>, delay: &mut Duration) -> bool {
 /// Records a failure; returns whether to retry.
 fn record_failure(account: &MailAccount, error: &SyncError) -> bool {
   match error {
-    SyncError::Net(MailNetError::AuthFailed) => {
-      tracing::warn!("mail server rejected the password; sync stops until the account is updated");
-      account
-        .status
-        .set_failure(MailAccountState::AuthFailed, &MailNetError::AuthFailed.to_string());
-      false
-    }
     SyncError::Net(error) => {
-      let state = if error.is_retryable() {
-        MailAccountState::Offline
-      } else {
-        MailAccountState::Error
-      };
+      account.status.set_network_failure(error);
+      if matches!(error, MailNetError::AuthFailed) {
+        tracing::warn!("mail server rejected the password; sync stops until the account is updated");
+        return false;
+      }
       tracing::info!(code = error.code(), "mail sync failed; retrying");
-      account.status.set_failure(state, &error.to_string());
-      true
     }
-    SyncError::Cache(error) => {
-      tracing::warn!(error = %error, "mail cache failed; retrying");
-      account.status.set_failure(MailAccountState::Error, &error.to_string());
-      true
+    SyncError::Cache(_) => {
+      tracing::warn!("mail cache failed; retrying");
+      account.status.set_failure(
+        MailAccountState::Error,
+        "The local mail cache is unavailable. Check free disk space on the server Mac.",
+      );
     }
-    SyncError::Task => {
-      account
-        .status
-        .set_failure(MailAccountState::Error, "a background mail task stopped unexpectedly");
-      true
-    }
+    SyncError::Task => account.status.set_failure(
+      MailAccountState::Error,
+      "A mail task stopped. Restart the MCP server if this continues.",
+    ),
   }
+  true
 }
 
 /// Waits out the backoff; returns false when shutdown was requested meanwhile.
@@ -132,5 +124,32 @@ async fn sleep(account: &MailAccount, delay: &mut Duration) -> bool {
   tokio::select! {
     () = tokio::time::sleep(wait) => !account.is_cancelled(),
     () = cancelled(account.cancel.clone()) => false,
+  }
+}
+
+#[cfg(test)]
+mod tests {
+  use abridge_mail_store::StoreError;
+
+  use super::*;
+  use crate::mail::fake::FakeServer;
+  use crate::mail::store_cell::CacheError;
+  use crate::mail::tests::fixture::{Harness, tuning};
+
+  #[test]
+  fn local_failures_retry_with_safe_text() {
+    let h = Harness::new(FakeServer::new(true), tuning());
+    let cache = CacheError::Store(StoreError::InvalidInput("SENTINEL private text".into()));
+    for (error, action) in [
+      (SyncError::Cache(cache), "Check free disk space"),
+      (SyncError::Task, "Restart the MCP server"),
+    ] {
+      assert!(record_failure(&h.account, &error), "{action}");
+      let status = h.account.status();
+      assert_eq!(status.state, MailAccountState::Error);
+      assert!(!format!("{status:?}").contains("SENTINEL"), "{status:?}");
+      let message = status.last_error.unwrap();
+      assert!(message.contains(action), "{message}");
+    }
   }
 }

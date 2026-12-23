@@ -300,4 +300,13 @@ fn probe_during_body_backlog_keeps_the_backlog_going() {
   assert!(server.commands_matching("RETURN (STATUS") >= 1, "the backlog probed");
   assert_eq!(archive_unread(&h), 0, "the probe synced Archive during the backlog");
   assert!(start.elapsed() < Duration::from_secs(10));
+  assert_eq!(
+    h.account.status().last_sync_utc,
+    None,
+    "a probe inside the backlog is not a completed pass"
+  );
+
+  server.state().command_delay = Duration::ZERO;
+  h.full_pass(&mut session);
+  assert!(h.account.status().last_sync_utc.is_some());
 }

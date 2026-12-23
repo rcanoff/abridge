@@ -24,7 +24,6 @@ use abridge_mail_store::Location;
 
 use super::account::MailAccount;
 use super::error::{MailError, MailResult};
-use super::status::MailAccountState;
 use super::sync::{SyncError, cancelled};
 use super::transport::Session;
 
@@ -56,10 +55,8 @@ impl MailAccount {
           self.note_gmail(session.capabilities().gmail());
           *guard = Some(session);
         }
-        Err(MailNetError::AuthFailed) => {
-          self
-            .status
-            .set_failure(MailAccountState::AuthFailed, &MailNetError::AuthFailed.to_string());
+        Err(error @ MailNetError::AuthFailed) => {
+          self.status.set_network_failure(&error);
           return Err(MailError::auth_failed());
         }
         Err(error) => return Err(MailError::net(&error)),
