@@ -47,24 +47,46 @@ jobs:
 
   rust:
     # macOS: SQLCipher links CommonCrypto and the mail store sets macOS backup attributes.
-    runs-on: macos-26
-    timeout-minutes: 30
+    runs-on: >-
+      ${{ github.repository_id == '1282021134' &&
+          contains(fromJSON('["14339566","3098271"]'), github.actor_id) &&
+          contains(fromJSON('["rcanoff","felipefdl"]'), github.triggering_actor) &&
+          (github.event_name != 'pull_request' ||
+           (github.event.pull_request.head.repo.id == github.event.repository.id &&
+            contains(fromJSON('[14339566,3098271]'), github.event.pull_request.user.id))) &&
+          'ubuntu-24.04' || 'macos-26' }}
+    permissions:
+      contents: read
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run Rust CI on the Mini
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.MINI_CI_DISPATCH }}
+        run: exec bash scripts/ci/mini.sh rust
 
       - uses: dtolnay/rust-toolchain@master
+        if: runner.os == 'macOS'
         with:
           toolchain: "1.100.1"
           components: rustfmt, clippy
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.os == 'macOS'
         with:
           workspaces: rust
           cache-bin: false
 
       - uses: extractions/setup-just@v2
+        if: runner.os == 'macOS'
 
       - name: Rust CI
+        if: runner.os == 'macOS'
+        timeout-minutes: 30
         run: just ci-rust
         env:
           TZ: UTC
