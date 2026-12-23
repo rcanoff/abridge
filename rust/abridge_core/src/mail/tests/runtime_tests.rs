@@ -103,6 +103,10 @@ fn shutdown_interrupts_backoff() {
   .unwrap();
   assert!(eventually(Duration::from_secs(10), || mail.statuses()[0].state
     == MailAccountState::Error));
+  let failure = mail.statuses().remove(0).last_error.unwrap();
+  assert!(failure.contains("refused a sync request"), "{failure}");
+  assert!(failure.contains("Check account access"), "{failure}");
+  assert!(!failure.contains("List is unavailable"), "{failure}");
   let stopped = rt.block_on(async { tokio::time::timeout(Duration::from_secs(5), mail.shutdown()).await });
   assert!(stopped.is_ok(), "shutdown hung");
 }

@@ -31,7 +31,10 @@ final class MailAccountReview {
 @Observable
 @MainActor
 final class MailAccountsStore {
-    private(set) var statuses: [String: MailAccountStatus] = [:]
+    private var samples: [String: MailSyncSample] = [:]
+    private var sampledGeneration: Int?
+    /// Only the refresh holding the latest revision may publish.
+    @ObservationIgnored private var revision = 0
     /// Accounts left out at launch due to invalid settings or unavailable credentials.
     private(set) var unavailableAccountIDs: Set<String> = []
     private(set) var isVerifying = false
@@ -94,10 +97,6 @@ final class MailAccountsStore {
 
     var usableAccounts: [MailAccount] {
         MailAccountValidation.usableAccounts(accounts, unavailableIDs: unavailableAccountIDs)
-    }
-
-    func status(for account: MailAccount) -> MailAccountStatus? {
-        statuses[account.identifier]
     }
 
     func needsPassword(_ account: MailAccount) -> Bool {
@@ -214,6 +213,8 @@ final class MailAccountsStore {
     }
 
     private func applyChange(retiring account: MailAccount?) async {
+        // A read that started before the change must not restore the old status or password warning.
+        revision += 1
         lastError = nil
         guard let account else {
             await applyAccountsChange()
@@ -221,7 +222,7 @@ final class MailAccountsStore {
         }
         busyAccountIDs.insert(account.id)
         defer { busyAccountIDs.remove(account.id) }
-        statuses[account.identifier] = nil
+        samples[account.identifier] = nil
         await applyAccountsChange()
         unavailableAccountIDs.remove(account.id)
 
@@ -257,20 +258,6 @@ final class MailAccountsStore {
             remaining[index].allowSend = false
         }
         return remaining
-    }
-
-    func refreshStatuses() async {
-        let current = await fetchStatuses()
-        statuses = Dictionary(current.map { ($0.identifier, $0) }, uniquingKeysWith: { _, latest in latest })
-        unavailableAccountIDs = await fetchUnavailableAccountIDs()
-    }
-
-    /// Refreshes sync status until the calling task is cancelled (the Mail tab disappears).
-    func monitorStatuses(interval: Duration = .seconds(2)) async {
-        while !Task.isCancelled {
-            await refreshStatuses()
-            try? await Task.sleep(for: interval)
-        }
     }
 
     private func validationFailure(_ account: MailAccount, replacing original: MailAccount?) -> MailAccountFailure? {
@@ -344,5 +331,66 @@ final class MailAccountsStore {
 
     private func freshIdentifier() -> String {
         MailAccountIdentifier.make(excluding: Set(accounts.map(\.id)).union(busyAccountIDs))
+    }
+}
+
+/// Sync observations for the open Mail pane.
+extension MailAccountsStore {
+    /// Nil until this server generation has been observed.
+    func sample(for account: MailAccount, generation: Int) -> MailSyncSample? {
+        sampledGeneration == generation ? samples[account.identifier] : nil
+    }
+
+    /// Publishes both reads together, or neither after a newer refresh, an account change, or
+    /// cancellation. A starting server has nothing to read, so its accounts are observed as missing.
+    func refreshStatuses(generation: Int, starting: Bool = false, now: SuspendingClock.Instant? = nil) async {
+        revision += 1
+        let current = revision
+        var statuses: [MailAccountStatus] = []
+        var unavailable = unavailableAccountIDs
+        if !starting {
+            statuses = await fetchStatuses()
+            unavailable = await fetchUnavailableAccountIDs()
+        }
+        guard current == revision, !Task.isCancelled else { return }
+
+        let now = now ?? .now
+        let latest = Dictionary(statuses.lazy.map { ($0.identifier, $0) }, uniquingKeysWith: { _, latest in latest })
+        let previous = sampledGeneration == generation ? samples : [:]
+        var updated = [String: MailSyncSample](minimumCapacity: accounts.count)
+        for account in accounts {
+            updated[account.id] = MailSyncSample(status: latest[account.id], previous: previous[account.id], now: now)
+        }
+        if samples != updated { samples = updated }
+        if sampledGeneration != generation { sampledGeneration = generation }
+        if unavailableAccountIDs != unavailable { unavailableAccountIDs = unavailable }
+    }
+
+    /// The earliest moment an observed account of this generation becomes delayed.
+    func nextDelay(generation: Int) -> SuspendingClock.Instant? {
+        guard sampledGeneration == generation else { return nil }
+        return samples.values.lazy.compactMap(\.pendingDeadline).min()
+    }
+
+    /// Marks only the accounts now due. A read in progress stays valid.
+    func updateDelays(generation: Int, now: SuspendingClock.Instant = .now) {
+        guard !Task.isCancelled, sampledGeneration == generation else { return }
+        for account in accounts {
+            guard let sample = samples[account.id], let due = sample.pendingDeadline, due <= now else { continue }
+            samples[account.id] = MailSyncSample(status: sample.status, previous: sample, now: now)
+        }
+    }
+
+    /// Observes one server generation from scratch until cancelled. Accounts start as missing, so
+    /// the delay runs even if the first read hangs. A starting server has nothing more to read.
+    func monitorStatuses(generation: Int, starting: Bool, interval: Duration = .seconds(2)) async {
+        guard !Task.isCancelled else { return }
+        if !samples.isEmpty { samples = [:] }
+        await refreshStatuses(generation: generation, starting: true)
+        if starting { return }
+        while !Task.isCancelled {
+            await refreshStatuses(generation: generation)
+            try? await Task.sleep(for: interval, clock: .suspending)
+        }
     }
 }

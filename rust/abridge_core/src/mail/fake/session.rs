@@ -137,6 +137,10 @@ impl Conn {
     }
     if upper.starts_with("UID FETCH") && !super::render::peek_sections(command).is_empty() {
       let mut state = self.server.state();
+      if state.reject_body_fetch {
+        state.commands.push(command.to_owned());
+        return Some(format!("{tag} NO Body fetch refused\r\n").into_bytes());
+      }
       if state.throttle_body_fetches > 0 {
         state.throttle_body_fetches -= 1;
         state.commands.push(command.to_owned());

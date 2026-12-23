@@ -40,12 +40,6 @@ impl CacheError {
   }
 }
 
-impl std::fmt::Display for CacheError {
-  fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-    f.write_str(&self.to_mail().message)
-  }
-}
-
 pub(crate) type CacheResult<T> = Result<T, CacheError>;
 
 pub(crate) struct StoreCell {

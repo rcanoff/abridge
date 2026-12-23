@@ -6,12 +6,18 @@ import Testing
 @MainActor
 struct MailAccountsStoreTests {
     struct Harness {
+        let suiteName: String
         let settings: AppSettings
         let defaults: UserDefaults
         let credentials: MockMailCredentialStore
         let core: MockMailCoreService
         let log: MailCallLog
+        let feed: MailStatusFeed
         let store: MailAccountsStore
+
+        func clean() {
+            defaults.removePersistentDomain(forName: suiteName)
+        }
     }
 
     func makeHarness(
@@ -26,12 +32,13 @@ struct MailAccountsStoreTests {
         let log = MailCallLog()
         credentials.log = log
         core.log = log
+        let feed = MailStatusFeed(statuses: statuses, unavailable: unavailable)
         let store = MailAccountsStore(
             appSettings: settings,
             credentials: credentials,
             core: core,
-            fetchStatuses: { statuses },
-            fetchUnavailableAccountIDs: { unavailable },
+            fetchStatuses: { feed.readStatuses() },
+            fetchUnavailableAccountIDs: { await feed.readUnavailable() },
             removeMailAccess: { identifier in
                 #expect(settings.mailAccounts.contains { $0.id == identifier })
                 log.append("revoke:\(identifier)")
@@ -44,12 +51,8 @@ struct MailAccountsStoreTests {
             }
         )
         return Harness(
-            settings: settings,
-            defaults: defaults,
-            credentials: credentials,
-            core: core,
-            log: log,
-            store: store
+            suiteName: suiteName, settings: settings, defaults: defaults, credentials: credentials,
+            core: core, log: log, feed: feed, store: store
         )
     }
 
@@ -287,20 +290,21 @@ extension MailAccountsStoreTests {
     }
 
     @Test
-    func refreshStatusesKeysByIdentifier() async {
-        let status = MailAccountStatus(
-            identifier: "jpark001",
-            state: .idle,
-            messageCount: 1200,
-            indexedCount: 1100,
-            lastSyncUtc: "2026-11-27T12:00:00Z",
-            lastError: nil
+    func refreshObservesEachAccountWithoutAnyBotAccess() async {
+        let syncing = MailStatusFeed.status(.syncing)
+        let idle = MailStatusFeed.status(.idle, id: "rbrooks1", messages: 1, bodies: 1)
+        let harness = makeHarness(
+            "MailAccountsStoreTests.statuses", statuses: [MailStatusFeed.status(.connecting), idle, syncing]
         )
-        let harness = makeHarness("MailAccountsStoreTests.statuses", statuses: [status])
+        defer { harness.clean() }
+        let first = MailTestSupport.account()
+        let second = MailTestSupport.account(identifier: "rbrooks1", address: "rbrooks@example.com")
+        harness.settings.mailAccounts = [first, second]
 
-        await harness.store.refreshStatuses()
+        await harness.store.refreshStatuses(generation: 1)
 
-        #expect(harness.store.status(for: MailTestSupport.account()) == status)
+        #expect(harness.store.sample(for: first, generation: 1)?.status == syncing)
+        #expect(harness.store.sample(for: second, generation: 1)?.status == idle)
     }
 
     @Test
@@ -310,7 +314,7 @@ extension MailAccountsStoreTests {
         let working = MailTestSupport.account(identifier: "rbrooks1", address: "rbrooks@example.com")
         harness.settings.mailAccounts = [broken, working]
 
-        await harness.store.refreshStatuses()
+        await harness.store.refreshStatuses(generation: 1)
 
         #expect(harness.store.needsPassword(broken))
         #expect(!harness.store.needsPassword(working))
@@ -323,5 +327,73 @@ extension MailAccountsStoreTests {
         #expect(failure == nil)
         #expect(!harness.store.needsPassword(broken))
         #expect(harness.credentials.storedPassword(for: "jpark001") == MailTestSupport.password)
+    }
+
+    /// A refresh suspended after the server answered but before the store hears it.
+    func heldRefresh(_ harness: Harness) throws -> Task<Void, Never> {
+        harness.feed.holdsNextRead = true
+        let refresh = Task.immediate { await harness.store.refreshStatuses(generation: 1) }
+        try #require(harness.feed.held != nil)
+        return refresh
+    }
+
+    @Test(arguments: [nil, .connecting, .syncing] as [MailAccountState?], [299, 300, 301])
+    func unchangedProgressIsDelayedFromFiveAwakeMinutes(state: MailAccountState?, seconds: Int) {
+        let start = SuspendingClock.now
+        let first = MailSyncSample(status: state.map { MailStatusFeed.status($0) }, previous: nil, now: start)
+        let later = MailSyncSample(status: first.status, previous: first, now: start + .seconds(seconds))
+        #expect(first.isDelayed == false)
+        #expect(later.isDelayed == (seconds >= 300))
+    }
+
+    @Test(arguments: [MailAccountState.idle, .offline, .authFailed, .error])
+    func settledAccountIsNeverDelayed(state: MailAccountState) {
+        let start = SuspendingClock.now
+        let first = MailSyncSample(status: MailStatusFeed.status(state), previous: nil, now: start)
+        let later = MailSyncSample(status: first.status, previous: first, now: start + .seconds(301))
+        #expect(later.isDelayed == false)
+    }
+}
+
+/// What the running server reports. Tests change it between refreshes and can suspend a read.
+@MainActor
+final class MailStatusFeed {
+    var statuses: [MailAccountStatus]
+    var unavailable: Set<String>
+    var holdsNextRead = false
+    private(set) var readCount = 0
+    private(set) var held: CheckedContinuation<Void, Never>?
+
+    init(statuses: [MailAccountStatus], unavailable: Set<String>) {
+        self.statuses = statuses
+        self.unavailable = unavailable
+    }
+
+    nonisolated static func status(
+        _ state: MailAccountState, id: String = "jpark001", messages: UInt64 = 44250, bodies: UInt64 = 2948
+    ) -> MailAccountStatus {
+        MailAccountStatus(
+            identifier: id, state: state, messageCount: messages, indexedCount: bodies, lastSyncUtc: nil, lastError: nil
+        )
+    }
+
+    func readStatuses() -> [MailAccountStatus] {
+        readCount += 1
+        return statuses
+    }
+
+    /// A held read returns what the server reported when the read started.
+    func readUnavailable() async -> Set<String> {
+        let reported = unavailable
+        if holdsNextRead {
+            holdsNextRead = false
+            await withCheckedContinuation { held = $0 }
+        }
+        return reported
+    }
+
+    func releaseRead() {
+        held?.resume()
+        held = nil
     }
 }

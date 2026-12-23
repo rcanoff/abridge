@@ -9,7 +9,19 @@ struct MailSettingsView: View {
         BotStyle(scheme: scheme)
     }
 
+    /// Nil while the server is stopped or failed: there is nothing to observe.
+    private var monitorKey: MailMonitorKey? {
+        let server = context.settings.serverStore
+        return switch server.runState {
+        case .starting: MailMonitorKey(generation: server.generation, starting: true)
+        case .running: MailMonitorKey(generation: server.generation, starting: false)
+        case .stopped, .error: nil
+        }
+    }
+
     var body: some View {
+        let monitorKey = monitorKey
+        let deadline = monitorKey.flatMap { store.nextDelay(generation: $0.generation) }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 ProviderLogo(kind: .mail, size: 46)
@@ -42,7 +54,17 @@ struct MailSettingsView: View {
             }
             .scrollBounceBehavior(.basedOnSize)
         }
-        .task { await store.monitorStatuses() }
+        .task(id: monitorKey) {
+            guard let monitorKey else { return }
+            await store.monitorStatuses(generation: monitorKey.generation, starting: monitorKey.starting)
+        }
+        // Separate from the monitor, so a read that never returns cannot hold back the warning.
+        .task(id: deadline) {
+            guard let monitorKey, let deadline else { return }
+            try? await Task.sleep(until: deadline, clock: .suspending)
+            guard !Task.isCancelled else { return }
+            store.updateDelays(generation: monitorKey.generation)
+        }
     }
 
     private var accounts: some View {
@@ -110,6 +132,11 @@ struct MailSettingsView: View {
     private func empty(_ text: String) -> some View {
         Text(text).foregroundStyle(style.secondary).padding(20).frame(maxWidth: .infinity)
     }
+}
+
+private struct MailMonitorKey: Equatable {
+    let generation: Int
+    let starting: Bool
 }
 
 private struct MailBotRow: View {

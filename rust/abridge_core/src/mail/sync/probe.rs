@@ -13,7 +13,6 @@ use super::{SyncError, blocking, sync_mailbox};
 use crate::mail::account::MailAccount;
 use crate::mail::convert;
 use crate::mail::ops::locate::primary_location;
-use crate::mail::status::now_utc;
 use crate::mail::transport::Session;
 
 /// What one probe did.
@@ -47,7 +46,8 @@ pub(crate) fn changed(stored: &Mailbox, seen: Option<&MailboxStatus>, probe: &Ma
   probe.unseen.is_some_and(|unseen| u64::from(unseen) != stored.unread)
 }
 
-/// Probes every mailbox on `session` and syncs the ones that changed.
+/// Probes every mailbox on `session` and syncs the ones that changed. It never marks a completed pass: a probe also
+/// runs inside a body backlog, where bodies are still missing, so the caller that owns the whole pass does that.
 pub(crate) async fn probe_pass(account: &Arc<MailAccount>, session: &mut Session) -> Result<ProbeOutcome, SyncError> {
   let gmail = session.capabilities().gmail();
   let (probed, method) = session.probe_mailboxes().await?;
@@ -88,8 +88,6 @@ pub(crate) async fn probe_pass(account: &Arc<MailAccount>, session: &mut Session
     account.fresh.checked(&row.path, Some(*status));
   }
   account.fresh.probed();
-  let stats = blocking(account, |a| a.cache.write(|s| s.stats())).await??;
-  account.status.set_synced(stats, now_utc());
   tracing::debug!(
     ?method,
     synced = outcome.synced.len(),
@@ -113,8 +111,8 @@ impl MailAccount {
     let account = self.clone();
     let owned = path.to_owned();
     let task = self.runtime.spawn(async move {
-      if let Err(error) = refresh_one(&account, &owned).await {
-        tracing::debug!(error = ?error, "mailbox refresh before a read failed; answering from the cache");
+      if refresh_one(&account, &owned).await.is_err() {
+        tracing::debug!("mailbox refresh before a read failed; answering from the cache");
       }
       account.fresh.end_refresh(&owned);
     });
