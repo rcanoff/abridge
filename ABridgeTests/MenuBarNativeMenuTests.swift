@@ -6,23 +6,23 @@ import Testing
 @Suite("MenuBarNativeMenu")
 struct MenuBarNativeMenuTests {
     @Test(arguments: [
-        (ServerRunState.running, false, "MCP Server Running", Color.green, "pause.fill"),
-        (.stopped, false, "MCP Server Stopped", .red, "play.fill"),
-        (.stopped, true, "MCP Server Paused", .orange, "play.fill"),
-        (.running, true, "MCP Server Paused", .orange, "play.fill"),
-        (.starting, false, "MCP Server Starting…", .yellow, "hourglass"),
-        (.error("bind failed"), false, "MCP Server Error", .red, "arrow.clockwise"),
-        (.error(""), false, "MCP Server Error", .red, "arrow.clockwise"),
+        (ServerRunState.running, false, "MCP Server Running", Color.green, ("checkmark.circle.fill", "pause.fill")),
+        (.stopped, false, "MCP Server Stopped", .red, ("stop.circle.fill", "play.fill")),
+        (.stopped, true, "MCP Server Paused", .orange, ("pause.circle.fill", "play.fill")),
+        (.running, true, "MCP Server Paused", .orange, ("pause.circle.fill", "play.fill")),
+        (.starting, false, "MCP Server Starting…", .yellow, ("clock.fill", "hourglass")),
+        (.error("busy"), false, "MCP Server Error", .red, ("exclamationmark.triangle.fill", "arrow.clockwise")),
+        (.error(""), false, "MCP Server Error", .red, ("exclamationmark.triangle.fill", "arrow.clockwise")),
     ])
     @MainActor
     func serverMenuDistinguishesStatusFromNextAction(
-        state: ServerRunState, paused: Bool, label: String, color: Color, action: String
+        state: ServerRunState, paused: Bool, label: String, color: Color, symbols: (status: String, action: String)
     ) {
         let status = MenuBarServerStatus(state, isPaused: paused)
         #expect(status.label == label)
         #expect(status.color == color)
-        #expect(status.actionSymbol == action)
-        #expect(status.symbol != status.actionSymbol)
+        #expect(status.symbol == symbols.status)
+        #expect(status.actionSymbol == symbols.action)
         #expect(NSImage(systemSymbolName: status.symbol, accessibilityDescription: nil) != nil)
         #expect(NSImage(systemSymbolName: status.actionSymbol, accessibilityDescription: nil) != nil)
     }
