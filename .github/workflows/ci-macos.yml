@@ -38,29 +38,53 @@ concurrency:
 
 jobs:
   macos:
-    runs-on: xcode-27
+    # Trusted builds use an Ubuntu relay. No self-hosted runner is exposed to this public repo.
+    runs-on: >-
+      ${{ github.repository_id == '1282021134' &&
+          contains(fromJSON('["14339566","3098271"]'), github.actor_id) &&
+          contains(fromJSON('["rcanoff","felipefdl"]'), github.triggering_actor) &&
+          (github.event_name != 'pull_request' ||
+           (github.event.pull_request.head.repo.id == github.event.repository.id &&
+            contains(fromJSON('[14339566,3098271]'), github.event.pull_request.user.id))) &&
+          'ubuntu-24.04' || 'xcode-27' }}
+    permissions:
+      contents: read
     env:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-    timeout-minutes: 30
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run macOS CI on the Mini
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ secrets.MINI_CI_DISPATCH }}
+        run: exec bash scripts/ci/mini.sh macos
 
       - uses: dtolnay/rust-toolchain@master
+        if: runner.os == 'macOS'
         with:
           toolchain: "1.100.1"
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        if: runner.os == 'macOS'
         with:
           workspaces: rust
           cache-bin: false
           key: ${{ env.DEVELOPER_DIR }}
 
       - uses: extractions/setup-just@v2
+        if: runner.os == 'macOS'
 
       - name: Install Swift hygiene tools
+        if: runner.os == 'macOS'
         run: brew install swiftformat swiftlint
 
       - name: macOS CI
+        if: runner.os == 'macOS'
+        timeout-minutes: 30
         run: just ci-macos
         env:
           TZ: UTC
