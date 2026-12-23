@@ -53,15 +53,29 @@ jobs:
       DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     timeout-minutes: 120
     steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
+      # Fetch only the reviewed script. The credentials arrive in the next step.
+      - name: Fetch and verify the relay script
+        if: runner.os == 'Linux'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # The output of git hash-object for mini-relay.sh. Update it with the script.
+          RELAY_BLOB: 76c4275a39dcdb82be96da66f7007f9b4fe6953b
+        run: |
+          gh api -H 'Accept: application/vnd.github.raw+json' \
+            "repos/$GITHUB_REPOSITORY/git/blobs/$RELAY_BLOB" > "$RUNNER_TEMP/mini-relay.sh"
+          test "$(git hash-object "$RUNNER_TEMP/mini-relay.sh")" = "$RELAY_BLOB"
 
       - name: Run macOS CI on the Mini
         if: runner.os == 'Linux'
         env:
-          GH_TOKEN: ${{ secrets.MINI_CI_DISPATCH }}
-        run: exec bash scripts/ci/mini.sh macos
+          MINI_CI_APP_ID: ${{ secrets.MINI_CI_APP_ID }}
+          MINI_CI_APP_PRIVATE_KEY: ${{ secrets.MINI_CI_APP_PRIVATE_KEY }}
+        run: exec bash "$RUNNER_TEMP/mini-relay.sh" macos
+
+      - uses: actions/checkout@v4
+        if: runner.os == 'macOS'
+        with:
+          persist-credentials: false
 
       - uses: dtolnay/rust-toolchain@master
         if: runner.os == 'macOS'
