@@ -1,6 +1,7 @@
 import SwiftUI
 
 enum BotTab: String, CaseIterable {
+    case connection = "Connection"
     case permissions = "Permissions"
     case token = "Access token"
     case activity = "Activity"
@@ -11,7 +12,7 @@ enum BotAction {
 }
 
 enum BotDialog {
-    case add, rename, duplicate
+    case rename, duplicate, disconnectTunnel
     case confirm(BotAction)
     case deleteBot(BotProfile)
     case mailAccount(MailAccount?)
@@ -25,6 +26,8 @@ enum BotDialog {
 final class BotWorkspace {
     var selectedID: String?
     var tab = BotTab.permissions
+    var adding = false
+    var tunnelSetup: DotSetupMode?
     var dialog: BotDialog?
     var error: (title: String, message: String)?
     var showingDiagnostics = false
@@ -75,9 +78,17 @@ struct BotContext {
         profiles.first { $0.id == workspace.selectedID } ?? profiles.first
     }
 
-    func choose(_ bot: BotProfile, tab: BotTab = .permissions) {
+    func addBot() {
+        workspace.adding = true
+        workspace.tunnelSetup = nil
+        settings.selectedTab = .overview
+    }
+
+    func choose(_ bot: BotProfile, tab: BotTab? = nil) {
+        workspace.adding = false
+        workspace.tunnelSetup = nil
         workspace.selectedID = bot.id
-        workspace.tab = tab
+        workspace.tab = tab ?? (bot.client == "dot" ? .connection : .permissions)
         settings.selectedTab = .overview
     }
 
@@ -117,7 +128,7 @@ struct BotContext {
             workspace.error = ("Bot deleted, but the server couldn’t restart", error.message)
         }
         workspace.selectedID = remaining.indices.contains(index) ? remaining[index].id : remaining.last?.id
-        workspace.tab = .permissions
+        workspace.tab = selected?.client == "dot" ? .connection : .permissions
         record(bot, event: "Bot deleted", detail: "")
     }
 

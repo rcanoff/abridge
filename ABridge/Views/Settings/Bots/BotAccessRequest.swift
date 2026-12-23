@@ -1,3 +1,5 @@
+import AppKit
+import Combine
 import SwiftUI
 
 struct BotAccessRequest: View {
@@ -138,10 +140,28 @@ struct BotAccessRequest: View {
             await context.settings.refreshBotAccess()
         } else if let request {
             let previous = context.grants
+            let window = NSApp.mainWindow
+            let menuOwner = NSWorkspace.shared.menuBarOwningApplication
             await request()
+            await restoreFocus(to: window, menuOwner: menuOwner)
             if context.grants != previous { await context.settings.refreshBotAccess() }
         } else {
             openSettings()
+        }
+    }
+
+    private func restoreFocus(to window: NSWindow?, menuOwner: NSRunningApplication?) async {
+        guard let window, let menuOwner, menuOwner != .current, !NSApp.isActive else { return }
+        // macOS rejects activation while the privacy prompt is dismissing. Only reclaim
+        // focus if it returns to the app that owned the menu bar when Settings was active.
+        let handoff = NSWorkspace.shared.publisher(for: \.frontmostApplication)
+            .first { $0?.activationPolicy == .regular || $0 == .current }
+            .timeout(.seconds(1), scheduler: RunLoop.main)
+        for await app in handoff.values where app == menuOwner {
+            guard menuOwner.isActive, !NSApp.isHidden, window.isVisible, !window.isMiniaturized,
+                  window.isOnActiveSpace else { return }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
         }
     }
 

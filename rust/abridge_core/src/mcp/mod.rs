@@ -21,6 +21,7 @@ use crate::{
   config::{BotAccess, ProviderRequest, ServerConfig},
   providers::{ProviderBridge, ScopedProvider},
   tools::{self, ToolDefinition},
+  tunnel::TunnelTraffic,
   usage_audit::{EVENT_TOOL_CALL, UsageAuditStore},
 };
 
@@ -70,11 +71,19 @@ use protocol::{
   INVALID_REQUEST, JSONRPC_VERSION, METHOD_NOT_FOUND, PROTOCOL_VERSION, SERVER_NAME, json_rpc_error, json_rpc_result,
 };
 
-pub async fn handle_mcp(Extension(state): Extension<Arc<McpState>>, body: axum::body::Bytes) -> Response {
-  dispatch(state, &body).await
+pub(crate) async fn handle_mcp(
+  Extension(state): Extension<Arc<McpState>>,
+  traffic: Option<Extension<Arc<TunnelTraffic>>>,
+  body: axum::body::Bytes,
+) -> Response {
+  dispatch_request(state, &body, traffic.map(|Extension(value)| value)).await
 }
 
 pub(crate) async fn dispatch(state: Arc<McpState>, body: &[u8]) -> Response {
+  dispatch_request(state, body, None).await
+}
+
+async fn dispatch_request(state: Arc<McpState>, body: &[u8], traffic: Option<Arc<TunnelTraffic>>) -> Response {
   let parsed: Value = match serde_json::from_slice(body) {
     Ok(value) => value,
     Err(_) => {
@@ -101,13 +110,20 @@ pub(crate) async fn dispatch(state: Arc<McpState>, body: &[u8]) -> Response {
 
   match method {
     "initialize" => handle_initialize(id, &parsed["params"], &state),
-    "tools/list" => handle_tools_list(id, &state),
+    "tools/list" => {
+      if id.is_some()
+        && let Some(traffic) = traffic
+      {
+        traffic.listed();
+      }
+      handle_tools_list(id, &state)
+    }
     // Provider calls block for as long as Apple frameworks take; run them on the blocking pool so
     // they never hold a runtime worker that other requests (`/health`, `initialize`) need.
     "tools/call" => {
       let params = parsed.get("params").cloned().unwrap_or(Value::Null);
       let call_id = id.clone();
-      tokio::task::spawn_blocking(move || handle_tools_call(call_id, params, &state))
+      tokio::task::spawn_blocking(move || handle_tools_call(call_id, params, &state, traffic.as_deref()))
         .await
         .unwrap_or_else(|_| match id {
           Some(id) => tool_error_response(id, "provider_error", "provider call failed"),
@@ -175,7 +191,7 @@ fn handle_tools_list(id: Option<Value>, state: &McpState) -> Response {
   )
 }
 
-fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Response {
+fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic: Option<&TunnelTraffic>) -> Response {
   let started = Instant::now();
 
   let Some(id) = id else {
@@ -263,6 +279,11 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState) -> Resp
   if let Some(outcome) = abridge_outcome {
     return match outcome {
       Ok(payload) => {
+        if tool.name == tools::TOOL_GET_SKILL_GUIDE
+          && let Some(traffic) = traffic
+        {
+          traffic.verified();
+        }
         record_tool_call(tool.name, true);
         json_response(
           StatusCode::OK,

@@ -16,6 +16,7 @@ final class AppSettings {
         static let useKeychainForAPIKey = "useKeychainForAPIKey"
         static let appIconMode = "appIconMode"
         static let mailAccounts = "mailAccounts"
+        static let openAITunnels = "openAITunnels"
     }
 
     private let defaults: UserDefaults
@@ -113,6 +114,15 @@ final class AppSettings {
         }
     }
 
+    var openAITunnels: [String: OpenAITunnel] {
+        didSet {
+            guard openAITunnels != oldValue else { return }
+            if let data = try? JSONEncoder().encode(openAITunnels) {
+                defaults.set(data, forKey: Keys.openAITunnels)
+            }
+        }
+    }
+
     /// Non-secret mail account settings. Passwords and database keys stay in the Keychain.
     var mailAccounts: [MailAccount] {
         didSet {
@@ -158,6 +168,8 @@ final class AppSettings {
         }
         pausedCapabilityIDs = defaults.dictionary(forKey: Keys.pausedCapabilityIDs) as? [String: [String]] ?? [:]
 
+        openAITunnels = defaults.data(forKey: Keys.openAITunnels)
+            .flatMap { try? JSONDecoder().decode([String: OpenAITunnel].self, from: $0) } ?? [:]
         mailAccounts = defaults.data(forKey: Keys.mailAccounts)
             .flatMap { try? JSONDecoder().decode([MailAccount].self, from: $0) } ?? []
         refreshActiveCapabilities()

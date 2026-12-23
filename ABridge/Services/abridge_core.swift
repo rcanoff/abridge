@@ -742,6 +742,11 @@ public protocol ServerHandleProtocol: AnyObject, Sendable {
     func mailAccountStatuses()  -> [MailAccountStatus]
     
     /**
+     * Issue a transient, header-only credential for one already authorized bot.
+     */
+    func openTunnel(botId: String) throws  -> TunnelSession
+    
+    /**
      * Latest authenticated handshakes, oldest first. These are not live connection statuses.
      */
     func recentClientHandshakes()  -> [ClientHandshake]
@@ -851,6 +856,18 @@ open func mailAccountStatuses() -> [MailAccountStatus]  {
     return try!  FfiConverterSequenceTypeMailAccountStatus.lift(try! rustCall() {
     uniffi_abridge_core_fn_method_serverhandle_mail_account_statuses(
             self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Issue a transient, header-only credential for one already authorized bot.
+     */
+open func openTunnel(botId: String)throws  -> TunnelSession  {
+    return try  FfiConverterTypeTunnelSession_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_abridge_core_fn_method_serverhandle_open_tunnel(
+            self.uniffiCloneHandle(),
+        FfiConverterString.lower(botId),$0
     )
 })
 }
@@ -971,6 +988,159 @@ public func FfiConverterTypeServerHandle_lift(_ handle: UInt64) throws -> Server
 #endif
 public func FfiConverterTypeServerHandle_lower(_ value: ServerHandle) -> UInt64 {
     return FfiConverterTypeServerHandle.lower(value)
+}
+
+
+
+
+
+
+/**
+ * The app owns the only lasting strong reference. In-flight requests can update observations,
+ * but cannot keep a credential valid after the app releases this handle.
+ */
+public protocol TunnelSessionProtocol: AnyObject, Sendable {
+    
+    func bearerToken()  -> String
+    
+    func cancel() 
+    
+    func lastGuideMicros()  -> UInt64
+    
+    func lastListMicros()  -> UInt64
+    
+}
+/**
+ * The app owns the only lasting strong reference. In-flight requests can update observations,
+ * but cannot keep a credential valid after the app releases this handle.
+ */
+open class TunnelSession: TunnelSessionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_abridge_core_fn_clone_tunnelsession(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_abridge_core_fn_free_tunnelsession(handle, $0) }
+    }
+
+    
+
+    
+open func bearerToken() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_tunnelsession_bearer_token(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+open func cancel()  {try! rustCall() {
+    uniffi_abridge_core_fn_method_tunnelsession_cancel(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+open func lastGuideMicros() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_tunnelsession_last_guide_micros(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+open func lastListMicros() -> UInt64  {
+    return try!  FfiConverterUInt64.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_tunnelsession_last_list_micros(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeTunnelSession: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = TunnelSession
+
+    public static func lift(_ handle: UInt64) throws -> TunnelSession {
+        return TunnelSession(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: TunnelSession) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> TunnelSession {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: TunnelSession, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTunnelSession_lift(_ handle: UInt64) throws -> TunnelSession {
+    return try FfiConverterTypeTunnelSession.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeTunnelSession_lower(_ value: TunnelSession) -> UInt64 {
+    return FfiConverterTypeTunnelSession.lower(value)
 }
 
 
@@ -3482,6 +3652,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_abridge_core_checksum_method_serverhandle_mail_account_statuses() != 57282) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_abridge_core_checksum_method_serverhandle_open_tunnel() != 57377) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_abridge_core_checksum_method_serverhandle_recent_client_handshakes() != 45901) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3507,6 +3680,18 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_usage_logging_enabled() != 15122) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_tunnelsession_bearer_token() != 44741) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_tunnelsession_cancel() != 35286) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_tunnelsession_last_guide_micros() != 11558) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_tunnelsession_last_list_micros() != 45545) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_providerbridge_call_provider() != 32234) {

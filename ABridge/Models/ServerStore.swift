@@ -17,6 +17,7 @@ final class ServerStore {
     @ObservationIgnored private var desired: ServerLaunchRequest?
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var hasHandle = false
+    @ObservationIgnored weak var tunnels: OpenAITunnelStore?
 
     init(serverService: any ServerServing = ServerService()) {
         self.serverService = serverService
@@ -35,6 +36,7 @@ final class ServerStore {
             lastError = nil
         }
         if state != .running {
+            tunnels?.stopAll()
             activePort = nil
             clients = []
         }
@@ -65,6 +67,7 @@ final class ServerStore {
     /// Only the worker touches the handle. While a call is suspended, a newer request replaces
     /// its target, including a stop. A stale completion is never published as a usable endpoint.
     private func apply(_ launch: ServerLaunchRequest?) async {
+        tunnels?.stopAll()
         desired = launch
         generation += 1
         activePort = nil
@@ -128,6 +131,7 @@ final class ServerStore {
         if state == .running {
             unavailableMailIDs = unavailable
             activePort = port
+            tunnels?.restore()
         }
     }
 
@@ -135,6 +139,17 @@ final class ServerStore {
         let message = (error as? ServerOperationError)?.message ?? error.localizedDescription
         runState = .error(message)
         lastError = message
+    }
+
+    func openTunnel(for botID: String) async throws -> TunnelSession {
+        guard runState == .running, activePort != nil else { throw TunnelSetupError.unavailable }
+        let revision = generation
+        let lease = try await serverService.openTunnel(for: botID)
+        guard revision == generation, !Task.isCancelled else {
+            lease.cancel()
+            throw TunnelSetupError.unavailable
+        }
+        return lease
     }
 
     func remoteStatus() async -> RemoteStatus? {

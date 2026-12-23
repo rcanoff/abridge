@@ -24,6 +24,7 @@ mod rendition;
 mod server;
 mod tool_output;
 mod tools;
+mod tunnel;
 mod typed_args;
 mod usage_audit;
 
@@ -38,6 +39,7 @@ pub use providers::ProviderBridge;
 pub use remote::{RemoteHost, RemotePairing, RemotePairingStatus, RemotePeer, RemoteSecret, RemoteStatus};
 pub use server::ServerHandle;
 pub use tools::{BotToolDefinition, list_bot_tools};
+pub use tunnel::TunnelSession;
 pub use usage_audit::{ClientHandshake, UsageAuditEntry};
 
 #[uniffi::export]

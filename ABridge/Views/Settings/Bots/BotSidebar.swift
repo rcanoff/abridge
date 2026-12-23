@@ -35,15 +35,17 @@ struct BotSidebar: View {
                         ForEach(context.profiles) { bot in
                             sidebarBot(bot).id(bot.id)
                         }
-                        Button { context.workspace.dialog = .add } label: {
+                        let adding = context.workspace.adding && settings.selectedTab == .overview
+                        Button(action: context.addBot) {
                             HStack(spacing: 10) {
                                 Image(systemName: "plus").font(.system(size: 16)).frame(width: 23)
                                 Text("Add bot")
                             }
-                            .foregroundStyle(style.link)
+                            .foregroundStyle(adding ? .white : style.link)
                             .padding(.leading, 13)
                         }
-                        .buttonStyle(SidebarStyle())
+                        .buttonStyle(SidebarStyle(selected: adding))
+                        .accessibilityAddTraits(adding ? .isSelected : [])
                         .padding(.top, 4)
                         .disabled(settings.bots.loadError != nil)
                     }
@@ -106,7 +108,7 @@ struct BotSidebar: View {
     }
 
     private func sidebarBot(_ bot: BotProfile) -> some View {
-        let active = settings.selectedTab == .overview && context.selected?.id == bot.id
+        let active = settings.selectedTab == .overview && !context.workspace.adding && context.selected?.id == bot.id
         return Button { context.choose(bot) } label: {
             HStack(spacing: 10) {
                 BotAvatar(bot: bot, size: 27)

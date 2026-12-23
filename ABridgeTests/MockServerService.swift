@@ -71,6 +71,10 @@ actor MockServerService: ServerServing {
         }
     }
 
+    func openTunnel(for _: String) throws -> TunnelSession {
+        throw TunnelSetupError.unavailable
+    }
+
     func remoteStatus() -> RemoteStatus? {
         activeRemote == nil ? nil : .ready
     }

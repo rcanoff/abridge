@@ -77,6 +77,18 @@ struct BotStyle {
         scheme == .dark ? Color.white.opacity(0.067) : Color.black.opacity(0.04)
     }
 
+    var thread: Color {
+        color(0xAAC8EE, 0x416394)
+    }
+
+    var successBackground: Color {
+        color(0xE7F7ED, 0x1A3E30)
+    }
+
+    var warningBackground: Color {
+        color(0xFFF4DC, 0x45351F)
+    }
+
     var off: Color {
         color(0xD7D7DC, 0x55555B)
     }
@@ -125,11 +137,16 @@ struct BotAvatar: View {
             ZStack {
                 if bot.client == "dot" {
                     LinearGradient(
-                        colors: [Color(red: 0.59, green: 0.54, blue: 1), Color(red: 0.31, green: 0.21, blue: 0.86)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
+                        stops: [
+                            .init(color: Color(red: 0.67, green: 0.60, blue: 1), location: 0.02),
+                            .init(color: Color(red: 0.46, green: 0.33, blue: 0.99), location: 0.55),
+                            .init(color: Color(red: 0.30, green: 0.19, blue: 0.81), location: 1),
+                        ],
+                        startPoint: UnitPoint(x: 0.23, y: 0),
+                        endPoint: UnitPoint(x: 0.77, y: 1)
                     )
-                    Circle().fill(.white).frame(width: size * 0.45)
+                    Circle().fill(.white).frame(width: size * 0.42)
+                        .shadow(color: .black.opacity(0.16), radius: 2, y: 1)
                 } else {
                     Color(red: 0.11, green: 0.114, blue: 0.13)
                     Text(bot.name.prefix(1).uppercased()).font(.system(size: size * 0.46, weight: .semibold))
