@@ -51,14 +51,8 @@ struct MailAccountsStoreTests {
             }
         )
         return Harness(
-            suiteName: suiteName,
-            settings: settings,
-            defaults: defaults,
-            credentials: credentials,
-            core: core,
-            log: log,
-            feed: feed,
-            store: store
+            suiteName: suiteName, settings: settings, defaults: defaults, credentials: credentials,
+            core: core, log: log, feed: feed, store: store
         )
     }
 
@@ -334,6 +328,31 @@ extension MailAccountsStoreTests {
         #expect(!harness.store.needsPassword(broken))
         #expect(harness.credentials.storedPassword(for: "jpark001") == MailTestSupport.password)
     }
+
+    /// A refresh suspended after the server answered but before the store hears it.
+    func heldRefresh(_ harness: Harness) throws -> Task<Void, Never> {
+        harness.feed.holdsNextRead = true
+        let refresh = Task.immediate { await harness.store.refreshStatuses(generation: 1) }
+        try #require(harness.feed.held != nil)
+        return refresh
+    }
+
+    @Test(arguments: [nil, .connecting, .syncing] as [MailAccountState?], [299, 300, 301])
+    func unchangedProgressIsDelayedFromFiveAwakeMinutes(state: MailAccountState?, seconds: Int) {
+        let start = SuspendingClock.now
+        let first = MailSyncSample(status: state.map { MailStatusFeed.status($0) }, previous: nil, now: start)
+        let later = MailSyncSample(status: first.status, previous: first, now: start + .seconds(seconds))
+        #expect(first.isDelayed == false)
+        #expect(later.isDelayed == (seconds >= 300))
+    }
+
+    @Test(arguments: [MailAccountState.idle, .offline, .authFailed, .error])
+    func settledAccountIsNeverDelayed(state: MailAccountState) {
+        let start = SuspendingClock.now
+        let first = MailSyncSample(status: MailStatusFeed.status(state), previous: nil, now: start)
+        let later = MailSyncSample(status: first.status, previous: first, now: start + .seconds(301))
+        #expect(later.isDelayed == false)
+    }
 }
 
 /// What the running server reports. Tests change it between refreshes and can suspend a read.
@@ -343,11 +362,7 @@ final class MailStatusFeed {
     var unavailable: Set<String>
     var holdsNextRead = false
     private(set) var readCount = 0
-    private var held: CheckedContinuation<Void, Never>?
-
-    var isHeld: Bool {
-        held != nil
-    }
+    private(set) var held: CheckedContinuation<Void, Never>?
 
     init(statuses: [MailAccountStatus], unavailable: Set<String>) {
         self.statuses = statuses

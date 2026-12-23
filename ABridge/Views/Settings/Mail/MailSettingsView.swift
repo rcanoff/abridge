@@ -21,6 +21,7 @@ struct MailSettingsView: View {
 
     var body: some View {
         let monitorKey = monitorKey
+        let deadline = monitorKey.flatMap { store.nextDelay(generation: $0.generation) }
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 14) {
                 ProviderLogo(kind: .mail, size: 46)
@@ -56,6 +57,13 @@ struct MailSettingsView: View {
         .task(id: monitorKey) {
             guard let monitorKey else { return }
             await store.monitorStatuses(generation: monitorKey.generation, starting: monitorKey.starting)
+        }
+        // Separate from the monitor, so a read that never returns cannot hold back the warning.
+        .task(id: deadline) {
+            guard let monitorKey, let deadline else { return }
+            try? await Task.sleep(until: deadline, clock: .suspending)
+            guard !Task.isCancelled else { return }
+            store.updateDelays(generation: monitorKey.generation)
         }
     }
 

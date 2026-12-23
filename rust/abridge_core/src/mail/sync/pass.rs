@@ -31,9 +31,12 @@ pub(super) async fn sync_loop(account: &Arc<MailAccount>, session: &mut Session,
       Err(error) => return Exit::Failed(error),
     };
     *delay = account.tuning.backoff_min;
-    account.status.set_state(MailAccountState::Idle);
     let next_pass = Instant::now() + account.tuning.full_resync;
     loop {
+      // An on-demand login was rejected while this session kept working: stop using it.
+      if account.auth_failed() {
+        return Exit::Cancelled;
+      }
       let now = Instant::now();
       if now >= next_pass {
         break;
@@ -107,7 +110,6 @@ async fn probe_and_fetch(account: &Arc<MailAccount>, session: &mut Session) -> R
   }
   let stats = blocking(account, |a| a.cache.write(|s| s.stats())).await??;
   account.status.set_synced(stats, now_utc());
-  account.status.set_state(MailAccountState::Idle);
   Ok(())
 }
 
@@ -386,7 +388,7 @@ impl BatchQueue {
 enum ExtraEnd {
   /// The queue is empty; the session can be reused next round.
   Drained(Session),
-  /// The server limited us; no extra connections for the rest of the pass.
+  /// Stop opening extra connections for the rest of the pass.
   Throttled,
   /// The connection failed; try a fresh one next round.
   Broken,
@@ -449,7 +451,7 @@ impl BodyPool {
 
   fn stop_extras(&mut self) {
     if self.extras_allowed {
-      tracing::info!("mail server is limiting connections; body sync continues on one connection");
+      tracing::info!("extra mail connections unavailable; body sync continues on one connection");
     }
     self.extras_allowed = false;
   }
@@ -521,6 +523,7 @@ async fn extra_worker(account: Arc<MailAccount>, queue: Arc<BatchQueue>, session
   }
   let mut session = match session {
     Some(session) if session.is_usable() => session,
+    _ if account.auth_failed() => return ExtraEnd::Throttled,
     _ => match account.transport.connect(&account.settings).await {
       Ok(session) => session,
       Err(MailNetError::Throttled { .. }) => return ExtraEnd::Throttled,

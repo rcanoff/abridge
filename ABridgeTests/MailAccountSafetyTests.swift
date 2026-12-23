@@ -220,31 +220,6 @@ extension MailAccountsStoreTests {
         return harness
     }
 
-    /// A refresh suspended after the server answered but before the store hears it.
-    private func heldRefresh(_ harness: Harness) throws -> Task<Void, Never> {
-        harness.feed.holdsNextRead = true
-        let refresh = Task.immediate { await harness.store.refreshStatuses(generation: 1) }
-        try #require(harness.feed.isHeld)
-        return refresh
-    }
-
-    @Test(arguments: [nil, .connecting, .syncing] as [MailAccountState?], [299, 300, 301])
-    func unchangedProgressIsDelayedFromFiveAwakeMinutes(state: MailAccountState?, seconds: Int) {
-        let start = SuspendingClock.now
-        let first = MailSyncSample(status: state.map { MailStatusFeed.status($0) }, previous: nil, now: start)
-        let later = MailSyncSample(status: first.status, previous: first, now: start + .seconds(seconds))
-        #expect(first.isDelayed == false)
-        #expect(later.isDelayed == (seconds >= 300))
-    }
-
-    @Test(arguments: [MailAccountState.idle, .offline, .authFailed, .error])
-    func settledAccountIsNeverDelayed(state: MailAccountState) {
-        let start = SuspendingClock.now
-        let first = MailSyncSample(status: MailStatusFeed.status(state), previous: nil, now: start)
-        let later = MailSyncSample(status: first.status, previous: first, now: start + .seconds(301))
-        #expect(later.isDelayed == false)
-    }
-
     @Test(arguments: [
         MailStatusFeed.status(.syncing, messages: 44251),
         MailStatusFeed.status(.syncing, bodies: 2949),
@@ -346,6 +321,31 @@ extension MailAccountsStoreTests {
     }
 
     @Test
+    func heldReadCannotHideTheDelay() async throws {
+        let harness = observedHarness("heldDelay", state: .syncing)
+        defer { harness.clean() }
+        let store = harness.store
+        await store.refreshStatuses(generation: 1)
+        let deadline = try #require(store.nextDelay(generation: 1))
+        harness.feed.statuses = [MailStatusFeed.status(.syncing, messages: 44251)]
+        let refresh = try heldRefresh(harness)
+        store.updateDelays(generation: 1, now: deadline - .nanoseconds(1))
+        store.updateDelays(generation: 2, now: deadline)
+        #expect(store.sample(for: account, generation: 1)?.isDelayed == false)
+        store.updateDelays(generation: 1, now: deadline)
+        #expect(store.sample(for: account, generation: 1)?.isDelayed == true)
+        #expect(store.nextDelay(generation: 1) == nil)
+        #expect(harness.feed.readCount == 2)
+
+        harness.feed.releaseRead()
+        await refresh.value
+        store.updateDelays(generation: 1, now: deadline)
+        let progressed = try #require(store.sample(for: account, generation: 1))
+        #expect(progressed.status?.messageCount == 44251)
+        #expect(progressed.isDelayed == false)
+    }
+
+    @Test
     func refreshStartedBeforeAPasswordRepairCannotUndoIt() async throws {
         let harness = observedHarness("repairRace", state: .syncing, unavailable: ["jpark001"])
         defer { harness.clean() }
@@ -383,11 +383,14 @@ extension MailAccountsStoreTests {
         defer { harness.clean() }
         let store = harness.store
         await store.refreshStatuses(generation: 1, starting: true, now: SuspendingClock.now - .seconds(300))
+        harness.feed.holdsNextRead = true
         let before = SuspendingClock.now
         let monitor = Task.immediate { await store.monitorStatuses(generation: 1, starting: starting) }
         let after = SuspendingClock.now
         #expect(harness.feed.readCount == (starting ? 0 : 1))
+        #expect(store.nextDelay(generation: 1) != nil)
         monitor.cancel()
+        harness.feed.releaseRead()
         await monitor.value
         await store.refreshStatuses(generation: 1, starting: starting, now: before + .seconds(299))
         #expect(store.sample(for: account, generation: 1)?.isDelayed == false)

@@ -204,8 +204,9 @@ fn failures_never_quote_the_server() {
     (
       MailNetError::MailboxNotFound { mailbox: hostile() },
       MailAccountState::Error,
-      ("Mail sync failed", "Check the account settings"),
+      ("mailbox is unavailable", "Check mailbox access with your provider"),
     ),
+    // Last, because a rejected login is terminal.
     (
       MailNetError::AuthFailed,
       MailAccountState::AuthFailed,
@@ -228,14 +229,17 @@ fn failures_never_quote_the_server() {
   }
 }
 
+fn on_demand_login_error(h: &Harness) -> &'static str {
+  h.account
+    .block_on(async { h.account.connected_session().await.map(|_| ()) })
+    .unwrap_err()
+    .code
+}
+
 #[test]
 fn rejected_login_on_demand_is_safe() {
   let (h, mail) = setup(|server| server.change(|state| state.password = "rotated-secret".into()));
-  let error = h
-    .account
-    .block_on(async { h.account.connected_session().await.map(|_| ()) })
-    .unwrap_err();
-  assert_eq!(error.code, "auth_failed");
+  assert_eq!(on_demand_login_error(&h), "auth_failed");
 
   let status = mail.statuses().remove(0);
   assert_eq!(status.state, MailAccountState::AuthFailed);
@@ -251,13 +255,43 @@ fn rejected_login_on_demand_is_safe() {
 }
 
 #[test]
+fn rejected_login_outlasts_an_open_session() {
+  let (h, mail) = setup(two_messages);
+  let mut background = h.session();
+  h.account.status.set_synced(StoreStats::default(), 1_767_225_600);
+  h.server.change(|state| state.password = "rotated-secret".into());
+  assert_eq!(on_demand_login_error(&h), "auth_failed");
+  let attempts = h.server.login_attempts();
+
+  h.full_pass(&mut background);
+  h.account.status.set_network_failure(&MailNetError::ConnectionClosed);
+  let status = mail.statuses().remove(0);
+  assert_eq!(status.state, MailAccountState::AuthFailed);
+  assert_eq!((status.message_count, status.indexed_count), (2, 2));
+  assert_eq!(status.last_sync_utc.as_deref(), Some("2026-01-01T00:00:00Z"));
+  let listed = &call(&mail, "list_accounts", json!({}))["accounts"][0];
+  assert_eq!(listed["state"], "auth_failed");
+  assert_eq!(listed["last_sync"], "2026-01-01T00:00:00Z");
+  assert_eq!(listed["last_error"], json!(status.last_error));
+  let message = status.last_error.unwrap();
+  assert!(message.contains("rejected the login"), "{message}");
+
+  h.server.change(|state| state.password = PASSWORD.into());
+  assert_eq!(on_demand_login_error(&h), "auth_failed");
+  assert_eq!(
+    h.server.login_attempts(),
+    attempts,
+    "no login after the rejection until the account is replaced"
+  );
+}
+
+#[test]
 fn completed_pass_clears_the_failure() {
   let (h, mail) = setup(|_| {});
   h.account.status.set_network_failure(&MailNetError::ConnectionClosed);
   assert!(mail.statuses()[0].last_error.is_some());
 
   h.account.status.set_synced(StoreStats::default(), 1_767_225_600);
-  h.account.status.set_state(MailAccountState::Idle);
   let status = mail.statuses().remove(0);
   assert_eq!(status.state, MailAccountState::Idle);
   assert_eq!(status.last_error, None);

@@ -120,14 +120,21 @@ struct MailSyncSample: Equatable {
     /// Nil when the server has no status for the account yet.
     let status: MailAccountStatus?
     let isDelayed: Bool
-    private let unchangedSince: SuspendingClock.Instant
+    /// When a pending sync counts as delayed, kept while its status is unchanged. Nil once settled.
+    private let deadline: SuspendingClock.Instant?
+
+    /// Nil once the delay is already showing or cannot happen.
+    var pendingDeadline: SuspendingClock.Instant? {
+        isDelayed ? nil : deadline
+    }
 
     init(status: MailAccountStatus?, previous: Self?, now: SuspendingClock.Instant) {
         self.status = status
-        unchangedSince = if let previous, previous.status == status { previous.unchangedSince } else { now }
-        isDelayed = switch status?.state {
-        case nil, .connecting, .syncing: unchangedSince.duration(to: now) >= Self.delay
-        case .idle, .offline, .authFailed, .error: false
+        deadline = switch status?.state {
+        case nil, .connecting, .syncing:
+            if let previous, previous.status == status { previous.deadline } else { now + Self.delay }
+        case .idle, .offline, .authFailed, .error: nil
         }
+        isDelayed = deadline.map { $0 <= now } ?? false
     }
 }

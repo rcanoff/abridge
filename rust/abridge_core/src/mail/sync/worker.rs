@@ -17,7 +17,7 @@ pub(crate) async fn run_account(account: Arc<MailAccount>) {
     return;
   }
   loop {
-    if account.is_cancelled() {
+    if account.is_cancelled() || account.auth_failed() {
       break;
     }
     account.status.set_state(MailAccountState::Connecting);
@@ -65,9 +65,7 @@ pub(crate) async fn run_account(account: Arc<MailAccount>) {
       }
     }
   }
-  if account.status.state() != MailAccountState::AuthFailed {
-    account.status.set_state(MailAccountState::Offline);
-  }
+  account.status.set_state(MailAccountState::Offline);
 }
 
 async fn open_cache(account: &Arc<MailAccount>, delay: &mut Duration) -> bool {

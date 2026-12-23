@@ -1,7 +1,7 @@
 //! Live per-account status for `ServerHandle::mail_account_statuses`.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use abridge_mail_net::MailNetError;
 use abridge_mail_store::StoreStats;
@@ -13,9 +13,10 @@ pub enum MailAccountState {
   Connecting,
   /// Fetching mailboxes, messages, or bodies.
   Syncing,
-  /// Up to date and waiting for changes.
+  /// Waiting for changes after a sync. The cache can still lack message bodies.
   Idle,
-  /// The server is unreachable (or the server is stopped); retrying with backoff.
+  /// Sync was interrupted (network trouble, a timeout, or a provider limit) and retries with backoff, or the server
+  /// is stopped.
   Offline,
   /// The server rejected the password; no retries until the configuration changes.
   AuthFailed,
@@ -70,32 +71,35 @@ impl StatusCell {
     self.1.store(true, Ordering::Release);
   }
 
-  fn update(&self, change: impl FnOnce(&mut MailAccountStatus)) {
-    match self.0.lock() {
-      Ok(mut status) => change(&mut status),
-      Err(poisoned) => change(&mut poisoned.into_inner()),
+  fn lock(&self) -> MutexGuard<'_, MailAccountStatus> {
+    self.0.lock().unwrap_or_else(PoisonError::into_inner)
+  }
+
+  /// Applies `change` unless the login was rejected. An account's credentials never change, so that state is final
+  /// until the account is replaced, even while a session that logged in earlier still works.
+  fn update_unless_auth_failed(&self, change: impl FnOnce(&mut MailAccountStatus)) {
+    let mut status = self.lock();
+    if status.state != MailAccountState::AuthFailed {
+      change(&mut status);
     }
   }
 
   pub(crate) fn snapshot(&self) -> MailAccountStatus {
-    match self.0.lock() {
-      Ok(status) => status.clone(),
-      Err(poisoned) => poisoned.into_inner().clone(),
-    }
+    self.lock().clone()
   }
 
   pub(crate) fn state(&self) -> MailAccountState {
-    self.snapshot().state
+    self.lock().state
   }
 
   pub(crate) fn set_state(&self, state: MailAccountState) {
-    self.update(|status| status.state = state);
+    self.update_unless_auth_failed(|status| status.state = state);
   }
 
   /// Records a failure and the state it leaves the account in. The message reaches the UI and agents, so it is fixed
   /// text: never server text or a formatted error.
   pub(crate) fn set_failure(&self, state: MailAccountState, message: &'static str) {
-    self.update(|status| {
+    self.update_unless_auth_failed(|status| {
       status.state = state;
       status.last_error = Some(message.to_owned());
     });
@@ -111,9 +115,10 @@ impl StatusCell {
     self.set_failure(state, network_failure_text(error));
   }
 
-  /// Records a complete sync pass.
+  /// Records a complete sync pass and leaves the account idle.
   pub(crate) fn set_synced(&self, stats: StoreStats, now: i64) {
-    self.update(|status| {
+    self.update_unless_auth_failed(|status| {
+      status.state = MailAccountState::Idle;
       status.message_count = stats.message_count;
       status.indexed_count = stats.indexed_count;
       status.last_sync_utc = utc_text(now);
@@ -122,10 +127,9 @@ impl StatusCell {
   }
 
   pub(crate) fn set_counts(&self, stats: StoreStats) {
-    self.update(|status| {
-      status.message_count = stats.message_count;
-      status.indexed_count = stats.indexed_count;
-    });
+    let mut status = self.lock();
+    status.message_count = stats.message_count;
+    status.indexed_count = stats.indexed_count;
   }
 }
 
@@ -151,6 +155,7 @@ fn network_failure_text(error: &MailNetError) -> &'static str {
     MailNetError::AuthUnsupported { .. } | MailNetError::Unsupported { .. } => {
       "The server does not support this connection. Check the IMAP settings."
     }
+    MailNetError::MailboxNotFound { .. } => "A mailbox is unavailable. Check mailbox access with your provider.",
     _ => "Mail sync failed. Check the account settings.",
   }
 }

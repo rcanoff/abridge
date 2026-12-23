@@ -2560,11 +2560,12 @@ public enum MailAccountState: Equatable, Hashable {
      */
     case syncing
     /**
-     * Up to date and waiting for changes.
+     * Waiting for changes after a sync. The cache can still lack message bodies.
      */
     case idle
     /**
-     * The server is unreachable (or the server is stopped); retrying with backoff.
+     * Sync was interrupted (network trouble, a timeout, or a provider limit) and retries with backoff, or the server
+     * is stopped.
      */
     case offline
     /**

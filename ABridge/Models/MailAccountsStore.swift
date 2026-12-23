@@ -366,18 +366,31 @@ extension MailAccountsStore {
         if unavailableAccountIDs != unavailable { unavailableAccountIDs = unavailable }
     }
 
-    /// Observes one server generation from scratch until the calling task is cancelled (the Mail tab
-    /// disappears or the server changes). The first refresh also discards a replaced monitor's read.
-    /// While starting, only the delay can change, so a second look after it is the last.
+    /// The earliest moment an observed account of this generation becomes delayed.
+    func nextDelay(generation: Int) -> SuspendingClock.Instant? {
+        guard sampledGeneration == generation else { return nil }
+        return samples.values.lazy.compactMap(\.pendingDeadline).min()
+    }
+
+    /// Marks only the accounts now due. A read in progress stays valid.
+    func updateDelays(generation: Int, now: SuspendingClock.Instant = .now) {
+        guard !Task.isCancelled, sampledGeneration == generation else { return }
+        for account in accounts {
+            guard let sample = samples[account.id], let due = sample.pendingDeadline, due <= now else { continue }
+            samples[account.id] = MailSyncSample(status: sample.status, previous: sample, now: now)
+        }
+    }
+
+    /// Observes one server generation from scratch until cancelled. Accounts start as missing, so
+    /// the delay runs even if the first read hangs. A starting server has nothing more to read.
     func monitorStatuses(generation: Int, starting: Bool, interval: Duration = .seconds(2)) async {
         guard !Task.isCancelled else { return }
         if !samples.isEmpty { samples = [:] }
-        await refreshStatuses(generation: generation, starting: starting)
+        await refreshStatuses(generation: generation, starting: true)
+        if starting { return }
         while !Task.isCancelled {
-            try? await Task.sleep(for: starting ? MailSyncSample.delay : interval, clock: .suspending)
-            guard !Task.isCancelled else { return }
-            await refreshStatuses(generation: generation, starting: starting)
-            if starting { return }
+            await refreshStatuses(generation: generation)
+            try? await Task.sleep(for: interval, clock: .suspending)
         }
     }
 }

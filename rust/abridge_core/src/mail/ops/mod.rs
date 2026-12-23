@@ -44,10 +44,11 @@ impl MailAccount {
 
   /// The on-demand session, connected (or reconnected) when needed.
   pub(crate) async fn connected_session(&self) -> MailResult<tokio::sync::MutexGuard<'_, Option<Session>>> {
+    let mut guard = self.ops_session.lock().await;
+    // After the wait: the previous holder's login may have been rejected.
     if self.auth_failed() {
       return Err(MailError::auth_failed());
     }
-    let mut guard = self.ops_session.lock().await;
     if guard.as_ref().is_none_or(|session| !session.is_usable()) {
       *guard = None;
       match self.transport.connect(&self.settings).await {
