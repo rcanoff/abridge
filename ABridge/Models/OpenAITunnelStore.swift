@@ -9,6 +9,7 @@ final class OpenAITunnelStore {
     private let vault: (String, String) -> any BearerTokenPersisting
     private var statuses: [String: TunnelStatus] = [:]
     private(set) var removalFailed = false
+    private(set) var unconfirmed = Set<String>()
     @ObservationIgnored private var runs: [String: Run] = [:]
 
     @MainActor private final class Run {
@@ -42,6 +43,10 @@ final class OpenAITunnelStore {
     func record(for botID: String) -> OpenAITunnel? {
         guard let record = settings.openAITunnels[botID], record.mode != .removing else { return nil }
         return record
+    }
+
+    func isRemoving(_ botID: String) -> Bool {
+        settings.openAITunnels[botID]?.mode == .removing
     }
 
     func status(for botID: String) -> TunnelStatus {
@@ -128,10 +133,12 @@ final class OpenAITunnelStore {
         }
         runs.removeAll()
         statuses.removeAll()
+        unconfirmed.removeAll()
     }
 
     private func stop(_ botID: String, status: TunnelStatus = .stopped) {
         runs.removeValue(forKey: botID)?.stop()
+        unconfirmed.remove(botID)
         statuses[botID] = status == .stopped ? nil : status
     }
 
@@ -196,14 +203,21 @@ final class OpenAITunnelStore {
         guard var record = record(for: botID) else { return }
         let guide = lease.lastGuideMicros()
         let received = Date(timeIntervalSince1970: Double(guide) / 1_000_000)
-        if received > (record.verifiedAt ?? .distantPast), health.delivered(requestMicros: guide) {
+        let guideDelivery = received > (record.verifiedAt ?? .distantPast) ? health.delivery(requestMicros: guide)
+            : .pending
+        if guideDelivery == .accepted {
             record.verifiedAt = received
-            record.discovered = true
-        } else if !record.discovered, health.delivered(requestMicros: lease.lastListMicros()) {
-            record.discovered = true
         } else {
-            return
+            let discovery = record.discovered ? .pending : health.delivery(requestMicros: lease.lastListMicros())
+            guard discovery == .accepted else {
+                if guideDelivery == .unconfirmed || discovery == .unconfirmed, !unconfirmed.contains(botID) {
+                    unconfirmed.insert(botID)
+                }
+                return
+            }
         }
+        unconfirmed.remove(botID)
+        record.discovered = true
         settings.openAITunnels[botID] = record
     }
 }

@@ -9,6 +9,8 @@ struct DotSetupView: View {
     @State private var waitingForPaste = false
     @State private var sentPrompt = false
     @State private var openedPlugins = false
+    @State private var keyReplaced = false
+    @State private var confirmingAccess = false
     @Environment(\.colorScheme) private var scheme
 
     private var style: BotStyle {
@@ -32,11 +34,15 @@ struct DotSetupView: View {
     }
 
     private var prepared: Bool {
-        record?.mode == .prepared
+        record?.mode == .prepared && (!replacing || keyReplaced)
     }
 
     private var running: Bool {
         record?.mode == .active && !status.needsAttention && !replacing
+    }
+
+    private var sharedApps: [String] {
+        context.visibleApps.filter { bot.grant(for: $0).enabled }.map(\.title)
     }
 
     private var pluginName: String {
@@ -52,12 +58,28 @@ struct DotSetupView: View {
             }
         }
         .onChange(of: record?.verifiedAt) { previous, current in
-            if let current, current != previous { finish() }
+            if let current, current != previous, !replacing { finish() }
         }
         .onChange(of: status) { _, value in
-            if value.needsAttention || (value == .online && mode != .test && record?.verifiedAt != nil) { finish() }
+            guard mode != .replace else { return }
+            if value.needsAttention || (value == .online && mode != .test && record?.verifiedAt != nil) {
+                finish()
+            }
+        }
+        .alert("Share these permissions with the workspace?", isPresented: $confirmingAccess) {
+            Button("Cancel", role: .cancel) {}
+            Button("Start tunnel", action: startTunnel)
+        } message: {
+            Text("Anyone who can use the ChatGPT plugin will get \(bot.name)’s access to "
+                + sharedApps.formatted(.list(type: .and)) + ".")
         }
         .onExitCommand(perform: finish)
+    }
+
+    private func startTunnel() {
+        guard prepared else { return }
+        context.workspace.tunnelSetup = .connect
+        tunnels.resume(bot.id)
     }
 
     private var credentials: some View {
@@ -74,7 +96,8 @@ struct DotSetupView: View {
                 credentialRow(key: true)
             }
             DotNote(text: """
-            The OpenAI key stays in this Mac’s Keychain. Your ABridge access token never goes to OpenAI.
+            The OpenAI key stays in Keychain. Anyone who can use the plugin in this ChatGPT workspace \
+            gets this bot’s permissions.
             """, icon: "lock")
             credentialHint
         } footer: {
@@ -86,8 +109,7 @@ struct DotSetupView: View {
                 DotNext(title: running ? "Connecting…" : replacing ? "Reconnect" : "Start tunnel",
                         symbol: replacing || running ? nil : "arrow.right")
                 {
-                    context.workspace.tunnelSetup = .connect
-                    tunnels.resume(bot.id)
+                    if sharedApps.isEmpty { startTunnel() } else { confirmingAccess = true }
                 }
                 .disabled(!prepared)
             }
@@ -168,7 +190,11 @@ struct DotSetupView: View {
             """, icon: "info.circle", highlighted: true)
         } footer: {
             later
-            if openedPlugins { Text("Waiting for tool discovery…").font(.callout).foregroundStyle(style.secondary) }
+            if tunnels.unconfirmed.contains(bot.id) {
+                Text("Refresh tools in ChatGPT to retry.").font(.callout)
+            } else if openedPlugins {
+                Text("Waiting for tool discovery…").font(.callout).foregroundStyle(style.secondary)
+            }
             DotNext(title: "Copy ID & open ChatGPT", symbol: "arrow.up.right") {
                 open("https://chatgpt.com/plugins", copying: id)
                 openedPlugins = true
@@ -187,7 +213,7 @@ struct DotSetupView: View {
     }
 
     private var test: some View {
-        let count = context.visibleApps.count(where: { bot.grant(for: $0).enabled })
+        let count = sharedApps.count
         return DotJourney(
             step: .test, bot: bot, title: "Test with \(bot.name)",
             subtitle: "Ask \(bot.name) to check which tools are available. This test doesn’t read your personal data.",
@@ -210,7 +236,9 @@ struct DotSetupView: View {
             """, icon: "info.circle")
         } footer: {
             later
-            if sentPrompt {
+            if tunnels.unconfirmed.contains(bot.id) {
+                Text("Delivery unclear. Send the test again.").font(.callout)
+            } else if sentPrompt {
                 Text("Paste the copied test in ChatGPT and send it.")
                     .font(.system(size: 12.3)).foregroundStyle(style.secondary)
             }
@@ -257,6 +285,7 @@ struct DotSetupView: View {
             let value = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if key {
                 try tunnels.saveKey(value, for: bot.id)
+                keyReplaced = true
                 if board.changeCount == revision { board.clearContents() }
             } else {
                 try tunnels.saveID(value, for: bot.id)

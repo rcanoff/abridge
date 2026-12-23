@@ -2,13 +2,15 @@ import SwiftUI
 
 enum DotConnectionState {
     case revoked, serverPaused, serverOff, paused, rejected, missing, keychain, failed, starting, offline
-    case setup, ready, connected
+    case setup, ready, connected, removing
 
     @MainActor init(context: BotContext, bot: BotProfile) {
         let settings = context.settings
         let tunnels = settings.tunnels
         let record = tunnels.record(for: bot.id)
-        if bot.token == nil {
+        if tunnels.isRemoving(bot.id) {
+            self = .removing
+        } else if bot.token == nil {
             self = .revoked
         } else if settings.isPaused {
             self = .serverPaused
@@ -38,6 +40,7 @@ enum DotConnectionState {
 
     var label: String {
         switch self {
+        case .removing: "Removal pending"
         case .revoked: "Revoked"
         case .serverPaused, .paused: "Paused"
         case .serverOff, .offline: "Offline"
@@ -134,6 +137,8 @@ struct DotConnection: View {
 
     private var message: (title: String, subtitle: String) {
         switch state {
+        case .removing:
+            ("Tunnel stopped", "Unlock Keychain and retry to remove the saved OpenAI key from this Mac.")
         case .revoked: ("Access revoked", "This bot can’t connect until you issue a new access token.")
         case .serverPaused: ("Server paused", "The local server is paused for every bot.")
         case .serverOff:
@@ -155,6 +160,7 @@ struct DotConnection: View {
 
     @ViewBuilder private var actions: some View {
         switch state {
+        case .removing: Button("Retry removal…") { context.workspace.dialog = .disconnectTunnel }
         case .revoked: Button("Issue token…") { context.workspace.dialog = .confirm(.issue) }
         case .serverPaused, .serverOff: Button(context.settings.serverActionTitle + " server") { context.resume() }
         case .paused: Button("Resume tunnel", action: resume)
@@ -189,6 +195,7 @@ struct DotConnection: View {
     }
 
     private var keySummary: String {
+        if state == .removing { return "Waiting for Keychain to remove the saved key" }
         if state == .rejected { return "Expired or missing Tunnels access" }
         if state == .keychain { return "Keychain unavailable" }
         return record == nil || record?.mode == .draft ? "Not configured" : "Keychain · Requires Tunnels: Read and Use"

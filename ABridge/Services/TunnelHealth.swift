@@ -54,17 +54,20 @@ struct TunnelHealth: Decodable {
         return live && ready && control.status == "ok" ? .online : .offline
     }
 
-    /// Delivery health is aggregate. A later unrelated response must not verify a
-    /// request whose own reply was still in flight or failed.
-    func delivered(requestMicros: UInt64) -> Bool {
+    enum Delivery { case pending, accepted, unconfirmed }
+
+    /// Health is aggregate. If any delivery failed after the request, we need a fresh
+    /// test: neither that failure nor a later acceptance can be tied to a specific reply.
+    func delivery(requestMicros: UInt64) -> Delivery {
         guard requestMicros > 0, status == .online,
-              let delivery = components["response-delivery"]?.details, delivery.inProgress == 0,
-              let stamp = delivery.lastAccepted, let accepted = try? Date(stamp, strategy: .iso8601)
-        else { return false }
+              let delivery = components["response-delivery"]?.details, delivery.inProgress == 0
+        else { return .pending }
         let request = Date(timeIntervalSince1970: Double(requestMicros) / 1_000_000)
         if let failure = delivery.lastFailure {
-            guard let failed = try? Date(failure, strategy: .iso8601), failed < request else { return false }
+            guard let failed = try? Date(failure, strategy: .iso8601), failed < request else { return .unconfirmed }
         }
-        return accepted >= request
+        guard let stamp = delivery.lastAccepted, let accepted = try? Date(stamp, strategy: .iso8601),
+              accepted >= request else { return .pending }
+        return .accepted
     }
 }

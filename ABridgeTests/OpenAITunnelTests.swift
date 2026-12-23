@@ -12,14 +12,14 @@ struct OpenAITunnelTests {
         let success = #"{"last_success":"2026-01-01T10:00:00Z","consecutive_failures":0}"#
         let ready = try health(poll: success)
         #expect(ready.status == .online)
-        #expect(!ready.delivered(requestMicros: 0))
-        #expect(!ready.delivered(requestMicros: 1_001_000))
+        #expect(ready.delivery(requestMicros: 0) == .pending)
+        #expect(ready.delivery(requestMicros: 1_001_000) == .pending)
         let accepted = try health(poll: success, delivery: """
         {"last_accepted":"1970-01-01T00:00:02.321456Z","in_progress":0}
         """)
-        #expect(!accepted.delivered(requestMicros: 0))
-        #expect(!accepted.delivered(requestMicros: 2_321_457))
-        #expect(accepted.delivered(requestMicros: 2_321_455))
+        #expect(accepted.delivery(requestMicros: 0) == .pending)
+        #expect(accepted.delivery(requestMicros: 2_321_457) == .pending)
+        #expect(accepted.delivery(requestMicros: 2_321_455) == .accepted)
     }
 
     @Test
@@ -28,12 +28,26 @@ struct OpenAITunnelTests {
         let pending = try health(poll: poll, delivery: """
         {"last_accepted":"1970-01-01T00:00:04Z","in_progress":1}
         """)
-        #expect(!pending.delivered(requestMicros: 2_000_000))
+        #expect(pending.delivery(requestMicros: 2_000_000) == .pending)
         let failed = try health(poll: poll, delivery: """
         {"last_accepted":"1970-01-01T00:00:04Z","last_failure":"1970-01-01T00:00:03Z","in_progress":0}
         """)
-        #expect(!failed.delivered(requestMicros: 2_000_000))
-        #expect(failed.delivered(requestMicros: 3_500_000))
+        #expect(failed.delivery(requestMicros: 2_000_000) == .unconfirmed)
+        #expect(failed.delivery(requestMicros: 3_500_000) == .accepted)
+    }
+
+    @Test
+    func aFailureAfterAcceptanceOffersAnotherTestRatherThanGuessingWhichRequestFailed() throws {
+        let poll = #"{"last_success":"2026-01-01T10:00:00Z"}"#
+        let ambiguous = try health(poll: poll, delivery: """
+        {"last_accepted":"1970-01-01T00:00:03Z","last_failure":"1970-01-01T00:00:04Z","in_progress":0}
+        """)
+        #expect(ambiguous.delivery(requestMicros: 2_000_000) == .unconfirmed)
+        #expect(ambiguous.delivery(requestMicros: 5_000_000) == .pending)
+        let retry = try health(poll: poll, delivery: """
+        {"last_accepted":"1970-01-01T00:00:06Z","last_failure":"1970-01-01T00:00:04Z","in_progress":0}
+        """)
+        #expect(retry.delivery(requestMicros: 5_000_000) == .accepted)
     }
 
     @Test
@@ -81,6 +95,39 @@ struct OpenAITunnelTests {
         #expect(try storage.loadBearerToken() == nil)
         #expect(store.record(for: chief.id) == nil)
         #expect(throws: TunnelSetupError.unavailable) { try store.saveID(identifier, for: chief.id) }
+    }
+
+    @Test
+    func failedDisconnectStaysStoppedAndCanBeRetriedAfterUnlock() throws {
+        let domain = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let bot = try BotStore.newProfile(name: "Chief", client: "dot")
+        let settings = AppSettings(defaults: defaults)
+        let vault = MockBearerTokenStore()
+        var locked = false
+        let store = OpenAITunnelStore(
+            settings: settings, bots: BotStore(profiles: [bot]), server: ServerStore(serverService: MockServerService())
+        ) { _, _ in
+            if locked { return LockedVault() }
+            return vault
+        }
+        let identifier = "tunnel_1234567890abcdef1234567890abcdef"
+        try store.saveID(identifier, for: bot.id)
+        try store.saveKey("sk-proj-" + UUID().uuidString, for: bot.id)
+        store.resume(bot.id)
+        locked = true
+        #expect(throws: TunnelSetupError.keychain) { try store.disconnect(bot.id) }
+        store.resume(bot.id)
+        #expect(store.isRemoving(bot.id))
+        #expect(store.record(for: bot.id) == nil)
+        #expect(throws: TunnelSetupError.unavailable) { try store.saveID(identifier, for: bot.id) }
+        locked = false
+        try store.disconnect(bot.id)
+        #expect(!store.isRemoving(bot.id))
+        #expect(try vault.loadBearerToken() == nil)
+        try store.saveID(identifier, for: bot.id)
+        #expect(store.record(for: bot.id)?.mode == .draft)
     }
 
     @Test

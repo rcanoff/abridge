@@ -3,6 +3,7 @@ import Foundation
 /// One bundled client per running tunnel. The only file exchanged with it is a loopback health URL.
 final class OpenAITunnelClient: Sendable {
     private let process: Process
+    private let lifetime: FileHandle
     private let healthFile: URL
     private let session: URLSession
 
@@ -15,8 +16,9 @@ final class OpenAITunnelClient: Sendable {
         }
     }
 
-    private init(process: Process, healthFile: URL) {
+    private init(process: Process, lifetime: FileHandle, healthFile: URL) {
         self.process = process
+        self.lifetime = lifetime
         self.healthFile = healthFile
         let config = URLSessionConfiguration.ephemeral
         config.connectionProxyDictionary = [:]
@@ -39,9 +41,12 @@ final class OpenAITunnelClient: Sendable {
                                                 attributes: [.posixPermissions: 0o700])
         let healthFile = folder.appending(path: "health")
         let child = Process()
-        child.executableURL = Bundle.main.bundleURL.appending(path: "Contents/Helpers/tunnel-client")
+        let lifetime = Pipe()
+        child.executableURL = URL(fileURLWithPath: "/bin/sh")
         child.currentDirectoryURL = folder
         child.arguments = [
+            "-c", Self.supervise, "abridge-tunnel",
+            Bundle.main.bundleURL.appending(path: "Contents/Helpers/tunnel-client").path,
             "run", "--control-plane.tunnel-id", id, "--control-plane.api-key", "env:CONTROL_PLANE_API_KEY",
             "--control-plane.initial-poll-timeout", "2s", "--mcp.server-url", "http://127.0.0.1:\(port)/mcp",
             "--mcp.oauth-discovery", "disabled", "--mcp.extra-headers", "Authorization: env:ABRIDGE_LOCAL_BEARER",
@@ -53,7 +58,7 @@ final class OpenAITunnelClient: Sendable {
             "HOME": folder.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "CONTROL_PLANE_API_KEY": key,
             "ABRIDGE_LOCAL_BEARER": "Bearer " + lease.bearerToken(),
         ]
-        child.standardInput = FileHandle.nullDevice
+        child.standardInput = lifetime
         child.standardOutput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
         child.terminationHandler = { _ in try? FileManager.default.removeItem(at: folder) }
@@ -63,8 +68,21 @@ final class OpenAITunnelClient: Sendable {
             try? FileManager.default.removeItem(at: folder)
             throw error
         }
-        return OpenAITunnelClient(process: child, healthFile: healthFile)
+        return OpenAITunnelClient(process: child, lifetime: lifetime.fileHandleForWriting, healthFile: healthFile)
     }
+
+    /// macOS doesn't automatically stop a child on parent death. Only ABridge holds the
+    /// pipe writer: EOF means it stopped the tunnel or crashed. Arguments are never evaluated as shell code.
+    private static let supervise = """
+    exec 3<&0
+    "$@" </dev/null 3<&- &
+    client=$!
+    unset CONTROL_PLANE_API_KEY ABRIDGE_LOCAL_BEARER
+    (read -r _ <&3; kill -TERM "$client" && sleep 2 && kill -KILL "$client") &
+    watcher=$!
+    wait "$client"
+    kill "$watcher" 2>/dev/null
+    """
 
     var isRunning: Bool {
         process.isRunning
@@ -82,11 +100,6 @@ final class OpenAITunnelClient: Sendable {
 
     func stop() {
         session.invalidateAndCancel()
-        guard process.isRunning else { return }
-        process.terminate()
-        Task { [process] in
-            try? await Task.sleep(for: .seconds(2))
-            if process.isRunning { kill(process.processIdentifier, SIGKILL) }
-        }
+        try? lifetime.close()
     }
 }
