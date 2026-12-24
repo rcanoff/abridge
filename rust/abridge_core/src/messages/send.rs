@@ -119,7 +119,8 @@ pub(super) fn send_message(
           Target::Chat(pick_chat(set, requested_service, chat_name.is_some())?)
         }
       };
-      let baseline: i64 = conn.query_row("SELECT COALESCE(MAX(ROWID), 0) FROM message", [], |row| row.get(0))?;
+      // Only this high-water mark is store-wide: a hidden row can later become visible without being new.
+      let baseline: i64 = conn.query_row("SELECT COALESCE(MAX(ROWID), 0) FROM main.message", [], |row| row.get(0))?;
       Ok((target, baseline, names))
     })
     .map_err(before_send)
@@ -293,22 +294,28 @@ fn selected_chat(
        chat_identifier from messages_list_chats; nothing was sent",
     )
   };
+  let eligible = |chat: &ChatInfo| {
+    !chat.participants.is_empty() && known_service(chat).is_some_and(|live| service.is_none_or(|wanted| live == wanted))
+  };
+  let direct = |handle: &str| -> Result<_, MessagesError> {
+    let mut chats = direct_chats(conn, handle)?;
+    chats.retain(eligible);
+    Ok(chats)
+  };
   let mut chats = match (to, name) {
-    (Some(to), _) => direct_chats(conn, &recipient(to)?)?,
+    (Some(to), _) => direct(&recipient(to)?)?,
     (None, Some(name)) => match recipient(name) {
-      Ok(handle) => direct_chats(conn, &handle)?,
+      Ok(handle) => direct(&handle)?,
       Err(_) if looks_like_handle(name) => return Err(not_found()),
-      Err(_) => query::selected_chats_by_name(conn, name, names)?.chats,
+      Err(_) => query::selected_chats_by_name(conn, name, names, eligible)?.chats,
     },
     (None, None) => {
-      resolve_chat(conn, arguments, names, true)?
-        .ok_or_else(chat_not_found)?
-        .chats
+      return resolve_chat(conn, arguments, names, true)?
+        .and_then(|mut set| set.chats.pop())
+        .filter(eligible)
+        .ok_or_else(not_found);
     }
   };
-  chats.retain(|chat| {
-    !chat.participants.is_empty() && known_service(chat).is_some_and(|live| service.is_none_or(|wanted| live == wanted))
-  });
   if chats.len() > 1 {
     let candidates = chats.iter().map(|chat| shape::chat_header(chat, names)).collect();
     return Err(
@@ -768,41 +775,41 @@ fn confirm(
     let read_until = (!budget.is_zero()).then_some(file_deadline);
     let outcome = store::with_snapshot_until(path, ctx.chat_ids, read_until, |conn| {
       let pinned = matched.len() == parts;
-      let mut inconclusive = false;
-      let file_offset = |slots: &[Option<i64>], next_copy: Option<usize>, filename: &str, transfer: Option<&str>| {
-        // The staging path is unique to one part, so it is proof without touching a file, in any order. An earlier
-        // part that is missing or cannot be verified must not hide it.
-        let recorded = recorded_path(path, filename)?;
-        if let Some(exact) = request.files.iter().position(|file| Path::new(file) == recorded) {
-          return slots[exact].is_none().then_some(exact);
-        }
-        if !ctx.read_attachments {
-          return None;
-        }
-        let next = next_copy?;
-        let staged = Path::new(request.files.get(next)?);
-        let matched = match file_matches(path, staged, filename, transfer, file_deadline, &mut verified) {
-          FileMatch::Same => true,
-          FileMatch::Different => false,
-          // Keeps a row already matched; an unclaimed row is skipped, and a later one may still match.
-          FileMatch::Inconclusive => {
-            inconclusive = pinned;
-            pinned
+      let mut inconclusive = Vec::new();
+      let file_offset =
+        |rowid: i64, slots: &[Option<i64>], next_copy: Option<usize>, filename: &str, transfer: Option<&str>| {
+          // The staging path is unique to one part, so it is proof without touching a file, in any order. An earlier
+          // part that is missing or cannot be verified must not hide it.
+          let recorded = recorded_path(path, filename)?;
+          if let Some(exact) = request.files.iter().position(|file| Path::new(file) == recorded) {
+            return slots[exact].is_none().then_some(exact);
           }
+          if !ctx.read_attachments {
+            return None;
+          }
+          let next = next_copy?;
+          let staged = Path::new(request.files.get(next)?);
+          let matched = match file_matches(path, staged, filename, transfer, file_deadline, &mut verified) {
+            FileMatch::Same => true,
+            FileMatch::Different => false,
+            // A pinned row keeps its slot for the next poll, but this read cannot establish its delivery or failure.
+            FileMatch::Inconclusive if pinned => {
+              inconclusive.push(rowid);
+              true
+            }
+            FileMatch::Inconclusive => false,
+          };
+          matched.then_some(next)
         };
-        matched.then_some(next)
-      };
       // Recheck the parts in this same snapshot, without replacing a pinned row with a later send.
       let current = new_rows(conn, file_offset, request, baseline, names, &matched)?;
-      if pinned && current != matched {
-        return Ok(Poll::Done(Err(MessagesError::new(
-          "send_unconfirmed",
-          "the outgoing message changed during confirmation; it may have been sent. Check with messages_list_messages before retrying",
-        ))));
-      }
+      let changed = pinned && current != matched;
       matched = current;
       found = found.max(matched.len());
-      let rows = rows::page_messages(conn, &matched, ctx)?;
+      let mut rows = rows::page_messages(conn, &matched, ctx)?;
+      if !inconclusive.is_empty() {
+        rows.retain(|row| !inconclusive.contains(&row.rowid));
+      }
       sent = sent.max(sent_parts(&rows));
       if let Some(mut error) = failed_parts(&rows, parts) {
         if timed_out {
@@ -810,7 +817,13 @@ fn confirm(
         }
         return Ok(Poll::Done(Err(error)));
       }
-      if rows.len() < parts || inconclusive {
+      if changed {
+        return Ok(Poll::Done(Err(MessagesError::new(
+          "send_unconfirmed",
+          "the outgoing message changed during confirmation; it may have been sent. Check with messages_list_messages before retrying",
+        ))));
+      }
+      if rows.len() < parts {
         return Ok(Poll::Waiting);
       }
       // SMS and RCS stop at `sent`; iMessage keeps waiting for `delivered` or a failure.
@@ -854,7 +867,14 @@ fn confirm(
         #[cfg(test)]
         super::send_tests::after_pending_read(path);
       }
-      Ok(Poll::Settling(Err(_)) | Poll::Waiting) => {}
+      Ok(Poll::Waiting) =>
+      {
+        #[cfg(test)]
+        if let Some(run) = super::send_tests::RUN_ON_INCOMPLETE.take() {
+          run(path);
+        }
+      }
+      Ok(Poll::Settling(Err(_))) => {}
       Err(error) if error.code == "messages_error" => {}
       Err(error) => return Err(fail(error)),
     }
@@ -956,10 +976,10 @@ fn finish(
 /// Match each requested part to its own row, ignoring other clients' outgoing messages (including their failures).
 /// Rows are read oldest first and must share one chat; the result is in the requested order. The text and exact
 /// staging paths match in any order. A copied file matches only after the text and every file matched before it.
-/// `file_offset` takes the row of each file so far, the file a copy may match, and the recorded name and title.
+/// `file_offset` takes the candidate row, matched file slots, next copy slot, and recorded name and title.
 fn new_rows(
   conn: &Connection,
-  mut file_offset: impl FnMut(&[Option<i64>], Option<usize>, &str, Option<&str>) -> Option<usize>,
+  mut file_offset: impl FnMut(i64, &[Option<i64>], Option<usize>, &str, Option<&str>) -> Option<usize>,
   request: &Request,
   baseline: i64,
   names: &Names,
@@ -970,22 +990,25 @@ fn new_rows(
     Target::To { service, .. } => (None, Some(*service)),
   };
   let mut stmt = conn.prepare(
-    "SELECT m.ROWID, m.text, m.attributedBody, h.id, c.style, j.chat_id, \
-       (SELECT group_concat(ph.id, char(31)) FROM chat_handle_join chj \
-        JOIN handle ph ON ph.ROWID = chj.handle_id WHERE chj.chat_id = j.chat_id) \
+    "SELECT m.ROWID, m.text, m.attributedBody, h.id, c.style, c.ROWID, \
+       (SELECT group_concat(COALESCE(ph.id, ''), char(31)) FROM chat_handle_join chj \
+        LEFT JOIN handle ph ON ph.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID) \
      FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id \
      LEFT JOIN chat_message_join j ON j.message_id = m.ROWID LEFT JOIN chat c ON c.ROWID = j.chat_id \
      WHERE m.ROWID > ?1 AND m.is_from_me = 1 AND COALESCE(m.associated_message_type, 0) = 0 \
        AND m.item_type = 0 AND COALESCE(m.date_retracted, 0) = 0 AND COALESCE(m.is_system_message, 0) = 0 \
        AND COALESCE(m.reply_to_guid, '') = '' AND COALESCE(m.thread_originator_guid, '') = '' \
        AND COALESCE(m.schedule_type, 0) = 0 AND COALESCE(m.schedule_state, 0) = 0 \
-       AND (?2 IS NULL OR j.chat_id = ?2) AND (?3 IS NULL OR m.service = ?3 COLLATE NOCASE) ORDER BY m.ROWID",
+       AND (?2 IS NULL OR j.chat_id = ?2) AND (?3 IS NULL OR m.service = ?3 COLLATE NOCASE) \
+       AND (NOT ?4 OR (SELECT COUNT(*) FROM chat_message_join all_chats WHERE all_chats.message_id = m.ROWID) = 1) \
+     ORDER BY m.ROWID",
   )?;
   let mut attachments = conn.prepare(
     "SELECT a.filename, a.transfer_name FROM message_attachment_join j JOIN attachment a ON a.ROWID = j.attachment_id \
      WHERE j.message_id = ?1 AND COALESCE(a.hide_attachment, 0) = 0 LIMIT 2",
   )?;
-  let mut query = stmt.query(params![baseline, chat, service])?;
+  let multipart = request.parts() > 1;
+  let mut query = stmt.query(params![baseline, chat, service, multipart && chat.is_none()])?;
   let text_parts = usize::from(request.text.is_some());
   let complete = pinned.len() == request.parts();
   let mut slots: Vec<Option<i64>> = vec![None; request.parts()];
@@ -997,21 +1020,25 @@ fn new_rows(
       continue;
     }
     let chat_id: Option<i64> = row.get(5)?;
-    if (chat_id.is_none() && request.parts() > 1)
+    if (chat_id.is_none() && multipart)
       || slots.contains(&Some(rowid))
       || (matched_chat.is_some() && matched_chat != chat_id)
     {
       continue;
     }
     if let Target::To { handle, .. } = &request.target {
+      let style: Option<i64> = row.get(4)?;
+      if style == Some(43) || (multipart && style != Some(45)) {
+        continue;
+      }
       let participants: Option<String> = row.get(6)?;
       let recipient = match participants {
         Some(list) if list.contains('\u{1f}') => continue,
         Some(single) => Some(single),
+        None if multipart => continue,
         None => row.get(3)?,
       };
-      if row.get::<_, Option<i64>>(4)? == Some(43) || !recipient.is_some_and(|id| names.matches_recipient(&id, handle))
-      {
+      if !recipient.is_some_and(|id| names.matches_recipient(&id, handle)) {
         continue;
       }
     }
@@ -1031,7 +1058,7 @@ fn new_rows(
         continue;
       }
       let next_copy = slots[..text_parts].iter().all(Option::is_some).then_some(next_file);
-      let Some(file) = file_offset(&slots[text_parts..], next_copy, &filename, transfer.as_deref()) else {
+      let Some(file) = file_offset(rowid, &slots[text_parts..], next_copy, &filename, transfer.as_deref()) else {
         continue;
       };
       next_file = next_file.max(file + 1);
@@ -1041,6 +1068,10 @@ fn new_rows(
     } else {
       continue;
     };
+    // A surviving row can still establish a failure, but only for the part it originally proved.
+    if complete && pinned[part] != rowid {
+      continue;
+    }
     matched_chat = chat_id;
     slots[part] = Some(rowid);
     if slots.iter().all(Option::is_some) {

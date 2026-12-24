@@ -571,6 +571,67 @@ fn several_selected_chats_never_fall_back_to_the_newest() {
 }
 
 #[test]
+fn only_eligible_selected_namesakes_compete_for_a_group_name() {
+  const NAMESAKE: &str = "any;+;chat2";
+  // The namesake's service, whether it is selected too, the requested service, and the chat used or the refusal.
+  for (stored, selected, service, expected) in [
+    ("SMS", true, None, Err("chat_name_ambiguous")),
+    ("SMS", true, Some("sms"), Ok(NAMESAKE)),
+    ("SMS", true, Some("imessage"), Ok(GROUP)),
+    ("SMS", false, Some("sms"), Err("chat_not_found")),
+    ("RCS", true, Some("sms"), Err("chat_not_found")),
+    ("Jabber", true, None, Ok(GROUP)),
+  ] {
+    let case = format!("{stored}, selected {selected}, service {service:?}");
+    let store = sample_store();
+    let conn = store.connection();
+    conn
+      .execute(
+        "INSERT INTO chat (guid, style, service_name, display_name) VALUES (?1, 43, ?2, 'Trip Crew')",
+        params![NAMESAKE, stored],
+      )
+      .unwrap();
+    conn
+      .execute(
+        "INSERT INTO chat_handle_join (chat_id, handle_id) \
+         SELECT ?1, handle_id FROM chat_handle_join WHERE chat_id = 2",
+        params![conn.last_insert_rowid()],
+      )
+      .unwrap();
+    let mut ids = vec![id_of(&store.path, GROUP)];
+    if selected {
+      ids.push(id_of(&store.path, NAMESAKE));
+    }
+    let (requests, _guard) = delivering(&store);
+    let mut arguments = json!({ "chat_name": "Trip Crew", "text": "Hello" });
+    if let Some(service) = service {
+      arguments["service"] = service.into();
+    }
+    let result = send(&store, &ids, &arguments);
+    let requests = requests.lock().unwrap();
+    match expected {
+      Ok(guid) => {
+        result.expect(&case);
+        assert_eq!(requests.len(), 1, "{case}");
+        assert_eq!(requests[0]["chat_guid"], guid, "{case}");
+      }
+      Err(code) => {
+        let error = result.expect_err(&case);
+        assert_eq!(error.code, code, "{case}");
+        assert!(error.message.contains("nothing was sent"), "{case}: {}", error.message);
+        let candidates = (code == "chat_name_ambiguous").then_some(2);
+        assert_eq!(
+          error.json()["candidates"].as_array().map(Vec::len),
+          candidates,
+          "{case}"
+        );
+        assert!(requests.is_empty(), "{case}");
+      }
+    }
+  }
+}
+
+#[test]
 fn a_stale_or_malformed_selection_cannot_send() {
   for change in [
     "INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 3)",
@@ -755,6 +816,72 @@ fn confirmation_stays_inside_the_selection() {
   let error = send(&store, &ids, &json!({ "to": JORDAN, "text": "Hello" })).expect_err("no longer visible");
   assert_eq!(error.code, "send_unconfirmed");
   assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_old_row_that_becomes_visible_does_not_confirm_a_send() {
+  // The old send may reappear either when a duplicate join is resolved or when Recently Deleted is restored.
+  for (hide, restore) in [
+    (
+      "INSERT INTO chat_message_join (chat_id, message_id) VALUES (2, ?1)",
+      "DELETE FROM chat_message_join WHERE chat_id = 2 AND message_id = ?1",
+    ),
+    (
+      "INSERT INTO chat_recoverable_message_join (chat_id, message_id, delete_date) VALUES (1, ?1, 1)",
+      "DELETE FROM chat_recoverable_message_join WHERE message_id = ?1",
+    ),
+  ] {
+    for (timed_out, failed) in [(false, false), (false, true), (true, false), (true, true)] {
+      let case = format!("{restore}, timed out {timed_out}, old row failed {failed}");
+      let store = sample_store();
+      let ids = [id_of(&store.path, DIRECT)];
+      let conn = store.connection();
+      let old = insert_message(
+        &conn,
+        &Msg {
+          guid: "OLD-SEND",
+          chat: 1,
+          text: Some("Hello"),
+          minute: 400,
+          from_me: true,
+          delivered: !failed,
+          error: if failed { 22 } else { 0 },
+          ..Msg::default()
+        },
+      );
+      conn.execute(hide, params![old]).unwrap();
+      let visible = || {
+        store::with_scoped_snapshot(&store.path, Some(&ids), |conn| {
+          Ok(
+            conn.query_row("SELECT COUNT(*) FROM message WHERE ROWID = ?1", params![old], |row| {
+              row.get::<_, i64>(0)
+            })?,
+          )
+        })
+        .unwrap()
+      };
+      assert_eq!(visible(), 0, "{case}");
+
+      let path = store.path.clone();
+      let (requests, _guard) = runner(move |_| {
+        // The old row returns to the selection; no row is added for this send.
+        Connection::open(&path).unwrap().execute(restore, params![old]).unwrap();
+        Ok(if timed_out {
+          ScriptOutcome::TimedOut
+        } else {
+          ScriptOutcome::Accepted { sent: 1 }
+        })
+      });
+      let _budget = set_test_budget(Duration::ZERO);
+      let error = send(&store, &ids, &json!({ "to": JORDAN, "text": "Hello" })).expect_err(&case);
+      assert_eq!(visible(), 1, "{case}");
+      assert_eq!(error.code, "send_unconfirmed", "{case}");
+      for words in ["found 0 of 1", "confirmed 0 of 1", "Check Messages before retrying"] {
+        assert!(error.message.contains(words), "{case}: {}", error.message);
+      }
+      assert_eq!(requests.lock().unwrap().len(), 1, "{case}");
+    }
+  }
 }
 
 #[test]

@@ -168,9 +168,16 @@ pub(super) fn chats_by_name(conn: &Connection, name: &str, names: &Names) -> Res
   match_name(load_chats(conn)?, name, names)
 }
 
-/// [`chats_by_name`] for a send limited to selected chats: a chat without messages also competes for the name.
-pub(super) fn selected_chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet, MessagesError> {
-  match_name(read_chats(conn, "LEFT JOIN")?, name, names)
+/// A selected send can name an empty chat. Only chats eligible for this send compete for the name.
+pub(super) fn selected_chats_by_name(
+  conn: &Connection,
+  name: &str,
+  names: &Names,
+  eligible: impl Fn(&ChatInfo) -> bool,
+) -> Result<ChatSet, MessagesError> {
+  let mut chats = read_chats(conn, "LEFT JOIN")?;
+  chats.retain(|chat| eligible(&chat.info));
+  match_name(chats, name, names)
 }
 
 fn match_name(chats: Vec<ChatActivity>, name: &str, names: &Names) -> Result<ChatSet, MessagesError> {
