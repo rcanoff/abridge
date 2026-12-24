@@ -39,6 +39,14 @@ struct NativeActionReviewTests {
         #expect(missingAccount.prepare()?.ok == false)
         #expect(missingAccount.previewJSON == nil)
         store.contactContainers[contact.identifier] = "container-1"
+        contact.imageData = Data("private image".utf8)
+        let photo = try contacts(store, "delete_contact", payload)
+        let preview = try #require(photo.previewJSON)
+        #expect(!preview.contains(Data("private image".utf8).base64EncodedString()))
+        #expect(!preview.contains("image_digest"))
+        contact.imageData = Data("changed image".utf8)
+        #expect(photo.execute { true } == nil)
+        #expect(store.contacts.count == 1)
         let stale = try contacts(store, "delete_contact", payload)
         #expect(stale.previewJSON?.contains("Riley") == true)
         contact.givenName = "Morgan"
@@ -169,6 +177,35 @@ struct NativeActionReviewTests {
         store.events = [replacement]
         #expect(review.execute { true } == nil)
         #expect(store.events.count == 1)
+    }
+
+    @Test(arguments: ["update_event", "delete_event"])
+    func anUnboundedFutureSpanCannotBeReviewedUsingASingleOccurrence(operation: String) throws {
+        let store = MockEventKitStore()
+        let calendar = store.makeTestEventCalendar(calendarIdentifier: "work")
+        store.eventCalendarsList = [calendar]
+        let first = store.makeTestEvent(calendarItemIdentifier: "a", title: "First")
+        let later = store.makeTestEvent(calendarItemIdentifier: "b", title: "Later",
+                                        startDate: first.startDate.addingTimeInterval(86400),
+                                        endDate: first.endDate.addingTimeInterval(86400))
+        first.calendar = calendar
+        later.calendar = calendar
+        store.events = [first, later]
+        store.eventIdentifierByItem = ["a": "series", "b": "series"]
+        let title = operation == "update_event" ? #", "title":"Changed""# : ""
+        let date = "2023-11-14T22:13:20Z"
+        let payload = #"{"event_identifier":"series","occurrence_date":"\#(date)","span":"future_events"\#(title)}"#
+        let request = ProviderRequest(provider: "eventkit", operation: operation, payloadJson: payload)
+        let gate = try NativeActionReview(payload: payload) { gate in
+            EventKitProvider(store: store).scoped(for: request, review: gate)
+                .handle(operation: operation, payloadJson: payload)
+        }
+        #expect(gate.prepare()?.errorJson?.contains("this_event") == true)
+        #expect(gate.previewJSON == nil)
+        later.title = "Not reviewed"
+        #expect(gate.execute { true } == nil)
+        #expect(store.events.map(\.title) == ["First", "Not reviewed"])
+        #expect(store.lastEventSpan == nil)
     }
 
     @Test func unboundedCalendarDeletionCannotIssueOrConsumeAnApproval() throws {

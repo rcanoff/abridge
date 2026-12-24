@@ -188,18 +188,7 @@ pub(super) fn export_messages(
       .collect::<Vec<_>>();
     review.present(json!({"destination":plan.path,"messages":messages,"format":match options.format {Format::Pdf=>"PDF",Format::Eml=>"EML"},
       "include_attachments":options.include_attachments,"remote_images":options.remote_images,"zip":options.zip, "combine":options.combine}))?;
-    for item in &items {
-      let now = item
-        .account
-        .readable_message(item.detail.id)
-        .map_err(|_| crate::approval::Refusal::Changed)?;
-      if now.envelope != item.detail.envelope
-        || now.locations != item.detail.locations
-        || now.locations.iter().any(|location| location.uidvalidity.is_none())
-      {
-        return Err(crate::approval::Refusal::Changed.into());
-      }
-    }
+    crate::mail::ops::approval::check_export_sources(items.iter().map(|item| (item.account.as_ref(), &item.detail)))?;
     review.commit()?;
     Some(plan)
   } else {

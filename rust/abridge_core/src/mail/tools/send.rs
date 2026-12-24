@@ -19,17 +19,16 @@ pub(super) fn send_message(
   arguments: &Value,
   review: Option<crate::approval::Review<'_>>,
 ) -> MailResult<Value> {
-  let prepared = compose::prepare(runtime, arguments, Purpose::Send)?;
+  let prepared = compose::prepare(runtime, arguments, Purpose::Send, review)?;
   let account = &prepared.account;
   let composed = &prepared.composed;
-  let destination = prepared.review(review, abridge_mail_store::MailboxRole::Sent)?;
-  if let Some((_, execution)) = &destination {
+  if let Some((_, execution)) = &prepared.approval {
     execution.start()?;
   }
   let outcome = account.send_message(
     &composed.bytes,
     &composed.recipients,
-    destination.as_ref().map(|(target, _)| target),
+    prepared.approval.as_ref().map(|(target, _)| target),
   )?;
   let recipients = Recipients {
     from: std::slice::from_ref(&prepared.from),

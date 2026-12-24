@@ -46,15 +46,21 @@ impl abridge_core::ApprovalBridge for Owner {
   }
 }
 
+// Every HTTP fixture owns a real server sharing the process-wide Mac limit. Keep the scenarios
+// independent while still dispatching simultaneous calls within each one.
+static HOST: Mutex<()> = Mutex::new(());
+
 struct Fixture {
   handle: Arc<ServerHandle>,
   port: u16,
   prompts: mpsc::Receiver<Prompt>,
   effects: Arc<Mutex<Vec<String>>>,
+  _host: std::sync::MutexGuard<'static, ()>,
 }
 
 impl Fixture {
   fn start(asking: &[&str]) -> Self {
+    let host = HOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut red = bot(
       "red",
       RED,
@@ -89,6 +95,7 @@ impl Fixture {
       port,
       prompts,
       effects,
+      _host: host,
     }
   }
 

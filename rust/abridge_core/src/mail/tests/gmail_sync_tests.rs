@@ -126,6 +126,75 @@ fn gmail_conversations_come_from_thread_ids() {
 }
 
 #[test]
+fn reviewed_gmail_trash_and_junk_bind_all_labels_including_uncached_additions() {
+  use crate::approval::tests::with_review;
+  use crate::mail::ops::approval::{BatchScope, CheckedBatch, Destination};
+
+  for (role, mailbox) in [(MailboxRole::Trash, TRASH), (MailboxRole::Junk, SPAM)] {
+    for changed in [false, true] {
+      let server = FakeServer::gmail();
+      server.add_label_mailbox("Work");
+      server.add_label_mailbox("Team files");
+      let message = server.gmail_add(&["INBOX", "Work"], &raw("checked", "Project", 8), &[]);
+      let h = Harness::new(server.clone(), tuning());
+      h.full_pass(&mut h.session());
+      let row = h.row(MailboxRole::Inbox, 1).unwrap();
+      let destination = Destination::existing(&h.mailbox(role));
+      let (scope, display) = BatchScope::capture(&h.account, &[row], Some(destination), None).unwrap();
+      let tool = if role == MailboxRole::Trash {
+        "mail_delete_messages"
+      } else {
+        "mail_move_messages"
+      };
+      let result = with_review(
+        tool,
+        &[h.account.identifier()],
+        |preview| {
+          let target = &preview["messages"][0];
+          assert_eq!(target["gmail_labels_before_move"], serde_json::json!(["INBOX", "Work"]));
+          assert_eq!(target["removes_from_all_mailboxes"], true);
+          let copies = target["copies"].as_array().unwrap();
+          assert_eq!(copies.len(), 3);
+          assert!(copies.iter().all(|copy| copy["selected"] == true));
+          if changed {
+            let mut state = server.state();
+            let extra = state.mailbox_mut("INBOX").unwrap().messages[0].clone();
+            state.mailbox_mut("Team files").unwrap().messages.push(extra);
+          }
+          true
+        },
+        |review| {
+          review.present(display).unwrap();
+          let execution = review.execution().unwrap();
+          let checked = Some(CheckedBatch {
+            scope: &scope,
+            execution: &execution,
+          });
+          if role == MailboxRole::Trash {
+            h.account.trash_messages(&[row], false, checked)
+          } else {
+            h.account.move_messages(&[row], mailbox, None, false, false, checked)
+          }
+        },
+      );
+      if changed {
+        assert_eq!(result.err().unwrap().code, "approval_target_changed");
+        assert_eq!(server.commands_matching("UID MOVE"), 0);
+        assert!(
+          server
+            .gmail_labels_of(message)
+            .iter()
+            .any(|label| label == "Team files")
+        );
+      } else {
+        assert!(result.unwrap()[0].error.is_none());
+        assert_eq!(server.gmail_labels_of(message), [mailbox]);
+      }
+    }
+  }
+}
+
+#[test]
 fn gmail_flags_apply_once_and_trash_leaves_every_label() {
   let server = gmail_server();
   let h = Harness::new(server.clone(), tuning());

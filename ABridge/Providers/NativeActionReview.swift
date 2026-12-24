@@ -50,8 +50,9 @@ final class NativeActionReview {
         errorJson: #"{"code":"approval_denied","message":"This operation could not be reviewed on the server Mac."}"#
     )
 
-    func inspect(_ target: [String: Any]) throws {
-        let current = try JSONSerialization.data(withJSONObject: target, options: [.sortedKeys])
+    func inspect(_ target: [String: Any], imageDigests: [[String: String]] = []) throws {
+        let identity: [String: Any] = ["target": target, "images": imageDigests]
+        let current = try JSONSerialization.data(withJSONObject: identity, options: [.sortedKeys])
         if !finished {
             let data = try JSONSerialization.data(withJSONObject: ["target": target, "request": arguments],
                                                   options: [.sortedKeys, .withoutEscapingSlashes])
@@ -73,37 +74,37 @@ extension NativeActionReview {
     }
 
     func inspect(contacts: [CNContact], in store: any ContactsStoreing) throws {
-        let records = try contacts.map { contact in
-            var record = ContactsSerialization.contactJSONObject(from: contact)
+        var imageDigests = [[String: String]]()
+        let records = try contacts.map { contact -> [String: Any] in
+            let record = ContactsSerialization.contactJSONObject(from: contact)
             let containers = store.containerIdentifiers(forContact: contact.identifier).sorted()
             guard !containers.isEmpty
             else { throw ContactsProviderError.invalidArguments("Contact account unavailable") }
-            record["containers"] = containers
-            record.removeValue(forKey: "image_data")
-            record.removeValue(forKey: "thumbnail_image_data")
-            if let image = contact.imageData {
-                record["image_digest"] = Data(SHA256.hash(data: image)).base64EncodedString()
-            }
-            return record
+            // Only the local projection is redacted. Keep comparison-only data out of the preview.
+            let visible = record.filter { $0.key != "image_data" && $0.key != "thumbnail_image_data" }
+            let images = ["photo": contact.imageData, "thumbnail": contact.thumbnailImageData]
+            imageDigests
+                .append(images.compactMapValues { $0.map { Data(SHA256.hash(data: $0)).base64EncodedString() } })
+            return ["contact": visible, "containers": containers]
         }
-        try inspect(["contacts": records])
+        try inspect(["contacts": records], imageDigests: imageDigests)
     }
 
     func inspect(reminder: EKReminder, destination: EKCalendar? = nil) throws {
-        var target = EventKitSerialization.reminderJSONObject(from: reminder)
+        var target: [String: Any] = ["reminder": EventKitSerialization.reminderJSONObject(from: reminder)]
         if let destination { target["destination"] = EventKitSerialization.calendarJSONObject(from: destination) }
         try inspect(target)
     }
 
     func inspect(calendar: EKCalendar, source: EKSource? = nil) throws {
-        var target = EventKitSerialization.calendarJSONObject(from: calendar)
+        var target: [String: Any] = ["calendar": EventKitSerialization.calendarJSONObject(from: calendar)]
         if let source { target["new_source"] = EventKitSerialization.sourceJSONObject(from: source) }
         try inspect(target)
     }
 
     func inspectListDeletion(_ calendar: EKCalendar, store: any EventKitStoreing) throws {
         guard !calendar.allowedEntityTypes.contains(.event) else { throw Stop.changed }
-        var target = EventKitSerialization.calendarJSONObject(from: calendar)
+        var target: [String: Any] = ["calendar": EventKitSerialization.calendarJSONObject(from: calendar)]
         let predicate = store.predicateForReminders(in: [calendar])
         let records = try store.fetchReminders(matching: predicate)
             .sorted { $0.calendarItemIdentifier < $1.calendarItemIdentifier }
@@ -112,8 +113,15 @@ extension NativeActionReview {
     }
 
     func inspect(event: EKEvent, span: EKSpan, provider: EventKitProvider, moving: Bool) throws {
-        var target = provider.serializedEventJSONObject(from: event)
-        target["span"] = span == .futureEvents ? "this and future occurrences" : "this occurrence"
+        guard span == .thisEvent else {
+            throw EventKitProviderError.invalidArguments(
+                "Ask on the server Mac can only review one occurrence. Use span this_event. Nothing was changed."
+            )
+        }
+        var target: [String: Any] = [
+            "event": provider.serializedEventJSONObject(from: event),
+            "span": "this occurrence",
+        ]
         var destination: EKCalendar?
         if moving, let identifier = SchemaTrustedPayload.optionalString(arguments, "calendar_identifier") {
             guard let calendar = provider.store.eventCalendars().first(where: { $0.calendarIdentifier == identifier })

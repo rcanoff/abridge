@@ -3,7 +3,7 @@
 
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use abridge_mail_content::OutgoingAttachment;
 
@@ -17,11 +17,19 @@ use crate::mail::tools::export_dest;
 pub(super) const MAX_ATTACHMENT_BYTES: u64 = 18 * 1024 * 1024;
 
 /// Reads the files to attach, each at most [`MAX_ATTACHMENT_BYTES`]; stops reading once they add up to more.
-pub(super) fn read_attachments(runtime: &MailRuntime, paths: &[String]) -> MailResult<Vec<OutgoingAttachment>> {
+pub(super) fn read_attachments(
+  runtime: &MailRuntime,
+  paths: &[String],
+  sources: &mut Option<Vec<serde_json::Value>>,
+) -> MailResult<Vec<OutgoingAttachment>> {
   let mut total = 0u64;
   let mut attachments = Vec::with_capacity(paths.len());
   for text in paths {
-    let attachment = read_attachment(runtime, text)?;
+    let (attachment, resolved) = read_attachment(runtime, text)?;
+    if let Some(sources) = sources {
+      let actual = resolved.to_str().ok_or(crate::approval::Refusal::Changed)?;
+      sources.push(serde_json::json!({"requested_path":text,"resolved_path":actual}));
+    }
     total += attachment.bytes.len() as u64;
     attachments.push(attachment);
     if total > MAX_ATTACHMENT_BYTES {
@@ -31,7 +39,7 @@ pub(super) fn read_attachments(runtime: &MailRuntime, paths: &[String]) -> MailR
   Ok(attachments)
 }
 
-fn read_attachment(runtime: &MailRuntime, text: &str) -> MailResult<OutgoingAttachment> {
+fn read_attachment(runtime: &MailRuntime, text: &str) -> MailResult<(OutgoingAttachment, PathBuf)> {
   let path = Path::new(text);
   let unreadable = |reason: &dyn std::fmt::Display| {
     MailError::new(
@@ -80,9 +88,12 @@ fn read_attachment(runtime: &MailRuntime, text: &str) -> MailResult<OutgoingAtta
     .map(|name| name.to_string_lossy().into_owned())
     .unwrap_or_else(|| "attachment".to_owned());
   let mime_type = crate::attachment::sniff::mime_of_bytes(&bytes, &filename).to_owned();
-  Ok(OutgoingAttachment {
-    filename,
-    mime_type,
-    bytes,
-  })
+  Ok((
+    OutgoingAttachment {
+      filename,
+      mime_type,
+      bytes,
+    },
+    resolved,
+  ))
 }

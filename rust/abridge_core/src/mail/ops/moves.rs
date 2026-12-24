@@ -247,6 +247,7 @@ impl MailAccount {
     let drops_labels = self.is_gmail() && matches!(destination.role, Some(MailboxRole::Trash | MailboxRole::Junk));
     if let Some(check) = scope {
       Destination::existing(destination).check_live(session).await?;
+      check.scope.check_labels(session, group).await?;
       check.execution.start()?;
     }
     group.writing = group.set();

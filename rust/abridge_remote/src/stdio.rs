@@ -8,7 +8,7 @@ use abridge_remote::{MAX_REQUEST, MAX_RESPONSE, continue_line, write_line};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::time::{Instant, sleep, sleep_until, timeout};
 
-use session::Session;
+use session::{Admission, Session};
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(300);
 
@@ -93,6 +93,7 @@ async fn exchange(
   let mut reader = BufReader::new(reader);
   let mut response = Vec::new();
   let mut reply = io::Cursor::new(Vec::new());
+  let mut busy = Vec::new();
   let mut sending = Vec::new();
   let mut sent = 0;
   let mut closing = false;
@@ -103,6 +104,11 @@ async fn exchange(
   let mut write_by = activity + DRAIN_LIMIT;
   let transfer = async {
   loop {
+      // Local capacity errors wait behind any partially written reply, never behind a Mac decision.
+      if reply.get_ref().is_empty() && !busy.is_empty() {
+        reply = io::Cursor::new(std::mem::take(&mut busy));
+        deliver_by = Instant::now() + DRAIN_LIMIT;
+      }
     let delivering = !reply.get_ref().is_empty();
     let idle = session.idle() && sending.is_empty() && !delivering;
       let (end, deadline) = urgent.front().copied().unwrap_or((sending.len(), write_by));
@@ -150,8 +156,13 @@ async fn exchange(
       }
       result = deliver(output, &mut reply), if delivering => {
         if let Err(error) = result { reply.get_mut().clear(); return Err(error); }
-        response = std::mem::take(reply.get_mut());
-        response.clear();
+        if response.is_empty() {
+          response = std::mem::take(reply.get_mut());
+          response.clear();
+        } else {
+          // A local reply can finish in the middle of reading a Mac response.
+          reply.get_mut().clear();
+        }
       }
       // Partial writes must not block a simultaneous reply or survive a lost transport.
       result = async {
@@ -170,15 +181,25 @@ async fn exchange(
         }
       }
       // When the peer stops reading, cancellation and stdin EOF must still close the transport.
-      // Keep at most two maximum-sized frames, and never replay bytes after a lost connection.
-      result = continue_line(input, request, MAX_REQUEST), if !closing && !probing => {
+      // The final read-ahead slot can hold a cancellation even at the count or byte limit.
+      result = continue_line(input, request, MAX_REQUEST), if !closing && !probing
+        && sending.len() <= 2 * MAX_REQUEST + 32 && busy.len() < MAX_REQUEST => {
         if result? {
-          let cancel = session.request(request)?;
+          let cancel = match session.request(request)? {
+            Admission::Busy(id) => {
+              request.clear();
+              serde_json::to_writer(&mut busy, &serde_json::json!({"jsonrpc":"2.0", "id":id,
+                "error":{"code":-32003,"message":"Too many outstanding requests. This request was not forwarded."}}))?;
+              busy.push(b'\n');
+              continue;
+            }
+            Admission::Cancel => true,
+            Admission::Forward => false,
+          };
           if sending.is_empty() {
             std::mem::swap(request, &mut sending);
               write_by = Instant::now() + DRAIN_LIMIT;
           } else {
-            if sending.len() + request.len() > 2 * MAX_REQUEST + 1 { return Err(io::ErrorKind::InvalidData.into()); }
             sending.extend_from_slice(request);
             request.clear();
           }
@@ -216,6 +237,9 @@ async fn exchange(
   if !reply.get_ref().is_empty() {
     // A failed remote write must not interleave interruption errors with an earlier partial reply.
     tokio::time::timeout_at(deliver_by, deliver(output, &mut reply)).await??;
+  }
+  if !busy.is_empty() {
+    tokio::time::timeout_at(deliver_by, deliver(output, &mut io::Cursor::new(busy))).await??;
   }
   transfer?;
   Ok(if closing { End::Stdin } else { End::Disconnected })

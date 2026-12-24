@@ -21,6 +21,13 @@ pub(super) enum Filing<'a> {
   Gmail { uid: u32, reviewed: bool },
 }
 
+pub(super) fn created_unconfirmed() -> MailError {
+  MailError::new(
+    "mailbox_created_unconfirmed",
+    "The server created a mailbox but its identity could not be verified. No further action was attempted. Check the mailbox before retrying",
+  )
+}
+
 impl MailAccount {
   /// The mailbox with `role`, creating Drafts or Sent on the server when the account has none.
   pub(super) async fn role_mailbox(
@@ -72,7 +79,13 @@ impl MailAccount {
       .create_mailbox(name, role.map(convert::net_role))
       .await
       .map_err(|error| MailError::net_write(&error))?;
-    let listed = session.list_mailboxes().await.map_err(|error| MailError::net(&error))?;
+    let listed = session.list_mailboxes().await.map_err(|error| {
+      if reviewed {
+        created_unconfirmed()
+      } else {
+        MailError::net(&error)
+      }
+    })?;
     let created = listed
       .iter()
       .find(|mailbox| {
@@ -82,6 +95,9 @@ impl MailAccount {
             .ends_with(&format!("{}{name}", mailbox.delimiter.as_deref().unwrap_or("/")))
       })
       .ok_or_else(|| {
+        if reviewed {
+          return created_unconfirmed();
+        }
         MailError::new(
           "mailbox_not_found",
           format!("the server did not list the new {name} mailbox; nothing was moved"),
@@ -89,7 +105,7 @@ impl MailAccount {
       })?;
     let mut input = convert::mailbox_input(created);
     if reviewed && (input.path != name || input.role != role) {
-      return Err(Refusal::Changed.into());
+      return Err(created_unconfirmed());
     }
     if role.is_some() {
       input.role = role;
@@ -100,8 +116,8 @@ impl MailAccount {
       .write(|store| store.upsert_mailbox(&input))
       .map_err(|error| error.to_mail())?;
     if reviewed {
-      let status = session.status(&mailbox.path).await.map_err(|_| Refusal::Changed)?;
-      mailbox.uidvalidity = Some(status.uidvalidity.ok_or(Refusal::Changed)?);
+      let status = session.status(&mailbox.path).await.map_err(|_| created_unconfirmed())?;
+      mailbox.uidvalidity = Some(status.uidvalidity.ok_or_else(created_unconfirmed)?);
     }
     Ok(mailbox)
   }
@@ -280,6 +296,28 @@ impl MailAccount {
       already,
     ))
   }
+}
+
+#[cfg(test)]
+#[test]
+fn created_mailbox_with_unexpected_role_is_not_reported_as_untouched() {
+  use crate::mail::fake::FakeServer;
+  use crate::mail::tests::fixture::{Harness, tuning};
+
+  let server = FakeServer::new(true);
+  let h = Harness::new(server.clone(), tuning());
+  let mut session = h.session();
+  let error = h
+    .rt
+    .block_on(
+      h.account
+        .create_on_server(&mut session, "Unassigned", Some(MailboxRole::Drafts), true),
+    )
+    .unwrap_err();
+  assert_eq!(error.code, "mailbox_created_unconfirmed");
+  assert!(error.message.contains("created"));
+  assert!(server.state().mailbox_mut("Unassigned").is_some());
+  assert_eq!(server.commands_matching("APPEND"), 0);
 }
 
 #[cfg(test)]

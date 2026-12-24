@@ -163,7 +163,7 @@ struct BotEditor: View {
             .padding(3)
             .background(style.card, in: .rect(cornerRadius: 11))
             if group.contains(where: { !$0.supportsAsk }) {
-                Text("Ask is unavailable for deleting a whole calendar. macOS can’t verify every event it contains.")
+                Text("Ask reviews one occurrence. It can’t change future occurrences or delete a whole calendar.")
                     .font(.system(size: 12)).foregroundStyle(style.secondary).padding(.top, 5)
             }
         }

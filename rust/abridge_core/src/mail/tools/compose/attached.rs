@@ -11,13 +11,20 @@ use crate::mail::runtime::MailRuntime;
 use crate::mail::tools::ident::{self, IdKind};
 
 /// Each message's source as received, attached as `<subject>.eml`.
-pub(super) fn messages(runtime: &MailRuntime, identifiers: &[String]) -> MailResult<Vec<OutgoingAttachment>> {
+pub(super) fn messages(
+  runtime: &MailRuntime,
+  identifiers: &[String],
+  sources: &mut Option<Vec<serde_json::Value>>,
+) -> MailResult<Vec<OutgoingAttachment>> {
   let limits = Limits::default();
   let mut files = Vec::with_capacity(identifiers.len());
   for text in identifiers {
     let (account, row) = ident::resolve_source(runtime, IdKind::Message, text)?;
     let detail = account.message_detail(row)?;
     let bytes = account.fetch_raw(row, limits.max_message_bytes)?;
+    if let Some(sources) = sources {
+      sources.push(serde_json::json!({"attached_message":ident::format(IdKind::Message,account.identifier(),row)}));
+    }
     files.push(OutgoingAttachment {
       filename: format!("{}.eml", file_stem(&detail.envelope.subject)),
       mime_type: "message/rfc822".to_owned(),
@@ -28,11 +35,21 @@ pub(super) fn messages(runtime: &MailRuntime, identifiers: &[String]) -> MailRes
 }
 
 /// Existing mail attachments, fetched from the server when not cached.
-pub(super) fn attachments(runtime: &MailRuntime, identifiers: &[String]) -> MailResult<Vec<OutgoingAttachment>> {
+pub(super) fn attachments(
+  runtime: &MailRuntime,
+  identifiers: &[String],
+  sources: &mut Option<Vec<serde_json::Value>>,
+) -> MailResult<Vec<OutgoingAttachment>> {
   let mut files = Vec::with_capacity(identifiers.len());
   for text in identifiers {
     let (account, row) = ident::resolve_source(runtime, IdKind::Attachment, text)?;
     let attachment = account.fetch_attachment(row)?;
+    if let Some(sources) = sources {
+      sources.push(
+        serde_json::json!({"attachment":ident::format(IdKind::Attachment, account.identifier(), row),
+        "message":ident::format(IdKind::Message, account.identifier(), attachment.info.message_id)}),
+      );
+    }
     let bytes = attachment.bytes.ok_or_else(|| {
       MailError::new(
         "attachment_unavailable",

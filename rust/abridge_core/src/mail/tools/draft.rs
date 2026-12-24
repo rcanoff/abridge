@@ -16,10 +16,9 @@ pub(super) fn create_draft(
   arguments: &Value,
   review: Option<crate::approval::Review<'_>>,
 ) -> MailResult<Value> {
-  let prepared = compose::prepare(runtime, arguments, Purpose::Draft)?;
+  let prepared = compose::prepare(runtime, arguments, Purpose::Draft, review)?;
   let account = &prepared.account;
-  let destination = prepared.review(review, abridge_mail_store::MailboxRole::Drafts)?;
-  let saved = account.save_draft(&prepared.composed.bytes, destination.as_ref())?;
+  let saved = account.save_draft(&prepared.composed.bytes, prepared.approval.as_ref())?;
   let fallback = json!({
     "subject": prepared.composed.subject,
     "from": [prepared.from.to_string()],

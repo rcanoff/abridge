@@ -55,7 +55,7 @@ Both options install the same signed and notarized app. Manage automatic updates
 
 For actions such as sending a message, editing a contact or deleting an event, choose **Deny**, **Ask** or **Allow**. **Ask** shows the bot, action and request details on the Mac running ABridge, even for a remote bot. Choose **Approve Once** for that request only or **Deny**. Closing the window, disconnecting or waiting a minute cancels a pending request. If the target or your permissions change, review a new request instead. The bot cannot approve its own request.
 
-Deleting a whole calendar offers **Deny** or **Allow** only. macOS can’t verify every event that would be removed. To review deletions individually, deny calendar deletion and set **Delete events** to **Ask**.
+**Ask** can review one event occurrence at a time. ABridge refuses requests that also change future occurrences because macOS can’t verify the entire series. Deleting a whole calendar offers **Deny** or **Allow** only. To review deletions individually, deny calendar deletion and set **Delete events** to **Ask**.
 
 Upgrading? ABridge keeps your previous key and access in **Default**. Clients sharing that key still share the same bot. For separate access, create one bot per client and update its connection. **Duplicate** copies permissions but generates a different token. Renaming a bot keeps its token. **Regenerate** replaces its token and forgets its paired devices. **Revoke access** forgets those devices and disables the bot until you issue a new token.
 

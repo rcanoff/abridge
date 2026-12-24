@@ -42,9 +42,36 @@ fn closing_either_scope_disarms_approved_calls_and_blocks_late_registrations() {
   }
 }
 
+fn isolated_registry() -> Registry {
+  Registry::with_budget(true, Arc::new(Semaphore::new(PER_MAC)))
+}
+
+#[test]
+fn a_shared_mac_budget_caps_independent_bots_and_frees_a_dismissed_slot() {
+  let budget = Arc::new(Semaphore::new(PER_MAC));
+  let pending: Vec<_> = (0..=PER_MAC)
+    .map(|id| {
+      Registry::with_budget(true, budget.clone()).register(
+        &format!("bot-{id}"),
+        "test",
+        &json!(id),
+        None,
+        Deadline::new(),
+      )
+    })
+    .collect();
+  let mut slots: Vec<_> = pending[..PER_MAC]
+    .iter()
+    .map(|pending| pending.0.admit().unwrap())
+    .collect();
+  assert_eq!(pending[PER_MAC].0.admit().unwrap_err(), Refusal::Busy);
+  slots.pop();
+  assert!(pending[PER_MAC].0.admit().is_ok());
+}
+
 #[test]
 fn dropping_a_task_or_filling_the_queue_never_grants_access() {
-  let registry = Registry::default();
+  let registry = isolated_registry();
   let register = || registry.register("bot", "test", &Value::from(1), None, Deadline::new());
   let unreviewed: Vec<_> = (0..10).map(|_| register()).collect();
   let pending = register();
@@ -84,7 +111,7 @@ pub(crate) fn with_review<T>(
   owner: impl Fn(Value) -> bool + Send + Sync,
   action: impl FnOnce(Review<'_>) -> T,
 ) -> T {
-  let pending = Registry::default().register("bot", tool, &json!(1), None, Deadline::new());
+  let pending = isolated_registry().register("bot", tool, &json!(1), None, Deadline::new());
   let policy = BotApprovals {
     tool_names: vec![tool.into()],
     mail_account_tools: accounts

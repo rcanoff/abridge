@@ -201,39 +201,49 @@ async fn cancellation_interrupts_an_ordinary_flush_without_timing_out_ordinary_t
 }
 
 #[tokio::test(start_paused = true)]
-async fn full_session_still_forwards_cancellation_and_fin_and_rejects_overflow() {
-  for overflow in [true, false] {
-    let mut frames = (0..32)
-      .map(|id| format!(r#"{{"id":{id},"method":"tools/call"}}"#) + "\n")
-      .collect::<String>();
-    let (stream, mut mac) = duplex(8192);
-    if overflow {
-      frames.push_str("{\"id\":99,\"method\":\"tools/call\"}\n");
-    } else {
-      frames.push_str("{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n");
+async fn full_session_refuses_only_the_excess_call_and_still_forwards_cancellation_and_fin() {
+  for large in [false, true] {
+    let count = if large { 2 } else { 32 };
+    let mut frames = String::new();
+    for id in 0..count {
+      let start = frames.len();
+      frames.push_str(&format!(r#"{{"id":{id},"method":"tools/call"}}"#));
+      if large {
+        frames.push_str(&" ".repeat(MAX_REQUEST - (frames.len() - start)));
+      }
+      frames.push('\n');
     }
+    let cancel = "{\"method\":\"notifications/cancelled\",\"params\":{\"requestId\":1}}\n";
+    let input = format!("{frames}{{\"id\":99,\"method\":\"tools/call\"}}\n{cancel}");
+    frames.push_str(cancel);
+    let (stream, mut mac) = duplex(8192);
     let peer = async {
       let mut requests = String::new();
       mac.read_to_string(&mut requests).await.unwrap();
-      if overflow {
-        assert!(!requests.contains("\"id\":99"));
-      } else {
-        assert_eq!(requests, frames);
-        for id in 0..32 {
-          mac
-            .write_all(format!("{{\"id\":{id},\"result\":{{}}}}\n").as_bytes())
-            .await
-            .unwrap();
-        }
+      assert_eq!(requests.len(), frames.len());
+      assert!(requests == frames);
+      for id in 0..count {
+        mac
+          .write_all(format!("{{\"id\":{id},\"result\":{{}}}}\n").as_bytes())
+          .await
+          .unwrap();
       }
       mac.shutdown().await.unwrap();
     };
-    let flow = async { tokio::join!(one_stream(frames.as_bytes(), tokio::io::sink(), stream), peer) };
-    let (result, ()) = timeout(Duration::from_secs(1), flow).await.unwrap();
-    if overflow {
-      assert_eq!(result.unwrap_err().kind(), io::ErrorKind::InvalidData);
-    } else {
-      result.unwrap();
+    let mut stdout = Vec::new();
+    let flow = async { tokio::join!(one_stream(input.as_bytes(), &mut stdout, stream), peer) };
+    let (result, ()) = timeout(Duration::from_secs(5), flow).await.unwrap();
+    result.unwrap();
+    let replies: Vec<serde_json::Value> = serde_json::Deserializer::from_slice(&stdout)
+      .into_iter()
+      .map(Result::unwrap)
+      .collect();
+    assert_eq!(replies.len(), count + 1);
+    assert_eq!(replies[0]["id"], 99);
+    assert_eq!(replies[0]["error"]["code"], -32003);
+    for (id, reply) in replies[1..].iter().enumerate() {
+      assert_eq!(reply["id"], id);
+      assert!(reply["result"].is_object());
     }
   }
 }

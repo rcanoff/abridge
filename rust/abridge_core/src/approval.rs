@@ -10,7 +10,8 @@ use crate::{ApprovalBridge, BotApprovals, ProviderResponse};
 
 const WAIT: Duration = Duration::from_secs(60);
 const PER_BOT: usize = 4;
-static MAC: Semaphore = Semaphore::const_new(8);
+const PER_MAC: usize = 8;
+static MAC: std::sync::LazyLock<Arc<Semaphore>> = std::sync::LazyLock::new(|| Arc::new(Semaphore::new(PER_MAC)));
 const MAX_PREVIEW_BYTES: usize = 256 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -176,12 +177,12 @@ impl ActionApproval {
   }
 
   /// Admission happens after resolving the actual accounts and excluding dry runs and unrelated reads.
-  pub(crate) fn admit(&self) -> Result<(SemaphorePermit<'_>, SemaphorePermit<'static>), Refusal> {
+  pub(crate) fn admit(&self) -> Result<(SemaphorePermit<'_>, SemaphorePermit<'_>), Refusal> {
     if !self.is_pending() {
       return Err(self.refusal());
     }
     let bot = self.server.0.prompts.try_acquire().map_err(|_| Refusal::Busy)?;
-    let mac = MAC.try_acquire().map_err(|_| Refusal::Busy)?;
+    let mac = self.server.0.mac.try_acquire().map_err(|_| Refusal::Busy)?;
     Ok((bot, mac))
   }
 
@@ -289,22 +290,25 @@ pub(crate) struct Registry(Arc<Scope>);
 struct Scope {
   slots: Mutex<Option<Vec<Weak<ActionApproval>>>>,
   prompts: Semaphore,
+  mac: Arc<Semaphore>,
 }
 
 impl Default for Registry {
   fn default() -> Self {
-    Self(Arc::new(Scope {
-      slots: Mutex::new(Some(Vec::new())),
-      prompts: Semaphore::new(PER_BOT),
-    }))
+    Self::with_budget(true, MAC.clone())
   }
 }
 
 impl Registry {
   pub fn inactive() -> Self {
+    Self::with_budget(false, MAC.clone())
+  }
+
+  fn with_budget(active: bool, mac: Arc<Semaphore>) -> Self {
     Self(Arc::new(Scope {
-      slots: Mutex::new(None),
+      slots: Mutex::new(active.then(Vec::new)),
       prompts: Semaphore::new(PER_BOT),
+      mac,
     }))
   }
 

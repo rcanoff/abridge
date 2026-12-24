@@ -76,7 +76,7 @@ impl Destination {
     if self.existing.is_none() && self.path == mailbox.path && self.role == mailbox.role {
       Ok(())
     } else {
-      Err(Refusal::Changed.into())
+      Err(super::filing::created_unconfirmed())
     }
   }
 
@@ -131,6 +131,9 @@ pub(crate) struct BatchScope {
   messages: HashMap<i64, (Envelope, Vec<Location>)>,
   pub(crate) destination: Option<Destination>,
   gmail: bool,
+  // Message row -> (reviewed source mailbox, all live labels). A move to Gmail Trash or Junk
+  // affects the entire message, including labels that have not yet been cached on this Mac.
+  labels: HashMap<i64, (i64, Vec<String>)>,
 }
 
 impl BatchScope {
@@ -146,6 +149,11 @@ impl BatchScope {
     }
     let mut messages = HashMap::with_capacity(ids.len());
     let mut displayed = Vec::with_capacity(ids.len());
+    let drops_labels = account.is_gmail()
+      && destination
+        .as_ref()
+        .is_some_and(|target| matches!(target.role, Some(MailboxRole::Trash | MailboxRole::Junk)));
+    let mut label_sources = Groups::new();
     for &id in ids {
       let detail = account.readable_message(id)?;
       if detail
@@ -170,13 +178,17 @@ impl BatchScope {
       } else {
         None
       };
+      if drops_labels {
+        Group::add(&mut label_sources, selected.ok_or(Refusal::Changed)?, id);
+        message["removes_from_all_mailboxes"] = json!(true);
+      }
       if let Some(items) = message["copies"].as_array_mut() {
         for (copy, location) in items
           .iter_mut()
           .zip(detail.locations.iter().filter(|l| !l.flags.deleted))
         {
           let selected = if destination.is_some() || account.is_gmail() {
-            selected == Some(location)
+            drops_labels || selected == Some(location)
           } else {
             source.is_none_or(|s| s.matches(account, id, location))
           };
@@ -189,6 +201,30 @@ impl BatchScope {
       displayed.push(message);
       messages.insert(id, (detail.envelope, detail.locations));
     }
+    let mut labels = HashMap::new();
+    if !label_sources.is_empty() {
+      account.block_on(async {
+        let mut guard = account.connected_session().await?;
+        let session = session(&mut guard)?;
+        for group in label_sources.into_values().flatten() {
+          super::select_location(session, &group.location).await?;
+          let mut current = session
+            .fetch_gmail_labels(&group.set())
+            .await
+            .map_err(|error| MailError::net(&error))?;
+          for (uid, id) in group.uids {
+            labels.insert(
+              id,
+              (group.location.mailbox_id, current.remove(&uid).ok_or(Refusal::Changed)?),
+            );
+          }
+        }
+        Ok(())
+      })?;
+      for (id, message) in ids.iter().zip(&mut displayed) {
+        message["gmail_labels_before_move"] = json!(labels.get(id).ok_or(Refusal::Changed)?.1);
+      }
+    }
     let preview = json!({"address":account.address(), "account":account.identifier(), "messages":displayed,
       "destination":destination.as_ref().map(Destination::preview)});
     Ok((
@@ -196,6 +232,7 @@ impl BatchScope {
         messages,
         destination,
         gmail: account.is_gmail(),
+        labels,
       },
       preview,
     ))
@@ -237,16 +274,73 @@ impl BatchScope {
         Group::add(&mut groups, location, id);
       }
     }
-    for mut group in groups.into_values().flatten() {
-      let expected = group.uids.len();
-      group
-        .live(session, &mut Default::default())
-        .await
-        .map_err(|_| Refusal::Changed)?;
-      if group.uids.len() != expected {
+    check_live_groups(groups, session, Some(self)).await
+  }
+
+  pub(super) async fn check_labels(&self, session: &mut Session, group: &Group) -> MailResult<()> {
+    if self.labels.is_empty() {
+      return Ok(());
+    }
+    let selected = group.uids.iter().filter_map(|(uid, id)| {
+      self
+        .labels
+        .get(id)
+        .filter(|(mailbox, _)| *mailbox == group.location.mailbox_id)
+        .map(|(_, names)| (*uid, names))
+    });
+    let set = abridge_mail_net::imap::UidSet::from_uids(selected.clone().map(|(uid, _)| uid));
+    if set.is_empty() {
+      return Ok(());
+    }
+    let current = session.fetch_gmail_labels(&set).await.map_err(|_| Refusal::Changed)?;
+    for (uid, labels) in selected {
+      if current.get(&uid) != Some(labels) {
         return Err(Refusal::Changed.into());
       }
     }
     Ok(())
   }
+}
+
+async fn check_live_groups(groups: Groups, session: &mut Session, batch: Option<&BatchScope>) -> MailResult<()> {
+  for mut group in groups.into_values().flatten() {
+    let expected = group.uids.len();
+    group
+      .live(session, &mut Default::default())
+      .await
+      .map_err(|_| Refusal::Changed)?;
+    if group.uids.len() != expected {
+      return Err(Refusal::Changed.into());
+    }
+    if let Some(batch) = batch {
+      batch.check_labels(session, &group).await?;
+    }
+  }
+  Ok(())
+}
+
+/// Verify every selected account before an export claims approval or creates a directory.
+pub(crate) fn check_export_sources<'a>(
+  items: impl Iterator<Item = (&'a MailAccount, &'a MessageDetail)>,
+) -> MailResult<()> {
+  let mut accounts = HashMap::new();
+  for (account, detail) in items {
+    let now = account.readable_message(detail.id).map_err(|_| Refusal::Changed)?;
+    if now.envelope != detail.envelope || now.locations != detail.locations {
+      return Err(Refusal::Changed.into());
+    }
+    let (_, groups) = accounts
+      .entry(account.identifier())
+      .or_insert_with(|| (account, Groups::new()));
+    for location in now.locations.iter().filter(|l| !l.flags.deleted) {
+      Group::add(groups, location, detail.id);
+    }
+  }
+  for (account, groups) in accounts.into_values() {
+    account.block_on(async {
+      let mut guard = account.connected_session().await?;
+      check_live_groups(groups, session(&mut guard)?, None).await
+    })?;
+  }
+  Ok(())
 }

@@ -44,6 +44,14 @@ struct Pipeline {
 }
 
 impl Pipeline {
+  // The connector limits outstanding requests (including the active one). Reserve one frame
+  // beyond its byte budget for cancellation/EOF. Apply backpressure to a larger raw pipeline.
+  fn can_read_ahead(&self) -> bool {
+    !self.closed
+      && self.queued.len() < 32
+      && self.queued.iter().map(|(bytes, _, _)| bytes.len()).sum::<usize>() <= 2 * MAX_REQUEST
+  }
+
   async fn receive(
     &mut self,
     stream: &mut BufReader<impl AsyncRead + Unpin>,
@@ -78,12 +86,6 @@ impl Pipeline {
         }
       }
     } else {
-      if self.queued.len() >= 32
-        || self.queued.iter().map(|(bytes, _, _)| bytes.len()).sum::<usize>() + frame.len() > 2 * MAX_REQUEST
-      {
-        approvals.close();
-        return Err(io::ErrorKind::InvalidData.into());
-      }
       self.queued.push_back((frame, Deadline::new(), None));
     }
     Ok(())
@@ -122,7 +124,7 @@ pub(super) async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, state: Ar
       tokio::select! {
         biased;
         result = &mut send => break result?,
-        result = pipeline.receive(&mut stream, &approvals, true), if state.has_approvals() && !pipeline.closed => result?,
+        result = pipeline.receive(&mut stream, &approvals, true), if state.has_approvals() && pipeline.can_read_ahead() => result?,
       }
     }
   }

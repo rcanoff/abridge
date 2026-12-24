@@ -173,6 +173,15 @@ pub(super) fn fetch_response(seq: usize, message: &FakeMessage, items: &str, con
   out
 }
 
+/// One `* n FETCH (UID u X-GM-LABELS (...))` response, each label a quoted string.
+pub(super) fn labels_response<'a>(seq: usize, uid: u32, labels: impl Iterator<Item = &'a str>) -> String {
+  let labels = labels
+    .map(|label| format!("\"{}\"", label.replace('\\', "\\\\").replace('"', "\\\"")))
+    .collect::<Vec<_>>()
+    .join(" ");
+  format!("* {seq} FETCH (UID {uid} X-GM-LABELS ({labels}))\r\n")
+}
+
 /// One `* STATUS` line with the counters this client asks for.
 pub(super) fn status_line(mailbox: &FakeMailbox, condstore: bool) -> String {
   let unseen = mailbox

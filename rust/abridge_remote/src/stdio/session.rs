@@ -48,6 +48,13 @@ struct Handshake {
 struct Pending {
   id: Value,
   listing: bool,
+  bytes: usize,
+}
+
+pub(super) enum Admission {
+  Forward,
+  Cancel,
+  Busy(Value),
 }
 
 #[derive(Default)]
@@ -66,14 +73,19 @@ impl Session {
     self.ready() && self.pending.is_empty()
   }
 
-  pub(super) fn request(&mut self, bytes: &[u8]) -> io::Result<bool> {
+  pub(super) fn request(&mut self, bytes: &[u8]) -> io::Result<Admission> {
     let rpc = envelope(bytes)?;
     if let Some(id) = rpc.id
       && rpc.method.is_some()
     {
       // Even at capacity, read the next frame: FIN and cancellation must reach a waiting Mac.
-      if self.pending.len() >= 32 || self.pending.iter().any(|request| request.id == id) {
+      if self.pending.iter().any(|request| request.id == id) {
         return Err(io::ErrorKind::InvalidData.into());
+      }
+      if self.pending.len() >= 32
+        || self.pending.iter().map(|request| request.bytes).sum::<usize>() + bytes.len() > 2 * MAX_REQUEST
+      {
+        return Ok(Admission::Busy(id));
       }
       if rpc.method.as_deref() == Some("initialize") {
         self.handshake = Some(Handshake {
@@ -87,11 +99,16 @@ impl Session {
       self.pending.push(Pending {
         id,
         listing: rpc.method.as_deref() == Some("tools/list"),
+        bytes: bytes.len(),
       });
     } else if rpc.method.as_deref() == Some("notifications/initialized") {
       self.initialized = true;
     }
-    Ok(rpc.method.as_deref() == Some("notifications/cancelled"))
+    Ok(if rpc.method.as_deref() == Some("notifications/cancelled") {
+      Admission::Cancel
+    } else {
+      Admission::Forward
+    })
   }
 
   pub(super) fn response(&mut self, bytes: &mut Vec<u8>) -> io::Result<()> {

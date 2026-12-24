@@ -25,6 +25,7 @@ final class MockEventKitStore: EventKitStoreing {
     var events: [EKEvent] = []
     var reminders: [EKReminder] = []
     var invitationRespondableEventIDs: Set<String> = []
+    var invitationAttempts = 0
     var acceptedInvitationEventIDs: Set<String> = []
     var declinedInvitationEventIDs: Set<String> = []
     var tentativeInvitationEventIDs: Set<String> = []

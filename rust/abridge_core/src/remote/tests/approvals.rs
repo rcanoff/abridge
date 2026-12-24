@@ -83,7 +83,7 @@ async fn paired_streams_keep_decisions_local_and_cancel_without_replaying() {
     mutations: AtomicUsize::new(0),
   });
   let state = paired(owner.clone());
-  for mode in ["approve", "deny", "cancel", "fin", "disconnect", "overflow"] {
+  for mode in ["approve", "deny", "cancel", "fin", "disconnect"] {
     let (client, server) = duplex(16_384);
     let mut client = BufReader::new(client);
     let serving = tokio::spawn(transport::serve(server, state.clone()));
@@ -115,12 +115,7 @@ async fn paired_streams_keep_decisions_local_and_cancel_without_replaying() {
         Some("approval_cancelled")
       }
       _ => {
-        if mode == "overflow" {
-          let lines = b"{\"jsonrpc\":\"2.0\",\"id\":9,\"method\":\"ping\"}\n".repeat(34);
-          client.write_all(&lines).await.unwrap();
-        } else {
-          drop(client);
-        }
+        drop(client);
         let error = timeout(Duration::from_secs(5), serving).await.unwrap().unwrap();
         assert!(error.is_err());
         ticket.decide(true);
@@ -149,6 +144,58 @@ async fn paired_streams_keep_decisions_local_and_cancel_without_replaying() {
     serving.await.unwrap().unwrap();
   }
   assert_eq!(owner.mutations.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn a_full_paired_queue_drains_in_order_and_keeps_the_session_usable() {
+  let (tx, mut prompts) = mpsc::unbounded_channel();
+  let owner = Arc::new(Owner {
+    prompts: tx,
+    mutations: AtomicUsize::new(0),
+  });
+  for large in [false, true] {
+    let (client, server) = duplex(16_384);
+    let mut client = BufReader::new(client);
+    let serving = tokio::spawn(transport::serve(server, paired(owner.clone())));
+    timeout(Duration::from_secs(10), async {
+      write_line(client.get_mut(), request(1).as_bytes()).await.unwrap();
+      let ticket = prompts.recv().await.unwrap();
+      let end = if large { 4 } else { 35 };
+      for id in 2..=end {
+        let mut line = format!(r#"{{"jsonrpc":"2.0","method":"ping","id":{id}}}"#).into_bytes();
+        if large {
+          line.resize(abridge_remote::MAX_REQUEST, b' ');
+        }
+        write_line(client.get_mut(), &line).await.unwrap();
+      }
+      assert!(ticket.is_pending());
+      ticket.decide(false);
+      let mut bytes = Vec::new();
+      for id in 1..=end + 1 {
+        if id > end {
+          write_line(
+            client.get_mut(),
+            format!(r#"{{"jsonrpc":"2.0","method":"ping","id":{id}}}"#).as_bytes(),
+          )
+          .await
+          .unwrap();
+        }
+        assert!(read_line(&mut client, &mut bytes, MAX_RESPONSE).await.unwrap());
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reply["id"], id);
+        if id == 1 {
+          assert!(reply.to_string().contains("approval_denied"));
+        } else {
+          assert!(reply["result"].is_object());
+        }
+      }
+    })
+    .await
+    .unwrap();
+    drop(client);
+    serving.await.unwrap().unwrap();
+  }
+  assert_eq!(owner.mutations.load(Ordering::SeqCst), 0);
 }
 
 #[tokio::test]

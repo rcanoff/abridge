@@ -16,8 +16,10 @@ use serde_json::Value;
 
 use super::args::{self, invalid};
 use super::ident::{self, IdKind};
+use crate::approval::{Execution, Refusal, Review};
 use crate::mail::account::MailAccount;
 use crate::mail::error::{MailError, MailResult};
+use crate::mail::ops::{approval::Destination, draft_review};
 use crate::mail::runtime::MailRuntime;
 
 const NOTHING: &str = "Nothing was saved or sent";
@@ -31,31 +33,37 @@ pub(super) struct Prepared {
   pub(super) to: Vec<Address>,
   pub(super) cc: Vec<Address>,
   pub(super) bcc: Vec<Address>,
+  pub(super) approval: Option<(Destination, Execution)>,
 }
 
-impl Prepared {
-  pub(super) fn review(
-    &self,
-    review: Option<crate::approval::Review<'_>>,
-    role: abridge_mail_store::MailboxRole,
-  ) -> MailResult<Option<(crate::mail::ops::approval::Destination, crate::approval::Execution)>> {
-    use crate::mail::ops::{approval::Destination, draft_review};
-    let Some(review) = review.filter(|r| r.for_account(self.account.identifier())) else {
-      return Ok(None);
-    };
-    let target = Destination::filing(&self.account, role)?;
-    let mut display = draft_review::preview(
-      &self.account,
-      &self.composed.bytes,
-      &self.composed.recipients,
-      Some(&self.bcc),
-    )?;
-    display["destination"] = target.preview();
-    review.present(display)?;
-    target.check(&self.account)?;
-    Ok(Some((target, review.execution()?)))
+fn authorize(
+  review: Review<'_>,
+  account: &MailAccount,
+  composed: &Composed,
+  bcc: &[Address],
+  purpose: Purpose,
+  sources: Vec<Value>,
+) -> MailResult<(Destination, Execution)> {
+  let role = match purpose {
+    Purpose::Draft => abridge_mail_store::MailboxRole::Drafts,
+    Purpose::Send => abridge_mail_store::MailboxRole::Sent,
+  };
+  let target = Destination::filing(account, role)?;
+  let mut display = draft_review::preview(account, &composed.bytes, &composed.recipients, Some(bcc))?;
+  // Compose preserves the file order and appends the original forward's attachments last.
+  let files = display["files"].as_array_mut().ok_or(Refusal::Changed)?;
+  if files.len() != sources.len() {
+    return Err(Refusal::Changed.into());
   }
+  for (file, source) in files.iter_mut().zip(sources) {
+    file["source"] = source;
+  }
+  display["destination"] = target.preview();
+  review.present(display)?;
+  target.check(account)?;
+  Ok((target, review.execution()?))
 }
+
 enum Mode {
   New,
   Reply { row: i64, all: bool },
@@ -64,7 +72,12 @@ enum Mode {
 
 /// Composes from the arguments of `mail_create_draft` or `mail_send_message`. Checks the account's permission for
 /// `purpose` before anything is fetched.
-pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose) -> MailResult<Prepared> {
+pub(super) fn prepare(
+  runtime: &MailRuntime,
+  arguments: &Value,
+  purpose: Purpose,
+  review: Option<Review<'_>>,
+) -> MailResult<Prepared> {
   let (account, mode) = account_and_mode(runtime, arguments)?;
   match purpose {
     Purpose::Draft => account.require_write()?,
@@ -87,14 +100,18 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
   let mut to = addresses(arguments, "to")?;
   let mut cc = addresses(arguments, "cc")?;
   let bcc = addresses(arguments, "bcc")?;
-  let mut attachments = files::read_attachments(runtime, &args::strings(arguments, "attachment_paths"))?;
+  let review = review.filter(|r| r.for_account(account.identifier()));
+  let mut sources = review.map(|_| Vec::new());
+  let mut attachments = files::read_attachments(runtime, &args::strings(arguments, "attachment_paths"), &mut sources)?;
   attachments.extend(attached::messages(
     runtime,
     &args::strings(arguments, "attach_message_identifiers"),
+    &mut sources,
   )?);
   attachments.extend(attached::attachments(
     runtime,
     &args::strings(arguments, "attach_attachment_identifiers"),
+    &mut sources,
   )?);
   let limits = Limits::default();
   let mut outgoing = Outgoing {
@@ -123,7 +140,13 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
       let original = original(&account, row, &limits)?;
       original_from = default_from(&account, &original);
       outgoing.subject = original.headers.subject.clone().unwrap_or_default();
-      outgoing.forward = Some(ForwardContext::from_message(&original, attachments));
+      let forward = ForwardContext::from_message(&original, attachments);
+      if let Some(sources) = &mut sources {
+        for (index, _) in forward.attachments.iter().enumerate() {
+          sources.push(serde_json::json!({"forwarded_message":ident::format(IdKind::Message, account.identifier(), row),"part":index+1}));
+        }
+      }
+      outgoing.forward = Some(forward);
     }
   }
   let forwarded = outgoing.forward.iter().flat_map(|forward| forward.attachments.iter());
@@ -141,7 +164,11 @@ pub(super) fn prepare(runtime: &MailRuntime, arguments: &Value, purpose: Purpose
   outgoing.to.clone_from(&to);
   outgoing.cc.clone_from(&cc);
   let composed = content::compose(&outgoing, &limits).map_err(|error| MailError::compose(&error))?;
+  let approval = review
+    .map(|review| authorize(review, &account, &composed, &bcc, purpose, sources.unwrap_or_default()))
+    .transpose()?;
   Ok(Prepared {
+    approval,
     account,
     from,
     composed,

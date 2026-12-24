@@ -25,6 +25,36 @@ fn reviewed(
 }
 
 #[test]
+fn identical_names_do_not_hide_file_message_or_forward_provenance() {
+  let env = Env::new(|_| {});
+  let tmp = tempfile::tempdir().unwrap();
+  let a = tmp.path().join("work/notes.txt");
+  let b = tmp.path().join("home/notes.txt");
+  for path in [&a, &b] {
+    std::fs::create_dir(path.parent().unwrap()).unwrap();
+    std::fs::write(path, b"identical").unwrap();
+  }
+  let message = env.inbox_id(2);
+  let original = env.call("get_message", json!({"message_identifier":message})).unwrap();
+  let file = original["attachments"][0]["attachment_identifier"].as_str().unwrap();
+  let attached = env.inbox_id(1);
+  let args = json!({"to":[RILEY], "body":"See attached", "forward_message_identifier":message,
+    "attachment_paths":[a,b], "attach_message_identifiers":[attached], "attach_attachment_identifiers":[file]});
+  let result = reviewed(&env.mail, "send_message", args, |preview| {
+    let files = &preview["files"];
+    assert_eq!(files[0]["source"]["resolved_path"], json!(a.canonicalize().unwrap()));
+    assert_eq!(files[1]["source"]["resolved_path"], json!(b.canonicalize().unwrap()));
+    assert_eq!(files[2]["source"]["attached_message"], attached);
+    assert_eq!(files[3]["source"]["attachment"], file);
+    assert_eq!(files[3]["source"]["message"], message);
+    assert_eq!(files[4]["source"]["forwarded_message"], message);
+    false
+  });
+  assert_eq!(result.unwrap_err().code, "approval_denied");
+  assert!(env.server.state().sent.is_empty());
+}
+
+#[test]
 fn composed_send_uses_reviewed_envelope_files_and_bytes() {
   let env = Env::new(|_| {});
   let tmp = tempfile::tempdir().unwrap();
@@ -36,6 +66,11 @@ fn composed_send_uses_reviewed_envelope_files_and_bytes() {
     let error = reviewed(&env.mail, op, args.clone(), |preview| {
       assert_eq!(preview["subject"], "Plans");
       assert_eq!(preview["files"][0]["name"], "invite.txt");
+      assert_eq!(preview["files"][0]["source"]["requested_path"], json!(path));
+      assert_eq!(
+        preview["files"][0]["source"]["resolved_path"],
+        json!(path.canonicalize().unwrap())
+      );
       assert!(preview["body"].as_str().unwrap().contains("Friday at noon"));
       assert_eq!(preview["bcc"][0], JORDAN);
       assert!(!preview.to_string().contains(PASSWORD));
@@ -208,6 +243,22 @@ fn cancelled_export_produces_no_files() {
     },
   );
   assert_eq!(denied.unwrap_err().code, "approval_denied");
+}
+
+#[test]
+fn reviewed_export_checks_live_sources_before_creating_the_destination() {
+  let env = Env::new(|_| {});
+  let destination = std::sync::OnceLock::new();
+  let args = json!({"message_identifiers":[env.inbox_id(1),env.inbox_id(2)], "title":"Stale export", "format":"eml"});
+  let result = reviewed(&env.mail, "export_messages", args, |preview| {
+    destination
+      .set(std::path::PathBuf::from(preview["destination"].as_str().unwrap()))
+      .unwrap();
+    env.server.expunge("INBOX", 2);
+    true
+  });
+  assert_eq!(result.unwrap_err().code, "approval_target_changed");
+  assert!(!destination.get().unwrap().parent().unwrap().exists());
 }
 
 #[test]
