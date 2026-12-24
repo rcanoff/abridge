@@ -46,7 +46,7 @@ extension LiveContactsStore {
         let described = try groups.flatMap { group in
             try group.count > 1 ? describe(group, handles: found, account: account) : group
         }
-        return Dictionary(grouping: described, by: \.title).values.flatMap { group in
+        return Dictionary(grouping: described, by: \.title).values.flatMap { group -> [BotResource] in
             guard group.count > 1 else { return group }
             return group.sorted { $0.id < $1.id }.enumerated().map { index, card in
                 BotResource(id: card.id, title: "\(card.title) #\(index + 1)")
