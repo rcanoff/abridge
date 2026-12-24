@@ -1,12 +1,11 @@
 import CryptoKit
 import Foundation
 
-/// What a running server was built from. Any difference means stop and rebuild, because Rust
-/// takes its whole configuration at `createServer`.
+/// Host, port or mail changes need a new server. The host can replace agent access in place.
 struct ServerLaunchSignature: Equatable {
     let host: String
     let port: UInt16
-    let bots: [BotAccess]
+    var bots: [BotAccess]
     let mailAccounts: [MailAccount]
     /// Keyed digest of the mail passwords and database keys, so a password change restarts the
     /// server without the service keeping the password itself.
@@ -66,16 +65,11 @@ enum ServerLaunchConfig {
         return launch
     }
 
-    static func makeServerConfig(
-        signature: ServerLaunchSignature,
-        appVersion: String,
-        mailAccounts: [MailAccountConfig],
-        mailDataDir: String
-    ) -> ServerConfig {
-        // Rust checks these account-wide guards in addition to the calling bot's exact grant.
+    static func mailGuards(for bots: [BotAccess]) -> (writable: Set<String>, sendable: Set<String>) {
+        // Rust checks these account-wide guards in addition to the calling agent's exact grant.
         var writable = Set<String>()
         var sendable = Set<String>()
-        for bot in signature.bots {
+        for bot in bots {
             for (id, tools) in bot.mailAccountTools {
                 for name in tools where bot.toolNames.contains(name) {
                     if BotPolicy.mailWriteTools.contains(name) { writable.insert(id) }
@@ -83,6 +77,16 @@ enum ServerLaunchConfig {
                 }
             }
         }
+        return (writable, sendable)
+    }
+
+    static func makeServerConfig(
+        signature: ServerLaunchSignature,
+        appVersion: String,
+        mailAccounts: [MailAccountConfig],
+        mailDataDir: String
+    ) -> ServerConfig {
+        let (writable, sendable) = mailGuards(for: signature.bots)
         var accounts = mailAccounts
         for index in accounts.indices {
             let id = accounts[index].identifier
@@ -109,8 +113,11 @@ struct MailLaunchAccounts {
     /// A password or key may fail after policy validated the account settings. Recheck each
     /// bot's own scope: a working account outside it must never keep that bot's tools enabled.
     func restrictingMail(in bots: [BotAccess]) -> [BotAccess] {
-        let available = Set(configs.map(\.identifier))
-        return bots.map { bot in
+        Self.restrictingMail(in: bots, available: Set(configs.map(\.identifier)))
+    }
+
+    static func restrictingMail(in bots: [BotAccess], available: Set<String>) -> [BotAccess] {
+        bots.map { bot in
             guard !bot.mailAccountTools.isEmpty || bot.toolNames.contains(where: { $0.hasPrefix("mail_") }) else {
                 return bot
             }

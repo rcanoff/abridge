@@ -2,15 +2,24 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex},
+  runtime::Handle,
   time::timeout,
 };
 
 use super::{Phase, RemoteHost, RemotePairing};
+use crate::remote::RemoteAccess;
 
 const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(2);
 
 fn invite(lifetime: Duration) -> (Arc<RemotePairing>, BufReader<DuplexStream>) {
+  invite_until(lifetime, std::future::pending())
+}
+
+fn invite_until(
+  lifetime: Duration,
+  closed: impl Future<Output = ()> + Send + 'static,
+) -> (Arc<RemotePairing>, BufReader<DuplexStream>) {
   let (client, stream) = duplex(256);
   let pairing = RemotePairing::new();
   let session = pairing.session.clone();
@@ -23,7 +32,7 @@ fn invite(lifetime: Duration) -> (Arc<RemotePairing>, BufReader<DuplexStream>) {
       region_id: 7,
     };
     let exchange = session.exchange(stream, PEER.to_owned(), host, "permanent");
-    if let Some(done) = session.supervise(lifetime, exchange).await {
+    if let Some(done) = session.supervise(lifetime, closed, exchange).await {
       let _ = done.send(());
     }
   });
@@ -31,7 +40,12 @@ fn invite(lifetime: Duration) -> (Arc<RemotePairing>, BufReader<DuplexStream>) {
 }
 
 async fn claim() -> (Arc<RemotePairing>, BufReader<DuplexStream>) {
-  let (pairing, mut client) = invite(LIMIT);
+  claim_from(invite(LIMIT)).await
+}
+
+async fn claim_from(
+  (pairing, mut client): (Arc<RemotePairing>, BufReader<DuplexStream>),
+) -> (Arc<RemotePairing>, BufReader<DuplexStream>) {
   assert_eq!(pairing.snapshot().invitation.as_deref(), Some("invitation"));
   assert!(pairing.approve(PEER.to_owned()).await.is_err());
   client.write_all(b"ABRIDGE-PAIR/1\n").await.unwrap();
@@ -80,9 +94,64 @@ async fn approval_and_confirmation_are_separate_and_single_use() {
     _ = client.fill_buf() => panic!("confirmed before persistence"),
     _ = std::future::ready(()) => {}
   }
-  pairing.finish().await.unwrap();
+  // The worker cannot run until the second branch returns, so the acknowledgement is outstanding.
+  let (finished, ()) = tokio::join!(pairing.finish(), async {
+    assert!(pairing.is_active());
+    assert!(pairing.finish().await.is_err());
+    assert!(pairing.is_active());
+  });
+  finished.unwrap();
   assert_eq!(remaining(client).await, b"PAIRED\n");
   assert!(pairing.finish().await.is_err());
+}
+
+#[tokio::test]
+async fn acknowledged_pairing_keeps_the_host_until_activation() {
+  let (pairing, mut client) = claim().await;
+  let (host, ()) = tokio::join!(pairing.approve(PEER.to_owned()), async {
+    address(&mut client).await;
+    client.write_all(b"SAVED\n").await.unwrap();
+  });
+  let host = host.unwrap();
+  pairing.finish().await.unwrap();
+  assert_eq!(remaining(client).await, b"PAIRED\n");
+
+  // An older removal reaches the listener after the acknowledgement but before the new save.
+  // No await below: the single-threaded runtime never polls the network task.
+  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![], &[], None).unwrap();
+  access.pairing = Arc::downgrade(&pairing);
+  access.update(None, vec![], &[]).unwrap();
+  assert!(access.host.secret == host.secret);
+  access.update(Some(host.clone()), vec![], &[]).unwrap();
+
+  pairing.cancel();
+  access.update(None, vec![], &[]).unwrap();
+  assert!(access.host.secret != host.secret);
+  drop(access.stop());
+}
+
+#[tokio::test]
+async fn failed_acknowledgement_releases_the_invitation() {
+  let (pairing, mut client) = claim().await;
+  let (host, ()) = tokio::join!(pairing.approve(PEER.to_owned()), async {
+    address(&mut client).await;
+    client.write_all(b"SAVED\n").await.unwrap();
+  });
+  host.unwrap();
+  drop(client);
+  assert!(pairing.is_active());
+  assert!(pairing.finish().await.is_err());
+  assert!(!pairing.is_active());
+}
+
+#[tokio::test]
+async fn closed_listener_withdraws_a_claim_before_a_queued_approval() {
+  let (listener, admission) = tokio::sync::watch::channel(());
+  let (pairing, client) = claim_from(invite_until(LIMIT, async move { listener.closed().await })).await;
+  drop(admission);
+  assert!(pairing.approve(PEER.to_owned()).await.is_err());
+  assert!(remaining(client).await.is_empty());
+  assert!(pairing.snapshot().failed);
 }
 
 #[tokio::test]
@@ -100,7 +169,9 @@ async fn cancellation_interrupts_pending_save() {
   let (pairing, mut client) = claim().await;
   let (result, ()) = tokio::join!(pairing.approve(PEER.to_owned()), async {
     address(&mut client).await;
+    assert!(pairing.is_active());
     pairing.cancel();
+    assert!(!pairing.is_active());
     pairing.cancel();
   });
   assert!(result.is_err());

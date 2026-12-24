@@ -28,18 +28,37 @@ struct RemoteAccess: Codable, Equatable {
         return active.devices.isEmpty ? nil : active
     }
 
+    /// Only these computers may connect. The host outlives a pause of every one of them.
     var peers: [RemotePeer] {
-        devices.map { RemotePeer(peerKey: $0.id, botId: $0.botID) }
+        devices.filter { !$0.isPaused }.map { RemotePeer(peerKey: $0.id, botId: $0.botID) }
     }
 
-    func validate(profiles: [BotProfile]) throws {
+    /// Older versions allowed several computers per agent, or a computer beside a Dot tunnel.
+    /// A tunnel ID saved for two agents can't run, so it never displaces a computer.
+    func onePerAgent(profiles: [BotProfile], tunnels: [String: OpenAITunnel]) -> Self? {
+        var occupied = Set<String>()
+        for profile in profiles where profile.token != nil {
+            guard let tunnel = tunnels[profile.id], tunnel.mode != .removing, tunnel.issued == profile.issued,
+                  OpenAITunnel.validID(tunnel.id),
+                  !tunnels.contains(where: { $0.key != profile.id && $0.value.id == tunnel.id })
+            else { continue }
+            occupied.insert(profile.id)
+        }
+        var kept = self
+        kept.devices = devices.filter { occupied.insert($0.botID).inserted }
+        return kept.devices.isEmpty ? nil : kept
+    }
+
+    func validate(profiles: [BotProfile], allowingRepeatedOwners: Bool = false) throws {
         guard let host, host.secret.count == 64, host.regionId > 0, !devices.isEmpty,
               host.secret.prefix(32).contains(where: { $0 != 0 }), host.secret.suffix(32).contains(where: { $0 != 0 })
         else { throw BotStoreError.invalidProfile }
         var keys = Set<String>()
+        var owners = Set<String>()
         for device in devices {
             guard device.id.wholeMatch(of: #/[a-f0-9]{64}/#) != nil, device.id.contains(where: { $0 != "0" }),
                   keys.insert(device.id).inserted, Self.validName(device.name),
+                  owners.insert(device.botID).inserted || allowingRepeatedOwners,
                   profiles.contains(where: { $0.id == device.botID && $0.token != nil })
             else { throw BotStoreError.invalidProfile }
         }

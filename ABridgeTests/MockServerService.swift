@@ -1,5 +1,45 @@
 @testable import ABridge
 import Foundation
+import Synchronization
+
+/// Exercise the MainActor reentrancy points without making any network calls.
+final class PairingTestSession: RemotePairingProtocol {
+    typealias Step = @MainActor @Sendable () async throws -> Void
+
+    private let peer: String
+    private let host: RemoteHost
+    private let onApprove: Step
+    private let onFinish: Step
+    private let cancelled = Mutex(false)
+
+    var isCancelled: Bool {
+        cancelled.withLock { $0 }
+    }
+
+    init(peer: String, host: RemoteHost, onApprove: @escaping Step = {}, onFinish: @escaping Step = {}) {
+        self.peer = peer
+        self.host = host
+        self.onApprove = onApprove
+        self.onFinish = onFinish
+    }
+
+    func approve(peerKey _: String) async throws -> RemoteHost {
+        try await onApprove()
+        return host
+    }
+
+    func finish() async throws {
+        try await onFinish()
+    }
+
+    func cancel() {
+        cancelled.withLock { $0 = true }
+    }
+
+    func snapshot() -> RemotePairingStatus {
+        RemotePairingStatus(invitation: nil, peerKey: isCancelled ? nil : peer, failed: isCancelled)
+    }
+}
 
 actor MockServerService: ServerServing {
     var refreshResult: ServerRunState = .stopped
@@ -17,6 +57,10 @@ actor MockServerService: ServerServing {
     private(set) var lastMailAccounts: [MailAccount]?
     private(set) var activeBots: [BotAccess] = []
     private(set) var activeRemote: RemoteAccess?
+    private(set) var remoteTransitions: [Bool] = []
+    private var accessError: ServerOperationError?
+    private var accessEntered: AsyncStream<Void>.Continuation?
+    private var allowUpdate: CheckedContinuation<Void, Never>?
     private var stopEntered: AsyncStream<Void>.Continuation?
     private var allowStop: CheckedContinuation<Void, Never>?
     var mailAccountStatusesResult: [MailAccountStatus] = []
@@ -25,6 +69,7 @@ actor MockServerService: ServerServing {
     private(set) var usageLoggingEnabledState = true
     private(set) var setUsageLoggingEnabledCallCount = 0
     private(set) var usageAuditEntriesResult: [UsageAuditEntry] = []
+    private var pairings: [(session: PairingTestSession, onBegin: PairingTestSession.Step)] = []
 
     func refreshStatus() async -> ServerRunState {
         refreshResult
@@ -54,6 +99,33 @@ actor MockServerService: ServerServing {
         refreshResult = .running
     }
 
+    func holdAccessUpdate() -> AsyncStream<Void> {
+        AsyncStream { accessEntered = $0 }
+    }
+
+    func resumeAccessUpdate() {
+        allowUpdate?.resume()
+        allowUpdate = nil
+    }
+
+    func failAccessUpdate() {
+        accessError = ServerOperationError(message: "access update failed")
+    }
+
+    func updateAccess(_ request: ServerLaunchRequest) async throws {
+        if let accessEntered {
+            accessEntered.yield(())
+            accessEntered.finish()
+            self.accessEntered = nil
+            await withCheckedContinuation { allowUpdate = $0 }
+        }
+        if let accessError { throw accessError }
+        activeRemote = request.remote
+        activeBots = request.bots
+        lastEnabledCapabilities = BotPolicy.capabilities(for: request.bots)
+        remoteTransitions.append(request.remote != nil)
+    }
+
     func stop() async throws {
         stopCallCount += 1
         if let stopEntered {
@@ -79,8 +151,16 @@ actor MockServerService: ServerServing {
         activeRemote == nil ? nil : .ready
     }
 
-    func beginRemotePairing() throws -> RemotePairing {
-        throw RemoteAccessError.unavailable
+    func beginRemotePairing() async throws -> any RemotePairingProtocol {
+        guard !pairings.isEmpty else { throw RemoteAccessError.unavailable }
+        let next = pairings.removeFirst()
+        try await next.onBegin()
+        return next.session
+    }
+
+    /// `onBegin` runs while the store waits for its invitation.
+    func queuePairing(_ session: PairingTestSession, onBegin: @escaping PairingTestSession.Step = {}) {
+        pairings.append((session, onBegin))
     }
 
     func holdStop() -> AsyncStream<Void> {

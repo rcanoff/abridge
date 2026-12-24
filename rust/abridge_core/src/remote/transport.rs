@@ -1,9 +1,18 @@
-use std::{collections::VecDeque, io, sync::Arc, time::Duration};
+use std::{
+  collections::VecDeque,
+  io,
+  sync::{Arc, Weak},
+  time::Duration,
+};
 
 use abridge_remote::{MAX_REQUEST, MAX_RESPONSE, continue_line, write_line};
-use axum::body::{Body, Bytes, to_bytes};
+use axum::{
+  Json,
+  body::{Body, Bytes, to_bytes},
+  response::{IntoResponse, Response},
+};
 use serde_json::{Value, json};
-use tailcat_rust::Listener;
+use tailcat_rust::{Listener, Server};
 use tokio::{
   io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
   sync::oneshot,
@@ -11,26 +20,60 @@ use tokio::{
   time::timeout,
 };
 
-use super::credentials::Grants;
+use super::admission::Admission;
 use crate::approval::{Deadline, Refusal, Registry};
 use crate::mcp::{self, McpState};
 
-pub(super) async fn accept(mut listener: Listener, grants: Grants, mut stopped: oneshot::Receiver<()>) {
+/// One connection's approvals. Every way a serving task can end, even before its first poll,
+/// drops this and permanently closes them.
+#[derive(Default)]
+pub(super) struct StreamScope(Arc<Registry>);
+
+impl StreamScope {
+  pub fn downgrade(&self) -> Weak<Registry> {
+    Arc::downgrade(&self.0)
+  }
+}
+
+impl Drop for StreamScope {
+  fn drop(&mut self) {
+    self.0.retire();
+  }
+}
+
+pub(super) async fn accept(
+  server: &Server,
+  mut listener: Listener,
+  mut admission: Admission,
+  mut stopped: oneshot::Receiver<()>,
+) {
   let mut streams = JoinSet::new();
   loop {
     tokio::select! {
       biased;
       _ = &mut stopped => break,
+      changed = admission.changed() => {
+        if changed.is_err() {
+          break;
+        }
+        let applied = tokio::select! {
+          biased;
+          _ = &mut stopped => break,
+          applied = admission.apply(server) => applied,
+        };
+        if applied.is_err() {
+          break;
+        }
+      }
       _ = streams.join_next(), if !streams.is_empty() => {},
       incoming = listener.accept() => {
         let Ok(stream) = incoming else { break };
         // Tailcat authenticates this key. No request parameters, headers or URLs can switch credentials.
-        if let Some(state) = grants.get(&stream.peer_key()) {
-          streams.spawn(serve(stream, Arc::clone(state)));
-        }
+        admission.admit(stream.peer_key(), stream, &mut streams);
       }
     }
   }
+  drop(admission);
   streams.shutdown().await;
 }
 
@@ -60,7 +103,7 @@ impl Pipeline {
   ) -> io::Result<()> {
     if self.partial.is_empty() && stream.fill_buf().await?.is_empty() {
       self.closed = true;
-      approvals.close();
+      approvals.retire();
       return Ok(());
     }
     timeout(
@@ -108,25 +151,42 @@ impl Pipeline {
   }
 }
 
+#[cfg(test)]
 pub(super) async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, state: Arc<McpState>) -> io::Result<()> {
+  serve_scoped(stream, state, StreamScope::default()).await
+}
+
+pub(super) async fn serve_scoped(
+  stream: impl AsyncRead + AsyncWrite + Unpin,
+  state: Arc<McpState>,
+  scope: StreamScope,
+) -> io::Result<()> {
   let (reader, mut writer) = tokio::io::split(stream);
   let mut stream = BufReader::new(reader);
   let mut pipeline = Pipeline::default();
-  let approvals = Registry::default();
+  let approvals = &*scope.0;
   loop {
     let Some((request, deadline, cancelled)) = pipeline.queued.pop_front() else {
       if pipeline.closed {
         break;
       }
-      pipeline.receive(&mut stream, &approvals, false).await?;
+      pipeline.receive(&mut stream, approvals, false).await?;
       continue;
     };
+    // Only the approval path reads ahead, so only there can work still be queued after the client
+    // closed its half. The retired scope refuses queued tool calls. Other methods reach no provider
+    // and still get their answers.
+    let answers_only = (pipeline.closed && !is_tool_call(&request)).then(Registry::inactive);
     let dispatch = async {
-      let response = if let Some(id) = cancelled {
+      let mut response = if let Some(id) = cancelled {
         mcp::tool_error_response(id, Refusal::Cancelled.code(), Refusal::Cancelled.message())
       } else {
-        mcp::dispatch(Arc::clone(&state), &request, &approvals, deadline).await
+        let scope = answers_only.as_ref().unwrap_or(approvals);
+        mcp::dispatch(Arc::clone(&state), &request, scope, deadline).await
       };
+      if response.status() == http::StatusCode::UNAUTHORIZED {
+        response = refused_response(&request);
+      }
       if response.status() == http::StatusCode::NO_CONTENT {
         None
       } else {
@@ -160,18 +220,38 @@ pub(super) async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, state: Ar
           biased;
           result = &mut write, if frame.is_some() => { result??; break; }
           result = &mut dispatch, if pending => { reply = result; pending = false; }
-          result = pipeline.receive(&mut stream, &approvals, true), if state.has_approvals() && !pipeline.closed && !stalled => result?,
+          result = pipeline.receive(&mut stream, approvals, true), if state.has_approvals() && !pipeline.closed && !stalled => result?,
         }
         if frame.is_none() {
           break;
         }
       }
     }
-    if !pipeline.closed {
-      approvals.activate();
-    }
+    approvals.activate();
   }
   writer.shutdown().await
+}
+
+fn is_tool_call(request: &[u8]) -> bool {
+  serde_json::from_slice::<Value>(request).is_ok_and(|rpc| rpc["method"] == "tools/call")
+}
+
+/// A retired scope refuses work before it reaches a provider, with a bodiless HTTP status. A stream
+/// needs a frame that names the request. The request is parsed again only on this exceptional path.
+fn refused_response(request: &[u8]) -> Response {
+  let mut rpc = serde_json::from_slice::<Value>(request).unwrap_or_default();
+  let Some(id) = rpc.get_mut("id").map(Value::take) else {
+    return http::StatusCode::NO_CONTENT.into_response();
+  };
+  if rpc["method"] == "tools/call" {
+    return mcp::tool_error_response(id, Refusal::Cancelled.code(), Refusal::Cancelled.message());
+  }
+  Json(json!({
+    "jsonrpc": "2.0",
+    "id": id,
+    "error": { "code": -32004, "message": "Access ended on the server Mac. This request was not run." }
+  }))
+  .into_response()
 }
 
 pub(super) async fn response_bytes(body: Body, request: &[u8], limit: usize) -> Bytes {

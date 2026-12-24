@@ -4,10 +4,11 @@ import Testing
 
 @MainActor
 struct RemoteAccessTests {
-    private let defaults: UserDefaults
-    private let suite: String
-    private let storage = MockBearerTokenStore()
-    private let host = RemoteHost(secret: Data(repeating: 3, count: 64), regionId: 7)
+    let defaults: UserDefaults
+    let suite: String
+    let storage = MockBearerTokenStore()
+    let host = RemoteHost(secret: Data(repeating: 3, count: 64), regionId: 7)
+    let service = MockServerService()
 
     init() throws {
         let name = "RemoteAccessTests.\(UUID().uuidString)"
@@ -15,11 +16,11 @@ struct RemoteAccessTests {
         suite = name
     }
 
-    private func open() -> BotStore {
+    func open() -> BotStore {
         BotStore(settings: AppSettings(defaults: defaults), calendars: nil, storage: storage)
     }
 
-    private func device(_ key: String, _ bot: BotProfile) -> RemoteDevice {
+    func device(_ key: String, _ bot: BotProfile) -> RemoteDevice {
         RemoteDevice(id: String(repeating: key, count: 64), name: "Device \(key)", botID: bot.id)
     }
 
@@ -51,15 +52,16 @@ struct RemoteAccessTests {
     func approvalRejectsBotRotationWhileAwaitingTheDevice() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, bot) = try await ready()
-        let pairing = PairingTestSession(host: host, onApprove: {
-            try await settings.saveBots([BotStore.renew(bot)])
-        })
         let laptop = device("a", bot)
+        let request = try await enroll(settings, bot, PairingTestSession(peer: laptop.id, host: host, onApprove: {
+            try await settings.saveBots([BotStore.renew(bot)])
+        }))
         await #expect(throws: RemoteAccessError.interrupted) {
-            try await settings.approveRemotePairing(pairing, peerKey: laptop.id, bot: bot, name: laptop.name)
+            try await settings.approveRemotePairing(request, peerKey: laptop.id, name: laptop.name)
         }
         #expect(open().remote == nil)
         #expect(settings.remoteDevices.isEmpty)
+        #expect(settings.bots.pairing == nil)
     }
 
     @Test
@@ -67,11 +69,11 @@ struct RemoteAccessTests {
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, bot) = try await ready()
         let laptop = device("a", bot)
-        let pairing = PairingTestSession(host: host, onFinish: {
+        let request = try await enroll(settings, bot, PairingTestSession(peer: laptop.id, host: host, onFinish: {
             #expect(open().remote == nil)
             await settings.toggleServer()
-        })
-        try await settings.approveRemotePairing(pairing, peerKey: laptop.id, bot: bot, name: laptop.name)
+        }))
+        try await settings.approveRemotePairing(request, peerKey: laptop.id, name: laptop.name)
         #expect(open().remote?.devices == [laptop])
         #expect(settings.isPaused)
         #expect(settings.serverStore.activePort == nil)
@@ -81,36 +83,84 @@ struct RemoteAccessTests {
     func interruptedConfirmationNeverPublishesTheDeviceEvenAfterRestart() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, bot) = try await ready()
-        let first = device("b", bot)
+        let first = try device("b", otherBot(in: settings))
         try settings.bots.addRemoteDevice(first, host: host)
         await settings.refreshBotAccess()
         let laptop = device("a", bot)
-        let pairing = PairingTestSession(host: host, onFinish: {
+        let request = try await enroll(settings, bot, PairingTestSession(peer: laptop.id, host: host, onFinish: {
             #expect(open().remote?.devices == [first])
             await settings.refreshBotAccess()
             #expect(settings.remoteDevices == [first])
             throw RemoteAccessError.interrupted
-        })
+        }))
         await #expect(throws: RemoteAccessError.interrupted) {
-            try await settings.approveRemotePairing(pairing, peerKey: laptop.id, bot: bot, name: laptop.name)
+            try await settings.approveRemotePairing(request, peerKey: laptop.id, name: laptop.name)
         }
         #expect(open().remote?.devices == [first])
         #expect(settings.remoteDevices == [first])
     }
 
-    private func ready() async throws -> (SettingsStore, BotProfile) {
+    @Test(arguments: [false, true])
+    func losingTheListenerDuringConfirmationCannotAuthorizeTheOldRequest(restart: Bool) async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (settings, bot) = try await ready()
+        let laptop = device("a", bot)
+        let request = try await enroll(settings, bot, PairingTestSession(peer: laptop.id, host: host, onFinish: {
+            if restart {
+                await settings.restartServer()
+            } else {
+                await service.setRefreshResult(.error("listener stopped"))
+                await settings.serverStore.refreshStatus()
+            }
+        }))
+        await #expect(throws: RemoteAccessError.notActivated) {
+            try await settings.approveRemotePairing(request, peerKey: laptop.id, name: laptop.name)
+        }
+        #expect(open().remote == nil)
+        #expect(await service.activeRemote?.peers.isEmpty == true)
+        #expect(await service.startCallCount == (restart ? 2 : 1))
+    }
+
+    @Test
+    func aColdRestartReleasesAnObsoleteInvitationBeforeTheNextAgentEnrolls() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (settings, bot) = try await ready()
+        let other = try otherBot(in: settings)
+        let stale = PairingTestSession(peer: device("a", bot).id, host: host)
+        _ = try await enroll(settings, bot, stale)
+        await settings.restartServer()
+        #expect(stale.isCancelled)
+        #expect(settings.bots.pairing == nil)
+        let current = try await enroll(settings, other, PairingTestSession(peer: device("b", other).id, host: host))
+        #expect(settings.bots.pairing === current)
+        settings.cancelRemotePairing(current)
+    }
+
+    func ready() async throws -> (SettingsStore, BotProfile) {
         let app = AppSettings(defaults: defaults)
         app.experimentalFeaturesEnabled = true
         let store = open()
         let bot = try BotStore.newProfile(name: "Test", client: "custom")
-        try store.replace([bot])
-        let service = MockServerService()
+        let other = try BotStore.newProfile(name: "Other", client: "dot")
+        try store.replace([bot, other])
         let settings = TestStores.settingsStore(
             appSettings: app, serverStore: ServerStore(serverService: service), bots: store
         )
         await settings.applyMCPEnabledChange(true)
         await settings.applyRemoteAccessChange(true)
         return (settings, bot)
+    }
+
+    /// The second agent `ready` saves, which can use a Dot tunnel.
+    func otherBot(in settings: SettingsStore) throws -> BotProfile {
+        try #require(settings.bots.profiles.first { $0.client == "dot" })
+    }
+
+    func enroll(
+        _ settings: SettingsStore, _ bot: BotProfile, _ session: PairingTestSession
+    ) async throws -> RemoteEnrollment {
+        await service.queuePairing(session)
+        return try await settings.beginRemotePairing(for: bot)
     }
 
     @Test
@@ -160,12 +210,12 @@ struct RemoteAccessTests {
     func optInPauseRevocationAndExperimentOptOut() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let app = AppSettings(defaults: defaults)
-        let service = MockServerService()
         let store = open()
         let bot = try BotStore.newProfile(name: "Test", client: "custom")
-        try store.replace([bot])
+        let other = try BotStore.newProfile(name: "Other", client: "custom")
+        try store.replace([bot, other])
         try store.addRemoteDevice(device("a", bot), host: host)
-        try store.addRemoteDevice(device("b", bot), host: host)
+        try store.addRemoteDevice(device("b", other), host: host)
         let settings = TestStores.settingsStore(
             appSettings: app, serverStore: ServerStore(serverService: service), bots: store
         )
@@ -183,8 +233,8 @@ struct RemoteAccessTests {
         await settings.toggleServer()
         #expect(await service.activeRemote?.devices.count == 2)
         try await settings.removeRemoteDevice(device("a", bot))
-        #expect(await service.activeRemote?.devices == [device("b", bot)])
-        #expect(open().remote?.devices == [device("b", bot)])
+        #expect(await service.activeRemote?.devices == [device("b", other)])
+        #expect(open().remote?.devices == [device("b", other)])
         app.experimentalFeaturesEnabled = false
         await settings.refreshBotAccess()
         #expect(await service.activeRemote == nil)
@@ -192,58 +242,27 @@ struct RemoteAccessTests {
         #expect(await service.activeBots.first?.botId == bot.id)
     }
 
-    @Test
-    func staleCredentialStorageFailsClosedOnRevocation() async throws {
+    enum DeviceChange: CaseIterable { case pause, revoke, rename }
+
+    @Test(arguments: DeviceChange.allCases)
+    func staleCredentialStorageFailsClosedOnDeviceChanges(change: DeviceChange) async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
-        let app = AppSettings(defaults: defaults)
-        app.experimentalFeaturesEnabled = true
-        let store = open()
-        let bot = try BotStore.newProfile(name: "Test", client: "custom")
-        try store.replace([bot])
-        try store.addRemoteDevice(device("a", bot), host: host)
-        let service = MockServerService()
-        let settings = TestStores.settingsStore(
-            appSettings: app, serverStore: ServerStore(serverService: service), bots: store
-        )
-        await settings.applyMCPEnabledChange(true)
-        await settings.applyRemoteAccessChange(true)
+        let (settings, bot) = try await ready()
+        let laptop = device("a", bot)
+        try settings.bots.addRemoteDevice(laptop, host: host)
+        await settings.refreshBotAccess()
+        #expect(await service.activeRemote?.devices == [laptop])
         try storage.deleteBearerToken()
-        await #expect(throws: BotStoreError.unavailable) { try await settings.removeRemoteDevice(device("a", bot)) }
+        await #expect(throws: BotStoreError.unavailable) {
+            switch change {
+            case .pause: try await settings.setRemotePaused(true, for: laptop)
+            case .revoke: try await settings.removeRemoteDevice(laptop)
+            case .rename: try await settings.renameRemoteDevice(laptop, to: "Desk")
+            }
+        }
         #expect(await service.activeRemote == nil)
-        #expect(!app.remoteAccessEnabled)
-        #expect(!app.mcpEnabled)
+        #expect(settings.appSettings.remoteAccessEnabled == false)
+        #expect(settings.appSettings.mcpEnabled == false)
         #expect(settings.remoteDevices.isEmpty)
-    }
-}
-
-/// Exercise the MainActor reentrancy points without making any network calls.
-private final class PairingTestSession: RemotePairingProtocol {
-    let host: RemoteHost
-    let onApprove: @MainActor @Sendable () async throws -> Void
-    let onFinish: @MainActor @Sendable () async throws -> Void
-
-    init(
-        host: RemoteHost,
-        onApprove: @escaping @MainActor @Sendable () async throws -> Void = {},
-        onFinish: @escaping @MainActor @Sendable () async throws -> Void = {}
-    ) {
-        self.host = host
-        self.onApprove = onApprove
-        self.onFinish = onFinish
-    }
-
-    func approve(peerKey _: String) async throws -> RemoteHost {
-        try await onApprove()
-        return host
-    }
-
-    func finish() async throws {
-        try await onFinish()
-    }
-
-    func cancel() {}
-
-    func snapshot() -> RemotePairingStatus {
-        RemotePairingStatus(invitation: nil, peerKey: nil, failed: false)
     }
 }

@@ -28,6 +28,17 @@ struct AddBotView: View {
         client == "dot"
     }
 
+    private var guided: Bool {
+        isDot && context.remoteReady
+    }
+
+    private var subtitle: String {
+        if guided { return "Set up a private connection through OpenAI. Your Mac stays off the public internet." }
+        guard isDot else { return "Create a separate profile with its own access token and permissions." }
+        return (context.remoteAllowed ? "The MCP server isn’t running." : "Remote access is off.")
+            + " Create the agent now, then set up its tunnel in Connections."
+    }
+
     private var trimmed: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -38,11 +49,10 @@ struct AddBotView: View {
 
     var body: some View {
         DotJourney(
-            step: isDot ? .bot : nil,
+            step: guided ? .bot : nil,
             bot: BotProfile(id: "", name: trimmed, client: client, token: nil),
-            title: isDot ? "Connect a Dot to this Mac" : "Add Agent",
-            subtitle: isDot ? "Set up a private connection through OpenAI. Your Mac stays off the public internet."
-                : "Create a separate profile with its own access token and permissions."
+            title: guided ? "Connect a Dot to this Mac" : "Add Agent",
+            subtitle: subtitle
         ) {
             DotCard(outlined: true) {
                 row("Agent name") {
@@ -70,11 +80,11 @@ struct AddBotView: View {
                   systemImage: "lock")
                 .font(.system(size: 12.3)).foregroundStyle(style.secondary)
             Spacer()
-            DotNext(title: "Create Agent", symbol: isDot ? "arrow.right" : nil, action: create)
+            DotNext(title: "Create Agent", symbol: guided ? "arrow.right" : nil, action: create)
                 .disabled(trimmed.isEmpty || duplicate || saving || context.settings.serverStore.isStarting)
         }
         .disabled(saving)
-        .onExitCommand { context.workspace.adding = false }
+        .onExitCommand { if !saving { context.workspace.adding = false } }
     }
 
     private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
@@ -111,8 +121,8 @@ struct AddBotView: View {
         Task {
             defer { saving = false }
             do {
-                try await context.create(name: trimmed, client: client, copying: nil)
-                if isDot { context.workspace.tunnelSetup = .connect }
+                let bot = try await context.create(name: trimmed, client: client, copying: nil)
+                if bot.client == "dot" { context.setUpTunnel(.connect, for: bot) }
             } catch {
                 context.workspace.error = ("Couldn’t create agent", error.localizedDescription)
             }

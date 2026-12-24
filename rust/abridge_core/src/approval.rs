@@ -1,5 +1,6 @@
 //! A Mac decision belongs to one invocation. No token, request ID or tool argument can authorize an effect.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -289,6 +290,7 @@ pub(crate) struct Registry(Arc<Scope>);
 
 struct Scope {
   slots: Mutex<Option<Vec<Weak<ActionApproval>>>>,
+  retired: AtomicBool,
   prompts: Semaphore,
   mac: Arc<Semaphore>,
 }
@@ -307,13 +309,27 @@ impl Registry {
   fn with_budget(active: bool, mac: Arc<Semaphore>) -> Self {
     Self(Arc::new(Scope {
       slots: Mutex::new(active.then(Vec::new)),
+      retired: AtomicBool::new(false),
       prompts: Semaphore::new(PER_BOT),
       mac,
     }))
   }
 
   pub fn activate(&self) {
-    self.slots().get_or_insert_with(Vec::new);
+    let mut slots = self.slots();
+    if !self.is_retired() {
+      slots.get_or_insert_with(Vec::new);
+    }
+  }
+
+  /// Unlike a temporary close for stream backpressure, retirement also rejects queued work.
+  pub fn retire(&self) {
+    self.0.retired.store(true, Ordering::Release);
+    self.close();
+  }
+
+  pub fn is_retired(&self) -> bool {
+    self.0.retired.load(Ordering::Acquire)
   }
 
   fn slots(&self) -> MutexGuard<'_, Option<Vec<Weak<ActionApproval>>>> {

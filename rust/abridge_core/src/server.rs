@@ -1,3 +1,6 @@
+mod access;
+pub use access::LiveAccess;
+
 use std::sync::{Arc, Condvar, Mutex};
 
 use axum::Router;
@@ -5,7 +8,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::{
-  auth::BotSession,
+  auth::{BotSession, Sessions},
   config::{ServerConfig, validate_config},
   diagnostics::{ProviderStatus, ServerStatus},
   error::CoreError,
@@ -13,7 +16,7 @@ use crate::{
   mail::{MailAccountStatus, MailRuntime},
   mcp::McpState,
   providers::ProviderBridge,
-  remote::{RemoteAccess, RemoteHost, RemotePairing, RemotePeer, RemoteStatus},
+  remote::{RemoteAccess, RemoteHost, RemotePairing, RemotePeer, RemoteShutdown, RemoteStatus},
   usage_audit::{
     ClientHandshake, EVENT_API_KEY_ROTATION, EVENT_PORT_BIND, EVENT_SERVER_START, EVENT_SERVER_STOP, UsageAuditEntry,
     UsageAuditStore,
@@ -46,8 +49,10 @@ struct ServerInner {
   runtime: Option<tokio::runtime::Runtime>,
   shutdown_tx: Option<oneshot::Sender<()>>,
   server_task: Option<JoinHandle<()>>,
-  sessions: Option<Arc<[BotSession]>>,
+  sessions: Option<Sessions>,
   remote: Option<RemoteAccess>,
+  /// The last disabled listener, on `runtime`. The next one waits for it to close.
+  remote_shutdown: Option<RemoteShutdown>,
   /// Mail accounts and their sync tasks, on `runtime`; present while running with mail accounts.
   mail: Option<Arc<MailRuntime>>,
 }
@@ -147,8 +152,13 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CoreError> {
 
 fn revoke_sessions(inner: &mut ServerInner) {
   if let Some(sessions) = inner.sessions.take() {
-    for session in sessions.iter() {
-      session.state.approvals.close();
+    for session in sessions
+      .write()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .drain(..)
+    {
+      session.state.approvals.retire();
+      session.tunnel.cancel();
     }
   }
 }
@@ -156,8 +166,9 @@ fn revoke_sessions(inner: &mut ServerInner) {
 fn clear_stale_runtime(inner: &mut ServerInner) {
   if inner.server_task.is_none() {
     revoke_sessions(inner);
-    if let Some(remote) = inner.remote.take() {
-      remote.stop().abort();
+    inner.stop_remote();
+    if let Some(shutdown) = inner.remote_shutdown.take() {
+      shutdown.into_task().abort();
     }
     inner.mail.take();
     inner.runtime.take();
@@ -167,11 +178,12 @@ fn clear_stale_runtime(inner: &mut ServerInner) {
 
 fn take_shutdown_parts(inner: &mut ServerInner) -> ShutdownParts {
   revoke_sessions(inner);
+  inner.stop_remote();
   ShutdownParts {
     runtime: inner.runtime.take(),
     shutdown_tx: inner.shutdown_tx.take(),
     server_task: inner.server_task.take(),
-    remote_task: inner.remote.take().map(RemoteAccess::stop),
+    remote_task: inner.remote_shutdown.take().map(RemoteShutdown::into_task),
     mail: inner.mail.take(),
   }
 }
@@ -249,9 +261,7 @@ async fn start_http_server(
         guard.shutdown_tx = None;
         guard.server_task = None;
         revoke_sessions(&mut guard);
-        if let Some(remote) = guard.remote.take() {
-          remote.stop();
-        }
+        guard.stop_remote();
       }
     }
   });
@@ -306,6 +316,7 @@ pub fn create_server(
       server_task: None,
       sessions: None,
       remote: None,
+      remote_shutdown: None,
       mail: None,
     })),
     lifecycle: Arc::new(Condvar::new()),
@@ -398,23 +409,14 @@ impl ServerHandle {
     let (sessions, audit_store) = {
       let inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
       let audit_store = inner.audit_store.clone();
-      let sessions: Arc<[BotSession]> = inner
-        .config
-        .bots
-        .iter()
-        .map(|bot| BotSession {
-          token: zeroize::Zeroizing::new(bot.bearer_token.clone()),
-          tunnel: Default::default(),
-          state: Arc::new(McpState::new(
-            bot,
-            &inner.config,
-            inner.provider.clone(),
-            inner.owner.clone(),
-            audit_store.clone(),
-            mail.as_ref(),
-          )),
-        })
-        .collect();
+      let sessions: Sessions = Arc::new(std::sync::RwLock::new(
+        inner
+          .config
+          .bots
+          .iter()
+          .map(|bot| inner.new_session(bot, mail.as_ref(), None))
+          .collect(),
+      ));
       (sessions, audit_store)
     };
     let router = http::router(Arc::clone(&sessions));
@@ -438,7 +440,7 @@ impl ServerHandle {
       inner.runtime = Some(runtime);
       inner.shutdown_tx = Some(shutdown_tx);
       inner.server_task = Some(server_task);
-      for session in sessions.iter() {
+      for session in sessions.read().map_err(|_| CoreError::StateUnavailable)?.iter() {
         session.state.approvals.activate();
       }
       inner.sessions = Some(sessions);
@@ -521,6 +523,7 @@ impl ServerHandle {
       return Err(CoreError::StateUnavailable);
     }
     let sessions = inner.sessions.as_deref().ok_or(CoreError::StateUnavailable)?;
+    let sessions = sessions.read().map_err(|_| CoreError::StateUnavailable)?;
     let session = sessions
       .iter()
       .find(|bot| bot.state.bot_id() == bot_id)
@@ -536,7 +539,15 @@ impl ServerHandle {
     }
     let runtime = inner.runtime.as_ref().ok_or(CoreError::StateUnavailable)?;
     let sessions = inner.sessions.as_deref().ok_or(CoreError::StateUnavailable)?;
-    inner.remote = Some(RemoteAccess::start(runtime.handle(), host, peers, sessions)?);
+    let remote = RemoteAccess::start(
+      runtime.handle(),
+      host,
+      peers,
+      &sessions.read().map_err(|_| CoreError::StateUnavailable)?[..],
+      inner.remote_shutdown.as_ref(),
+    )?;
+    inner.remote = Some(remote);
+    inner.remote_shutdown = None;
     Ok(())
   }
 
@@ -769,5 +780,63 @@ mod tests {
     let inner = handle.inner.lock().expect("lock inner");
     assert!(inner.runtime.is_none());
     assert_eq!(inner.phase, ServerPhase::Stopped);
+  }
+
+  #[test]
+  fn remote_restart_waits_for_every_retired_listener() {
+    let handle = create_server(test_config(), Box::new(StubProvider), None).expect("create_server");
+    let (release, released) = oneshot::channel::<()>();
+    let (close, mut closed) = oneshot::channel();
+    {
+      let mut inner = handle.inner.lock().expect("lock inner");
+      // Tasks on this runtime run only inside `block_on`, so no live listener is ever polled.
+      let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+      inner.remote_shutdown = Some(RemoteShutdown::held(runtime.handle(), async move {
+        let _ = released.await;
+        let _ = close.send(());
+      }));
+      inner.runtime = Some(runtime);
+      inner.sessions = Some(Sessions::default());
+      inner.phase = ServerPhase::Running;
+    }
+    let set_remote = |remote_enabled| {
+      handle.update_access(LiveAccess {
+        bots: vec![],
+        enabled_capabilities: vec![],
+        writable_mail: vec![],
+        sendable_mail: vec![],
+        remote_enabled,
+        host: None,
+        peers: vec![],
+      })
+    };
+    let unknown_bot = RemotePeer {
+      peer_key: String::new(),
+      bot_id: "missing".into(),
+    };
+
+    set_remote(false).expect("stay off");
+    assert!(handle.enable_remote(None, vec![unknown_bot]).is_err());
+    set_remote(true).expect("on through update_access");
+    set_remote(false).expect("off");
+    set_remote(false).expect("repeated off");
+    handle.enable_remote(None, vec![]).expect("on again");
+    set_remote(false).expect("off again");
+
+    {
+      let inner = handle.inner.lock().expect("lock inner");
+      let runtime = inner.runtime.as_ref().expect("runtime");
+      runtime.block_on(tokio::task::yield_now());
+      // Both later listeners were told to stop, so an ungated one would have finished by now.
+      let last = inner.remote_shutdown.as_ref().expect("retained shutdown");
+      assert!(!last.is_finished());
+    }
+
+    release.send(()).expect("release the first listener");
+    handle.stop().expect("stop");
+    assert!(closed.try_recv().is_ok(), "stop joins the whole chain");
   }
 }

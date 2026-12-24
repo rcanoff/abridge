@@ -53,6 +53,10 @@ final class SettingsStore {
         self.makeStorage = makeStorage
         tunnels = OpenAITunnelStore(settings: appSettings, bots: bots, server: serverStore)
         serverStore.tunnels = tunnels
+        serverStore.withdrawInvitation = { [weak self] in
+            guard let self, let request = self.bots.pairing else { return }
+            cancelRemotePairing(request)
+        }
         serverStore.approvals.resolveBot = { [weak self] id, tool in
             self?.botRequestingApproval(id: id, tool: tool)
         }
@@ -170,6 +174,7 @@ final class SettingsStore {
     func saveBots(_ profiles: [BotProfile]) async throws {
         do {
             try bots.replace(profiles)
+            cancelInvalidPairing()
             tunnels.profilesChanged()
         } catch let error as BotStoreError where error == .saveFailed || error == .unavailable {
             // A failed revocation must not leave the old key serving or restore it at next launch.
@@ -186,6 +191,7 @@ final class SettingsStore {
     func disableStaleAccess() async {
         appSettings.remoteAccessEnabled = false
         appSettings.mcpEnabled = false
+        cancelInvalidPairing()
         isPaused = false
         await serverStore.stopServer()
     }
@@ -205,6 +211,8 @@ final class SettingsStore {
     }
 
     private func startWithCurrentAccess(forceRestart: Bool) async {
+        cancelInvalidPairing()
+        if !appSettings.remoteAccessEnabled { tunnels.stopAll() }
         guard shouldRun else { return }
         if bots.loadError != nil {
             await disableStaleAccess()

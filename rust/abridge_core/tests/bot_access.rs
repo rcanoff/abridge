@@ -1,6 +1,8 @@
 //! Real HTTP requests against a shared listener. Only the Apple callback is a fixture.
 #[path = "bot_access/approvals.rs"]
 mod approvals;
+#[path = "bot_access/live.rs"]
+mod live;
 mod support;
 
 use abridge_core::{BotAccess, ProviderConfig, ServerConfig, create_server, list_bot_tools, validate_config};

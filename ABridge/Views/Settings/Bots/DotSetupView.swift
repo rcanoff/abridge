@@ -2,6 +2,13 @@ import SwiftUI
 
 enum DotSetupMode { case connect, replace, test }
 
+struct DotSetup: Equatable {
+    let botID: String
+    let mode: DotSetupMode
+    /// The server generation the form opened in. A stop or restart ends its setup attempt.
+    let generation: Int
+}
+
 struct DotSetupView: View {
     let context: BotContext
     let bot: BotProfile
@@ -11,6 +18,7 @@ struct DotSetupView: View {
     @State private var openedPlugins = false
     @State private var keyReplaced = false
     @State private var confirmingAccess = false
+    @State private var attempt: DotSetupAttempt?
     @Environment(\.colorScheme) private var scheme
 
     private var style: BotStyle {
@@ -50,13 +58,16 @@ struct DotSetupView: View {
     }
 
     var body: some View {
-        Group {
+        // A stable container: the reservation must survive moving between the steps.
+        ZStack {
             if let record, status == .online, !replacing {
                 if record.discovered || mode == .test { test } else { plugin(record.id) }
             } else {
                 credentials
             }
         }
+        .onAppear(perform: beginAttempt)
+        .onDisappear(perform: endAttempt)
         .onChange(of: record?.verifiedAt) { previous, current in
             if let current, current != previous, !replacing { finish() }
         }
@@ -77,9 +88,40 @@ struct DotSetupView: View {
     }
 
     private func startTunnel() {
-        guard prepared else { return }
-        context.workspace.tunnelSetup = .connect
+        // A form retired by a restart must not present itself again in the new generation.
+        guard prepared, context.activeSetup != nil else { return }
         tunnels.resume(bot.id)
+        guard record?.mode == .active else {
+            context.workspace.error = ("Couldn’t start the tunnel", TunnelSetupError.unavailable.localizedDescription)
+            return
+        }
+        context.workspace.tunnelSetup = DotSetup(
+            botID: bot.id, mode: .connect, generation: context.settings.serverStore.generation
+        )
+    }
+
+    private func beginAttempt() {
+        guard attempt == nil else { return }
+        do {
+            attempt = try tunnels.beginSetup(for: bot)
+        } catch {
+            context.workspace.error = ("Couldn’t start setup", error.localizedDescription)
+            finish()
+        }
+    }
+
+    private func endAttempt() {
+        if let attempt { tunnels.endSetup(attempt) }
+        attempt = nil
+    }
+
+    private func changeID() {
+        perform { try tunnels.disconnect(bot.id) }
+        guard record == nil, !tunnels.isRemoving(bot.id) else { return }
+        endAttempt()
+        waitingForPaste = false
+        keyReplaced = false
+        beginAttempt()
     }
 
     private var credentials: some View {
@@ -102,17 +144,12 @@ struct DotSetupView: View {
             credentialHint
         } footer: {
             later
-            if !context.settings.canConfigureAgent {
-                Button(context.settings.serverActionTitle + " server") { context.resume() }
-                    .buttonStyle(DotButtonStyle()).disabled(context.settings.serverStore.isStarting)
-            } else {
-                DotNext(title: running ? "Connecting…" : replacing ? "Reconnect" : "Start tunnel",
-                        symbol: replacing || running ? nil : "arrow.right")
-                {
-                    if sharedApps.isEmpty { startTunnel() } else { confirmingAccess = true }
-                }
-                .disabled(!prepared)
+            DotNext(title: running ? "Connecting…" : replacing ? "Reconnect" : "Start tunnel",
+                    symbol: replacing || running ? nil : "arrow.right")
+            {
+                if sharedApps.isEmpty { startTunnel() } else { confirmingAccess = true }
             }
+            .disabled(!prepared)
         }
     }
 
@@ -158,7 +195,7 @@ struct DotSetupView: View {
                 }
                 if record != nil, !replacing {
                     Text("·")
-                    Button("Change ID") { perform { try tunnels.disconnect(bot.id) } }
+                    Button("Change ID", action: changeID)
                 }
             }
             Spacer(minLength: 0)
@@ -258,9 +295,12 @@ struct DotSetupView: View {
     }
 
     private func finish() {
+        guard context.workspace.tunnelSetup?.botID == bot.id else { return }
         context.workspace.tunnelSetup = nil
     }
+}
 
+extension DotSetupView {
     private func openPlatform(key: Bool) {
         waitingForPaste = true
         open("https://platform.openai.com/settings/organization/" + (key ? "api-keys" : "tunnels"))
@@ -279,16 +319,21 @@ struct DotSetupView: View {
     }
 
     private func paste(key: Bool) {
+        guard let attempt, tunnels.isSettingUp(bot.id) else {
+            context.workspace.error = ("Setup was interrupted", "Choose Continue setup in Connections to try again.")
+            finish()
+            return
+        }
         perform {
             let board = NSPasteboard.general
             let revision = board.changeCount
             let value = board.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             if key {
-                try tunnels.saveKey(value, for: bot.id)
+                try tunnels.saveKey(value, attempt: attempt)
                 keyReplaced = true
                 if board.changeCount == revision { board.clearContents() }
             } else {
-                try tunnels.saveID(value, for: bot.id)
+                try tunnels.saveID(value, attempt: attempt)
             }
             waitingForPaste = false
         }

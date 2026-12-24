@@ -313,11 +313,11 @@ Its responsibilities include:
 
 | Section | Purpose |
 |-----|---------|
-| **Agents** | Add or select an agent. Its **Permissions** tab controls tools, calendars, reminder lists and mail access. **Access token** connects a client, and **Activity** shows that agent’s requests. |
-| **macOS Access** | Review and request access on this Mac. **Experimental features** shows Messages, Notes and remote access settings without granting an agent permission. |
+| **Agents** | Add or select an agent. Its **Permissions** tab controls tools, calendars, reminder lists and mail access. **Access token** connects a local client, **Connections** manages its one remote connection, and **Activity** shows that agent’s requests. |
+| **macOS Access** | Review and request access on this Mac. **Experimental features** shows Messages, Notes and remote access settings without granting an agent permission or turning on remote access. |
 | **Mail Accounts** | Connect iCloud, Gmail or custom IMAP/SMTP; edit identity, servers and credentials; check sync status; review per-agent access; remove accounts |
 | **All Activity** | Recent events across agents, diagnostics, success and failure filters, recording, copy and clear |
-| **MCP Server** | Server on/off, pause, port, endpoint, restart and remote access |
+| **MCP Server** | Server on/off, pause, port, endpoint, restart and **Allow remote access**, the one switch for all remote connections |
 | **General** | Launch at login, icon mode, update preferences and checks, access key storage and About |
 
 The application is not intended to browse, edit, or manage Apple data or mail directly.
@@ -333,7 +333,15 @@ Characteristics:
 - localhost only (`127.0.0.1`)
 - configurable port (default `3020`)
 - bearer token authentication
-- no remote access by default
+- no remote access by default; upgrading never turns it on
+
+Remote access is experimental and opt-in:
+
+- Each agent has at most one remote connection: a computer paired through Tailcat, or an OpenAI Tunnel for Dot. A paused connection still counts. The user disconnects it before setting up another.
+- Each computer or account needs its own agent and pairing. Grok Bots on one account share a computer, so they share one agent’s permissions. Duplicating an agent copies permissions, never its token or connection.
+- **Allow remote access** controls both connection types. Turning it off keeps each connection and its paused state, and does not affect local clients.
+- The user confirms the intended account and compares the fingerprint for each Tailcat pairing. ABridge never replaces a connection automatically.
+- If an agent has several connections from an earlier version, the upgrade keeps its valid Dot tunnel, or otherwise the first paired device, and removes the rest.
 
 The mail provider also connects out, to the IMAP and SMTP servers of each configured account, over TLS with certificate validation. Those connections do not make the MCP endpoint reachable from the network.
 

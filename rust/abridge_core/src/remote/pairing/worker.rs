@@ -1,15 +1,15 @@
-use std::{future::Future, num::NonZeroUsize, time::Duration};
+use std::{future::Future, num::NonZeroUsize, sync::Arc, time::Duration};
 
 use abridge_remote::{PAIR_HELLO, PAIR_PORT, PAIRED, SAVED, peer_id, read_line, write_line};
 use tailcat_rust::{Address, Admission, Server, ServerConfig, TcpBufferSize, UdpMode};
 use tokio::{
   io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader},
-  sync::oneshot,
+  sync::{oneshot, watch},
   time::{sleep, timeout},
 };
 use zeroize::Zeroizing;
 
-use super::{Phase, RemoteHost, Session};
+use super::{LiveGrants, Phase, RemoteHost, Session};
 
 const LIFETIME: Duration = Duration::from_secs(5 * 60);
 const STARTUP: Duration = Duration::from_secs(20);
@@ -19,7 +19,7 @@ const CONFIRMATION: Duration = Duration::from_secs(30);
 type Completion = oneshot::Sender<()>;
 
 impl Session {
-  pub(super) async fn listen(&self, host: RemoteHost, address: Address) {
+  pub(super) async fn listen(&self, host: RemoteHost, address: Address, grants: watch::Sender<Arc<LiveGrants>>) {
     // Keep ownership outside the cancellable future so every started actor is joined.
     let mut endpoint = None;
     let service = async {
@@ -46,7 +46,7 @@ impl Session {
       server.drain_tcp(IO_LIMIT).await.ok()?;
       Some(done)
     };
-    let done = self.supervise(LIFETIME, service).await;
+    let done = self.supervise(LIFETIME, grants.closed(), service).await;
     if let Some(server) = endpoint {
       let _ = server.close().await;
     }
@@ -55,14 +55,18 @@ impl Session {
     }
   }
 
+  /// `closed` resolves once the permanent listener stops admitting peers. Its address is then
+  /// useless, so this wins over an approval that is already queued.
   pub(super) async fn supervise(
     &self,
     lifetime: Duration,
+    closed: impl Future<Output = ()>,
     service: impl Future<Output = Option<Completion>>,
   ) -> Option<Completion> {
     let done = tokio::select! {
       biased;
       _ = self.stop.notified() => None,
+      _ = closed => None,
       _ = sleep(lifetime) => None,
       done = service => done,
     };

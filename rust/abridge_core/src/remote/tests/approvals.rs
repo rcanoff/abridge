@@ -7,6 +7,8 @@ use tokio::sync::mpsc;
 use tokio::time::timeout;
 
 const DELETE: &str = "contacts_delete_contact";
+/// Runs without asking. `Owner::call_provider` panics if it is ever reached.
+const LIST: &str = "contacts_list_groups";
 
 struct Owner {
   prompts: mpsc::UnboundedSender<Arc<ActionApproval>>,
@@ -45,9 +47,9 @@ fn paired(owner: Arc<Owner>) -> Arc<McpState> {
   let mut config = test_config();
   config.enabled_capabilities.push("contacts.delete".into());
   let bot = &mut config.bots[0];
-  bot.tool_names = vec![DELETE.into()];
+  bot.tool_names = vec![DELETE.into(), LIST.into()];
   bot.approvals = Some(BotApprovals {
-    tool_names: bot.tool_names.clone(),
+    tool_names: vec![DELETE.into()],
     ..Default::default()
   });
   let state = Arc::new(McpState::new(
@@ -73,6 +75,128 @@ fn paired(owner: Arc<Owner>) -> Arc<McpState> {
 
 fn request(id: i64) -> String {
   json!({"jsonrpc":"2.0","method":"tools/call","id":id,"params":{"name":DELETE,"arguments":{"contact_identifier":"private-target"}}}).to_string()
+}
+
+#[tokio::test]
+async fn retired_grant_or_failed_listener_cancels_the_waiting_approval() {
+  use crate::remote::admission;
+
+  let (tx, mut prompts) = mpsc::unbounded_channel();
+  let owner = Arc::new(Owner {
+    prompts: tx,
+    mutations: AtomicUsize::new(0),
+  });
+  let key = PeerKey::from_bytes([7; 32]).unwrap();
+  for revoked in [true, false] {
+    let (live, listener) = admission::channel(Grants::from([(key, paired(owner.clone()))]));
+    let mut tasks = tokio::task::JoinSet::new();
+    let (client, server) = duplex(16_384);
+    let mut client = BufReader::new(client);
+    listener.admit(key, server, &mut tasks);
+    write_line(client.get_mut(), request(7).as_bytes()).await.unwrap();
+    let ticket = timeout(Duration::from_secs(5), prompts.recv()).await.unwrap().unwrap();
+    assert!(ticket.is_live());
+    if revoked {
+      admission::publish(&live, Grants::new());
+    } else {
+      drop(listener);
+    }
+    // Synchronous: the serving task has not run since the grant was retired.
+    assert!(!ticket.is_live());
+    ticket.decide(true);
+    assert!(!ticket.begin_execution());
+    let stopped = timeout(Duration::from_secs(5), tasks.join_next())
+      .await
+      .unwrap()
+      .unwrap();
+    assert!(stopped.unwrap_err().is_cancelled());
+  }
+  assert_eq!(owner.mutations.load(Ordering::SeqCst), 0);
+}
+
+async fn replies(client: &mut BufReader<tokio::io::DuplexStream>) -> Vec<Value> {
+  timeout(Duration::from_secs(5), async {
+    let mut replies = Vec::new();
+    let mut bytes = Vec::new();
+    while read_line(client, &mut bytes, MAX_RESPONSE).await.unwrap() {
+      replies.push(serde_json::from_slice(&bytes).unwrap());
+    }
+    replies
+  })
+  .await
+  .unwrap()
+}
+
+#[tokio::test]
+async fn eof_behind_an_approval_answers_everything_without_new_provider_work() {
+  let (tx, mut prompts) = mpsc::unbounded_channel();
+  let owner = Arc::new(Owner {
+    prompts: tx,
+    mutations: AtomicUsize::new(0),
+  });
+  let (client, server) = duplex(16_384);
+  let mut client = BufReader::new(client);
+  let serving = tokio::spawn(transport::serve(server, paired(owner.clone())));
+  write_line(client.get_mut(), request(1).as_bytes()).await.unwrap();
+  let ticket = timeout(Duration::from_secs(5), prompts.recv()).await.unwrap().unwrap();
+  let read = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":LIST,"arguments":{}}});
+  let mut notification = read.clone();
+  notification.as_object_mut().unwrap().remove("id");
+  for line in [
+    read.to_string(),
+    notification.to_string(),
+    json!({"jsonrpc":"2.0","id":3,"method":"tools/list"}).to_string(),
+    request(4),
+    json!({"jsonrpc":"2.0","id":5,"method":"ping"}).to_string(),
+  ] {
+    write_line(client.get_mut(), line.as_bytes()).await.unwrap();
+  }
+  client.shutdown().await.unwrap();
+
+  let replies = replies(&mut client).await;
+  assert_eq!(
+    replies.iter().map(|reply| &reply["id"]).collect::<Vec<_>>(),
+    [1, 2, 3, 4, 5]
+  );
+  for index in [0, 1, 3] {
+    assert!(
+      replies[index].to_string().contains("approval_cancelled"),
+      "{}",
+      replies[index]
+    );
+  }
+  assert!(replies[2]["result"]["tools"].is_array());
+  assert!(replies[4]["result"].is_object());
+  ticket.decide(true);
+  assert!(!ticket.begin_execution());
+  serving.await.unwrap().unwrap();
+  assert!(prompts.try_recv().is_err());
+  assert_eq!(owner.mutations.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn retired_session_answers_by_id_instead_of_an_empty_frame() {
+  let (tx, _prompts) = mpsc::unbounded_channel();
+  let state = paired(Arc::new(Owner {
+    prompts: tx,
+    mutations: AtomicUsize::new(0),
+  }));
+  state.approvals.retire();
+  let (client, server) = duplex(16_384);
+  let mut client = BufReader::new(client);
+  let serving = tokio::spawn(transport::serve(server, state));
+  for line in [
+    request(1),
+    json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),
+  ] {
+    write_line(client.get_mut(), line.as_bytes()).await.unwrap();
+  }
+  client.shutdown().await.unwrap();
+  let replies = replies(&mut client).await;
+  assert_eq!(replies.iter().map(|reply| &reply["id"]).collect::<Vec<_>>(), [1, 2]);
+  assert!(replies[0].to_string().contains("approval_cancelled"));
+  assert_eq!(replies[1]["error"]["code"], -32004);
+  serving.await.unwrap().unwrap();
 }
 
 #[tokio::test]

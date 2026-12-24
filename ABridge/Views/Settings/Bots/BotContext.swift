@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum BotTab: String, CaseIterable {
-    case connection = "Connection"
+    case connection = "Connections"
     case permissions = "Permissions"
     case token = "Access token"
     case activity = "Activity"
@@ -27,7 +27,7 @@ final class BotWorkspace {
     var selectedID: String?
     var tab = BotTab.permissions
     var adding = false
-    var tunnelSetup: DotSetupMode?
+    var tunnelSetup: DotSetup?
     var dialog: BotDialog?
     var error: (title: String, message: String)?
     var showingDiagnostics = false
@@ -78,6 +78,44 @@ struct BotContext {
         profiles.first { $0.id == workspace.selectedID } ?? profiles.first
     }
 
+    /// The two opt-ins, whatever the local server state.
+    var remoteAllowed: Bool {
+        settings.appSettings.experimentalFeaturesEnabled && settings.appSettings.remoteAccessEnabled
+    }
+
+    var remoteReady: Bool {
+        remoteAllowed && settings.canConfigureAgent
+    }
+
+    /// Setup belongs to one agent and one server generation. A stop or restart ends the form for good;
+    /// the saved tunnel ID and key stay, so reopening setup continues from them.
+    var activeSetup: DotSetup? {
+        guard remoteReady, let setup = workspace.tunnelSetup, setup.generation == settings.serverStore.generation,
+              let bot = selected, bot.id == setup.botID, canOwnTunnel(bot) else { return nil }
+        return setup
+    }
+
+    private func canOwnTunnel(_ bot: BotProfile) -> Bool {
+        bot.token != nil && settings.bots.device(for: bot.id) == nil
+            && settings.bots.pairing?.bot.id != bot.id && !settings.tunnels.isRemoving(bot.id)
+    }
+
+    func canSetUpTunnel(_ mode: DotSetupMode, for bot: BotProfile) -> Bool {
+        guard remoteReady, canOwnTunnel(bot) else { return false }
+        let record = settings.tunnels.record(for: bot.id)
+        return switch mode {
+        case .connect: true
+        case .replace: record != nil && record?.mode != .draft
+        case .test: settings.tunnels.canOpen(bot.id)
+        }
+    }
+
+    func setUpTunnel(_ mode: DotSetupMode, for bot: BotProfile) {
+        guard selected?.id == bot.id, canSetUpTunnel(mode, for: bot) else { return }
+        workspace.tab = .connection
+        workspace.tunnelSetup = DotSetup(botID: bot.id, mode: mode, generation: settings.serverStore.generation)
+    }
+
     func addBot() {
         workspace.adding = true
         workspace.tunnelSetup = nil
@@ -97,15 +135,27 @@ struct BotContext {
         settings.selectedTab = .mail
     }
 
+    func openServer() {
+        dismiss()
+        settings.selectedTab = .mcp
+    }
+
+    func openMacAccess() {
+        dismiss()
+        settings.selectedTab = .permissions
+    }
+
     func dismiss() {
         workspace.dialog = nil
     }
 
-    func create(name: String, client: String, copying source: BotProfile?) async throws {
+    @discardableResult
+    func create(name: String, client: String, copying source: BotProfile?) async throws -> BotProfile {
         let bot = try BotStore.newProfile(name: name, client: client, copying: source)
         try await settings.saveBots(profiles + [bot])
         record(bot, event: source == nil ? "Agent created" : "Permissions copied", detail: "")
         choose(bot)
+        return bot
     }
 
     func save(_ bot: BotProfile, event: String) async throws {

@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use abridge_mail_net::{Credentials, ImapEndpoint, SmtpEndpoint, Timeouts};
 use abridge_mail_store::DatabaseKey;
@@ -68,8 +69,8 @@ pub(crate) struct AccountSettings {
   pub(crate) smtp: SmtpEndpoint,
   pub(crate) credentials: Credentials,
   pub(crate) timeouts: Timeouts,
-  pub(crate) allow_write: bool,
-  pub(crate) allow_send: bool,
+  allow_write: AtomicBool,
+  allow_send: AtomicBool,
   pub(crate) database_path: PathBuf,
   pub(crate) key: DatabaseKey,
 }
@@ -108,8 +109,8 @@ impl AccountSettings {
       smtp,
       credentials,
       timeouts: transport::default_timeouts(),
-      allow_write: config.allow_write,
-      allow_send: config.allow_send,
+      allow_write: AtomicBool::new(config.allow_write),
+      allow_send: AtomicBool::new(config.allow_send),
       key,
     })
   }
@@ -275,11 +276,17 @@ impl MailAccount {
   }
 
   pub(crate) fn allow_write(&self) -> bool {
-    self.settings.allow_write
+    self.settings.allow_write.load(Ordering::Acquire)
   }
 
   pub(crate) fn allow_send(&self) -> bool {
-    self.settings.allow_send
+    self.settings.allow_send.load(Ordering::Acquire)
+  }
+
+  /// Changes what a running account may do; every later guard check sees it.
+  pub(crate) fn set_write_access(&self, write: bool, send: bool) {
+    self.settings.allow_write.store(write, Ordering::Release);
+    self.settings.allow_send.store(send, Ordering::Release);
   }
 
   /// The account's status with its message and cached-body counts read now from the cache
@@ -304,7 +311,7 @@ impl MailAccount {
   }
 
   pub(crate) fn require_write(&self) -> MailResult<()> {
-    if self.settings.allow_write {
+    if self.allow_write() {
       Ok(())
     } else {
       Err(MailError::write_disabled(&self.settings.address))
@@ -312,7 +319,7 @@ impl MailAccount {
   }
 
   pub(crate) fn require_send(&self) -> MailResult<()> {
-    if self.settings.allow_send {
+    if self.allow_send() {
       Ok(())
     } else {
       Err(MailError::send_disabled(&self.settings.address))

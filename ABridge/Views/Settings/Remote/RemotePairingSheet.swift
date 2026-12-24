@@ -2,32 +2,25 @@ import SwiftUI
 
 struct RemotePairingSheet: View {
     let settings: SettingsStore
+    let bot: BotProfile
     @Environment(\.dismiss) private var dismiss
-    @State private var botID: String?
     @State private var name = ""
-    @State private var generation = 0
-    @State private var pairing: RemotePairing?
+    @State private var request: RemoteEnrollment?
     @State private var phase = Phase.starting
 
     private enum Phase: Equatable {
         case starting, inviting, comparing(String), approving, paired, failed(String)
     }
 
-    private var bot: BotProfile? {
-        settings.bots.profiles.first { $0.id == botID && $0.token != nil }
-    }
-
     private var deviceName: String {
         name.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var currentAccessEnabled: Bool {
-        settings.appSettings.experimentalFeaturesEnabled && settings.appSettings.remoteAccessEnabled
-            && settings.canConfigureAgent
-    }
-
+    /// The request still owns the reservation, on the same server run and the same agent credential.
     private var current: Bool {
-        currentAccessEnabled && settings.serverStore.generation == generation
+        guard let request else { return false }
+        return settings.bots.pairing === request && settings.remoteGeneration == request.generation
+            && settings.bots.profiles.contains(request.bot)
     }
 
     var body: some View {
@@ -38,8 +31,8 @@ struct RemotePairingSheet: View {
                 Label(message, systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.red).textSelection(.enabled)
             case .paired:
-                Label("\(deviceName) is paired", systemImage: "checkmark.circle.fill").font(.headline)
-                if !currentAccessEnabled {
+                Label("\(deviceName) is paired with \(bot.name)", systemImage: "checkmark.circle.fill").font(.headline)
+                if settings.remoteGeneration == nil {
                     Text("Resume the server and enable Remote Access to connect. No new invitation is needed.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
@@ -53,9 +46,10 @@ struct RemotePairingSheet: View {
                 deviceFields
                 Divider()
                 if case let .comparing(key) = phase {
-                    Text("Compare this fingerprint with the one shown by Grok Bot or your connector.")
+                    Text("Compare this fingerprint with the one shown on the computer you want to pair.")
                     Text(verbatim: String(key.prefix(16))).font(.title2.monospaced().bold())
-                    Text("Approve only if all 16 characters match. Otherwise, reject the request.")
+                    Text("Approve only if all 16 characters match. Otherwise, reject the request. "
+                        + "Each Grok account’s computer has its own fingerprint.")
                         .font(.callout).foregroundStyle(.secondary)
                 } else {
                     invitation
@@ -81,17 +75,11 @@ struct RemotePairingSheet: View {
             }
             GridRow {
                 Text("Agent")
-                Picker("Agent", selection: $botID) {
-                    Text("Choose an agent").tag(nil as String?)
-                    ForEach(settings.bots.profiles) { profile in
-                        if profile.token != nil { Text(profile.name).tag(profile.id) }
-                    }
-                }
-                .labelsHidden()
+                Text(bot.name).textSelection(.enabled)
             }
         }
         Text("This device gets the agent’s current and future permissions. "
-            + "For Grok Bot, all Grok Bots on your account share those permissions.")
+            + "For Grok Bot, all Grok Bots on the paired account share those permissions.")
             .font(.callout).foregroundStyle(.secondary)
         if !deviceName.isEmpty, !RemoteAccess.validName(deviceName) {
             Text("Use up to 48 characters on one line.").font(.callout).foregroundStyle(.red)
@@ -126,7 +114,7 @@ struct RemotePairingSheet: View {
                 Button("Reject", action: cancel).keyboardShortcut(.cancelAction)
                 Button("Approve") { approve(key) }
                     .buttonStyle(.borderedProminent)
-                    .disabled(!current || bot == nil || !RemoteAccess.validName(deviceName))
+                    .disabled(!current || !RemoteAccess.validName(deviceName))
             case .starting, .inviting:
                 ProgressView().controlSize(.small)
                 Text(phase == .starting ? "Preparing invitation…" : "Waiting for device…")
@@ -138,28 +126,23 @@ struct RemotePairingSheet: View {
     }
 
     private func pair() async {
-        generation = settings.serverStore.generation
-        guard await settings.serverStore.remoteStatus() == .ready, current, !Task.isCancelled else {
-            phase = .failed("Remote access isn’t ready. Check the server status.")
-            return
-        }
+        guard !Task.isCancelled else { return }
         do {
-            let session = try await settings.beginRemotePairing()
+            let enrollment = try await settings.beginRemotePairing(for: bot)
             guard !Task.isCancelled else {
-                session.cancel()
+                settings.cancelRemotePairing(enrollment)
                 return
             }
-            pairing = session
+            request = enrollment
         } catch {
             phase = .failed(error.localizedDescription)
             return
         }
-        // Approval takes ownership of the handle. Otherwise even a late start must be cancelled on dismissal.
-        defer { pairing?.cancel() }
-        while let pairing, !Task.isCancelled {
-            let snapshot = pairing.snapshot()
-            guard current, !snapshot.failed else {
-                phase = .failed("Pairing expired or was interrupted.")
+        // Approval takes ownership of the request. Otherwise even a late start must be cancelled on dismissal.
+        defer { release() }
+        while let request, !Task.isCancelled {
+            guard current, let snapshot = request.session?.snapshot(), !snapshot.failed else {
+                phase = .failed("Pairing expired or was interrupted. Choose Pair Device again for a new invitation.")
                 return
             }
             if let key = snapshot.peerKey {
@@ -172,27 +155,33 @@ struct RemotePairingSheet: View {
     }
 
     private func currentInvitation() -> String? {
-        guard current, let snapshot = pairing?.snapshot(), !snapshot.failed, snapshot.peerKey == nil else { return nil }
+        guard current, let snapshot = request?.session?.snapshot(), !snapshot.failed, snapshot.peerKey == nil
+        else { return nil }
         return snapshot.invitation
     }
 
+    private func release() {
+        guard let request else { return }
+        self.request = nil
+        settings.cancelRemotePairing(request)
+    }
+
     private func cancel() {
-        pairing?.cancel()
-        pairing = nil
+        release()
         dismiss()
     }
 
     private func approve(_ key: String) {
-        guard current, let pairing, let bot, !deviceName.isEmpty else { return }
+        guard current, let request, RemoteAccess.validName(deviceName) else { return }
         let name = deviceName
-        self.pairing = nil
+        self.request = nil
         phase = .approving
         Task {
             do {
-                try await settings.approveRemotePairing(pairing, peerKey: key, bot: bot, name: name)
+                try await settings.approveRemotePairing(request, peerKey: key, name: name)
                 phase = .paired
             } catch {
-                pairing.cancel()
+                settings.cancelRemotePairing(request)
                 phase = .failed(error.localizedDescription)
             }
         }
