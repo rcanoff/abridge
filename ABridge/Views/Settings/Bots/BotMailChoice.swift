@@ -16,11 +16,15 @@ struct BotMailChoice {
         didSet { choosingCustom = false }
     }
 
+    /// Survives the access shortcuts, so it can name unselected actions until the grant is saved.
+    var asking: Set<String>
+
     /// Choosing Custom opens the panel without changing a single checkbox.
     private var choosingCustom = false
 
-    init(tools: Set<String> = []) {
+    init(tools: Set<String> = [], asking: Set<String> = []) {
         self.tools = tools.intersection(Self.fullIDs)
+        self.asking = asking.intersection(tools).intersection(Self.actions.map(\.id))
     }
 
     var needsTool: Bool {
@@ -31,7 +35,7 @@ struct BotMailChoice {
         get {
             if choosingCustom { return .custom }
             if tools.isEmpty { return .off }
-            if tools == Self.fullIDs { return .full }
+            if tools == Self.fullIDs { return asking.isEmpty ? .full : .custom }
             return tools == Self.readIDs ? .read : .custom
         }
         set {

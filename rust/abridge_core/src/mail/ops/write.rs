@@ -126,6 +126,20 @@ fn unconfirmed() -> MailError {
 }
 
 impl MailAccount {
+  pub(super) fn flag_source<'a>(
+    &self,
+    detail: &'a abridge_mail_store::MessageDetail,
+    source: Option<Source<'_>>,
+  ) -> Option<&'a Location> {
+    match source {
+      Some(source) => detail
+        .locations
+        .iter()
+        .find(|l| !l.flags.deleted && source.matches(self, detail.id, l)),
+      None => super::locate::primary_location(detail).ok(),
+    }
+  }
+
   /// Gmail shares flags across labels. Other servers can have a different prior state in each mailbox.
   pub(crate) fn set_flags(
     self: &Arc<Self>,
@@ -133,6 +147,7 @@ impl MailAccount {
     write: FlagWrite,
     source: Option<Source<'_>>,
     dry_run: bool,
+    scope: Option<super::approval::CheckedBatch<'_>>,
   ) -> MailResult<Vec<ItemOutcome>> {
     self.require_write()?;
     if write == FlagWrite::default() {
@@ -142,6 +157,9 @@ impl MailAccount {
       ));
     }
     let (mut results, _guards) = guarded(self, message_ids);
+    if let Some(check) = scope {
+      check.scope.recheck(self)?;
+    }
     let mut groups = Groups::new();
     let gmail = self.is_gmail();
     let mut mirrors = Vec::new();
@@ -156,13 +174,10 @@ impl MailAccount {
           continue;
         }
       };
-      let primary = match source {
-        Some(source) => detail
-          .locations
-          .iter()
-          .find(|l| !l.flags.deleted && source.matches(self, id, l)),
-        None => super::locate::primary_location(&detail).ok(),
-      };
+      if let Some(check) = scope {
+        check.scope.check_message(&detail)?;
+      }
+      let primary = self.flag_source(&detail, source);
       let Some(primary) = primary else {
         item.error = Some(source_changed());
         continue;
@@ -177,7 +192,7 @@ impl MailAccount {
     }
     for group in groups.into_values().flatten() {
       group.execute(self, &mut results, unconfirmed, async |session, group, results| {
-        self.flags_at(session, group, write, dry_run, results).await
+        self.flags_at(session, group, write, dry_run, results, scope).await
       });
     }
     if !dry_run && !mirrors.is_empty() {
@@ -205,6 +220,7 @@ impl MailAccount {
     write: FlagWrite,
     dry_run: bool,
     results: &mut Outcomes,
+    scope: Option<super::approval::CheckedBatch<'_>>,
   ) -> MailResult<()> {
     let mut current = group.live(session, results).await?;
     let generation = group.location.uidvalidity.ok_or_else(source_changed)?;
@@ -259,6 +275,9 @@ impl MailAccount {
         (None, None) => continue,
       };
       let (add, remove): (&[Flag], &[Flag]) = if adding { (flags, &[]) } else { (&[], flags) };
+      if let Some(check) = scope {
+        check.execution.start()?;
+      }
       group.writing = UidSet::from_uids(pending.keys().copied());
       let updates = session.store_flags(&group.writing, add, remove).await;
       group.writing = UidSet::new();

@@ -8,6 +8,13 @@ pub struct ProviderConfig {
   pub enabled: bool,
 }
 
+/// An additional restriction, never a source of tool or account access.
+#[derive(Clone, Default, uniffi::Record)]
+pub struct BotApprovals {
+  pub tool_names: Vec<String>,
+  pub mail_account_tools: std::collections::HashMap<String, Vec<String>>,
+}
+
 /// An exact grant for one credential. Absent EventKit scopes mean all; mail always requires an explicit grant.
 #[derive(Clone, uniffi::Record)]
 pub struct BotAccess {
@@ -21,6 +28,8 @@ pub struct BotAccess {
   /// Sending text only needs Messages and Automation. File staging also needs the Attachments folder.
   #[uniffi(default = false)]
   pub can_send_message_files: bool,
+  #[uniffi(default = None)]
+  pub approvals: Option<BotApprovals>,
 }
 
 impl std::fmt::Debug for BotAccess {

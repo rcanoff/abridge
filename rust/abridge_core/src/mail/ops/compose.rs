@@ -62,17 +62,25 @@ pub(super) async fn require_live_uid(session: &mut Session, uid: u32) -> MailRes
   }
 }
 
+use super::draft_review::{DraftReview, fetch_draft};
+
 impl MailAccount {
   /// Appends a composed draft (`Purpose::Draft` bytes) to Drafts.
-  pub(crate) fn save_draft(self: &Arc<Self>, message: &[u8]) -> MailResult<SavedMessage> {
+  pub(crate) fn save_draft(
+    self: &Arc<Self>,
+    message: &[u8],
+    approval: Option<&(super::approval::Destination, crate::approval::Execution)>,
+  ) -> MailResult<SavedMessage> {
     self.require_write()?;
     self.block_on(async {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
-      let drafts = self.role_mailbox(session, MailboxRole::Drafts).await?;
+      let expected = approval.map(|(target, _)| target);
+      let execution = approval.map(|(_, execution)| execution);
+      let drafts = self.role_mailbox(session, MailboxRole::Drafts, expected, execution).await?;
       require_drafts_role(session, &drafts.path).await?;
       let (saved, _) = self
-        .file_message(session, &drafts, message, &[Flag::Seen, Flag::Draft], false)
+        .file_message(session, &drafts, message, super::filing::Filing::Draft(execution))
         .await?;
       if let Some(id) = saved.message_id {
         self
@@ -88,30 +96,56 @@ impl MailAccount {
   }
 
   /// Removes a draft from Drafts.
-  pub(crate) fn delete_draft(self: &Arc<Self>, message_id: i64) -> MailResult<()> {
+  pub(crate) fn delete_draft(
+    self: &Arc<Self>,
+    message_id: i64,
+    review: Option<crate::approval::Review<'_>>,
+  ) -> MailResult<()> {
     self.require_write()?;
+    let approval = DraftReview::request(self, message_id, false, review)?;
     let _draft = self.guard_message(message_id)?;
     let detail = self.message_detail(message_id)?;
     let location = draft_location(&detail)?;
     self.block_on(async {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
-      select_draft(session, location).await?;
-      self.remove_draft(session, location.mailbox_id, location.uid).await
+      if let Some(approval) = &approval {
+        let raw = fetch_draft(session, location).await?;
+        approval.check(self, location, &raw)?;
+      } else {
+        select_draft(session, location).await?;
+      }
+      self
+        .remove_draft(session, location.mailbox_id, location.uid, approval.as_ref())
+        .await
     })
   }
 
   /// Expunges a draft (UIDPLUS), else moves it to Trash, else marks it deleted; then updates the cache.
-  pub(super) async fn remove_draft(&self, session: &mut Session, mailbox_id: i64, uid: u32) -> MailResult<()> {
+  pub(super) async fn remove_draft(
+    &self,
+    session: &mut Session,
+    mailbox_id: i64,
+    uid: u32,
+    approval: Option<&DraftReview>,
+  ) -> MailResult<()> {
     require_live_uid(session, uid).await?;
+    let removal = super::draft_review::Removal::current(self, session)?;
+    if let Some(approval) = approval {
+      approval.verify_removal(&removal, session).await?;
+      approval.commit()?;
+    }
     let uids = UidSet::single(uid);
     let net = |error: MailNetError| MailError::net_write(&error);
-    if session.capabilities().uidplus() {
-      session.expunge_messages(&uids).await.map_err(net)?;
-    } else if let Some(trash) = self.read(|store| store.mailbox_by_role(MailboxRole::Trash))? {
-      session.move_messages(&uids, &trash.path).await.map_err(net)?;
-    } else {
-      session.store_flags(&uids, &[Flag::Deleted], &[]).await.map_err(net)?;
+    use super::draft_review::Removal;
+    match removal {
+      Removal::Expunge => session.expunge_messages(&uids).await.map_err(net)?,
+      Removal::Move(trash) => {
+        session.move_messages(&uids, trash.path()).await.map_err(net)?;
+      }
+      Removal::Mark => {
+        session.store_flags(&uids, &[Flag::Deleted], &[]).await.map_err(net)?;
+      }
     }
     let gmail = self.is_gmail();
     self

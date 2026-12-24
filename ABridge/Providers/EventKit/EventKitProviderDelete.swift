@@ -30,6 +30,7 @@ extension EventKitProvider {
             }
 
             let calendarItemIdentifier = reminder.calendarItemIdentifier
+            try review?.inspect(reminder: reminder)
             try store.removeReminder(reminder, commit: true)
 
             let payload = try EventKitSerialization.jsonString(from: [

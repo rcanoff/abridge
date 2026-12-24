@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use abridge_mail_store::{LocationMove, Mailbox, MailboxRole, SyncDelta};
 
+use super::approval::{CheckedBatch, Destination};
 use super::locate::primary_location;
 use super::write::groups::{Group, Groups};
 use super::write::{ItemOutcome, Outcomes, Source, Undo, copy_identifier, guarded, ordered, source_changed};
@@ -13,7 +14,62 @@ use crate::mail::account::MailAccount;
 use crate::mail::error::{MailError, MailResult};
 use crate::mail::transport::Session;
 
+struct MovePlan<'a> {
+  target: Option<&'a Mailbox>,
+  source: Option<Source<'a>>,
+  archive: bool,
+  dry_run: bool,
+  scope: Option<CheckedBatch<'a>>,
+}
+
 impl MailAccount {
+  pub(super) fn move_source<'a>(
+    &self,
+    detail: &'a abridge_mail_store::MessageDetail,
+    source: Option<Source<'_>>,
+    archive: bool,
+  ) -> Option<&'a abridge_mail_store::Location> {
+    let mut live = detail.locations.iter().filter(|l| !l.flags.deleted);
+    if archive {
+      live
+        .find(|l| l.mailbox_role == Some(MailboxRole::Inbox))
+        .filter(|l| source.is_none_or(|s| s.matches(self, detail.id, l)))
+    } else if let Some(source) = source {
+      let mut matches = live.filter(|l| source.matches(self, detail.id, l));
+      matches.next().filter(|_| matches.next().is_none())
+    } else if self.is_gmail() {
+      live.min_by_key(|l| {
+        (
+          l.mailbox_role != Some(MailboxRole::Inbox),
+          l.mailbox_role == Some(MailboxRole::AllMail),
+        )
+      })
+    } else {
+      primary_location(detail).ok()
+    }
+  }
+
+  pub(crate) fn move_destination(&self, destination: &str, source: Option<Source<'_>>) -> MailResult<Option<Mailbox>> {
+    let restoring = source.is_some_and(|source| source.copies.is_some());
+    if !restoring && self.is_gmail() && destination.trim().eq_ignore_ascii_case("archive") {
+      return self
+        .read(|store| store.mailbox_by_role(MailboxRole::AllMail))?
+        .map(Some)
+        .ok_or_else(|| {
+          MailError::new(
+            "mailbox_not_found",
+            "this Gmail account lists no All Mail mailbox yet; try again after the next sync. Nothing was changed",
+          )
+        });
+    }
+    // An old path must not resolve to a different mailbox by role or case folding.
+    Ok(
+      self
+        .resolve_mailbox(destination)?
+        .filter(|target| !restoring || target.path == destination),
+    )
+  }
+
   pub(crate) fn move_messages(
     self: &Arc<Self>,
     message_ids: &[i64],
@@ -21,6 +77,7 @@ impl MailAccount {
     source: Option<Source<'_>>,
     create: bool,
     dry_run: bool,
+    scope: Option<CheckedBatch<'_>>,
   ) -> MailResult<Vec<ItemOutcome>> {
     self.require_write()?;
     let (results, guards) = guarded(self, message_ids);
@@ -28,28 +85,17 @@ impl MailAccount {
       return Ok(ordered(message_ids, results));
     }
     let restoring = source.is_some_and(|source| source.copies.is_some());
-    let archive = !restoring && self.is_gmail() && destination.trim().eq_ignore_ascii_case("archive");
-    let target = if archive {
-      Some(
-        self
-          .read(|store| store.mailbox_by_role(MailboxRole::AllMail))?
-          .ok_or_else(|| {
-            MailError::new(
-              "mailbox_not_found",
-              "this Gmail account lists no All Mail mailbox yet; try again after the next sync. Nothing was changed",
-            )
-          })?,
-      )
-    } else if restoring {
-      // An old path must not resolve to a different mailbox by role or case folding.
-      self
-        .resolve_mailbox(destination)?
-        .filter(|target| target.path == destination)
-    } else if create && !dry_run {
-      Some(self.ensure_mailbox(destination)?)
-    } else {
-      self.resolve_mailbox(destination)?
-    };
+    if let Some(check) = scope {
+      check.scope.recheck(self)?;
+    }
+    let expected = scope.and_then(|check| check.scope.destination.as_ref());
+    let mut target = self.move_destination(destination, source)?;
+    if let Some(expected) = expected {
+      expected.check_choice(target.as_ref())?;
+    }
+    if target.is_none() && create && !dry_run && !restoring {
+      target = Some(self.ensure_mailbox(destination, scope)?);
+    }
     if target.is_none() {
       if !create || restoring {
         let known: Vec<_> = self
@@ -66,21 +112,38 @@ impl MailAccount {
         ));
       }
     }
-    let archive = archive
-      || (self.is_gmail()
-        && source.is_none_or(|source| source.copies.is_none())
-        && target
-          .as_ref()
-          .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::AllMail)));
-    self.move_into(message_ids, results, target.as_ref(), source, archive, dry_run)
+    let archive = self.is_gmail()
+      && !restoring
+      && target
+        .as_ref()
+        .is_some_and(|mailbox| mailbox.role == Some(MailboxRole::AllMail));
+    self.move_into(
+      message_ids,
+      results,
+      MovePlan {
+        target: target.as_ref(),
+        source,
+        archive,
+        dry_run,
+        scope,
+      },
+    )
   }
 
   /// Moves to the account's Trash role, not a similarly named folder.
-  pub(crate) fn trash_messages(self: &Arc<Self>, message_ids: &[i64], dry_run: bool) -> MailResult<Vec<ItemOutcome>> {
+  pub(crate) fn trash_messages(
+    self: &Arc<Self>,
+    message_ids: &[i64],
+    dry_run: bool,
+    scope: Option<CheckedBatch<'_>>,
+  ) -> MailResult<Vec<ItemOutcome>> {
     self.require_write()?;
     let (results, guards) = guarded(self, message_ids);
     if guards.is_empty() {
       return Ok(ordered(message_ids, results));
+    }
+    if let Some(check) = scope {
+      check.scope.recheck(self)?;
     }
     let trash = self
       .read(|store| store.mailbox_by_role(MailboxRole::Trash))?
@@ -90,18 +153,35 @@ impl MailAccount {
           "this account has no Trash mailbox; move the messages to another mailbox instead. Nothing was changed",
         )
       })?;
-    self.move_into(message_ids, results, Some(&trash), None, false, dry_run)
+    if let Some(expected) = scope.and_then(|check| check.scope.destination.as_ref()) {
+      expected.check_choice(Some(&trash))?;
+    }
+    self.move_into(
+      message_ids,
+      results,
+      MovePlan {
+        target: Some(&trash),
+        source: None,
+        archive: false,
+        dry_run,
+        scope,
+      },
+    )
   }
 
   fn move_into(
     self: &Arc<Self>,
     message_ids: &[i64],
     mut results: Outcomes,
-    target: Option<&Mailbox>,
-    source: Option<Source<'_>>,
-    archive: bool,
-    dry_run: bool,
+    plan: MovePlan<'_>,
   ) -> MailResult<Vec<ItemOutcome>> {
+    let MovePlan {
+      target,
+      source,
+      archive,
+      dry_run,
+      scope,
+    } = plan;
     let mut groups = Groups::new();
     for (&id, item) in &mut results {
       if item.error.is_some() {
@@ -114,27 +194,14 @@ impl MailAccount {
           continue;
         }
       };
+      if let Some(check) = scope {
+        check.scope.check_message(&detail)?;
+      }
       let mut live = detail.locations.iter().filter(|l| !l.flags.deleted);
-      let location = if archive {
-        // Archiving on Gmail removes INBOX even though the message is already in All Mail.
-        let Some(inbox) = live.find(|l| l.mailbox_role == Some(MailboxRole::Inbox)) else {
-          continue;
-        };
-        Some(inbox).filter(|l| source.is_none_or(|source| source.matches(self, id, l)))
-      } else if let Some(source) = source {
-        let mut matches = live.clone().filter(|l| source.matches(self, id, l));
-        matches.next().filter(|_| matches.next().is_none())
-      } else if self.is_gmail() {
-        // Prefer a real label over the All Mail view when putting a message back.
-        live.clone().min_by_key(|l| {
-          (
-            l.mailbox_role != Some(MailboxRole::Inbox),
-            l.mailbox_role == Some(MailboxRole::AllMail),
-          )
-        })
-      } else {
-        primary_location(&detail).ok()
-      };
+      if archive && !live.clone().any(|l| l.mailbox_role == Some(MailboxRole::Inbox)) {
+        continue;
+      }
+      let location = self.move_source(&detail, source, archive);
       let Some(location) = location else {
         item.error = Some(source_changed());
         continue;
@@ -152,7 +219,7 @@ impl MailAccount {
     }
     for group in groups.into_values().flatten() {
       group.execute(self, &mut results, unconfirmed, async |session, group, results| {
-        self.move_group(session, group, target, dry_run, results).await
+        self.move_group(session, group, target, dry_run, results, scope).await
       });
     }
     Ok(ordered(message_ids, results))
@@ -165,6 +232,7 @@ impl MailAccount {
     target: Option<&Mailbox>,
     dry_run: bool,
     results: &mut Outcomes,
+    scope: Option<CheckedBatch<'_>>,
   ) -> MailResult<()> {
     group.live(session, results).await?;
     if dry_run || group.uids.is_empty() {
@@ -177,6 +245,10 @@ impl MailAccount {
     }
     let destination = target.ok_or_else(unconfirmed)?;
     let drops_labels = self.is_gmail() && matches!(destination.role, Some(MailboxRole::Trash | MailboxRole::Junk));
+    if let Some(check) = scope {
+      Destination::existing(destination).check_live(session).await?;
+      check.execution.start()?;
+    }
     group.writing = group.set();
     let outcome = session.move_messages(&group.writing, &destination.path).await;
     group.writing = Default::default();

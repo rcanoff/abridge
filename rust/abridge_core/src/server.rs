@@ -37,6 +37,7 @@ pub struct ServerHandle {
 struct ServerInner {
   config: ServerConfig,
   provider: Arc<dyn ProviderBridge>,
+  owner: Option<Arc<dyn crate::ApprovalBridge>>,
   audit_store: Arc<UsageAuditStore>,
   status: ServerStatus,
   phase: ServerPhase,
@@ -144,9 +145,17 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CoreError> {
     })
 }
 
+fn revoke_sessions(inner: &mut ServerInner) {
+  if let Some(sessions) = inner.sessions.take() {
+    for session in sessions.iter() {
+      session.state.approvals.close();
+    }
+  }
+}
+
 fn clear_stale_runtime(inner: &mut ServerInner) {
   if inner.server_task.is_none() {
-    inner.sessions.take();
+    revoke_sessions(inner);
     if let Some(remote) = inner.remote.take() {
       remote.stop().abort();
     }
@@ -157,7 +166,7 @@ fn clear_stale_runtime(inner: &mut ServerInner) {
 }
 
 fn take_shutdown_parts(inner: &mut ServerInner) -> ShutdownParts {
-  inner.sessions.take();
+  revoke_sessions(inner);
   ShutdownParts {
     runtime: inner.runtime.take(),
     shutdown_tx: inner.shutdown_tx.take(),
@@ -239,7 +248,7 @@ async fn start_http_server(
         guard.status = stopped_status_with_error(&guard.config, error.to_string());
         guard.shutdown_tx = None;
         guard.server_task = None;
-        guard.sessions.take();
+        revoke_sessions(&mut guard);
         if let Some(remote) = guard.remote.take() {
           remote.stop();
         }
@@ -273,7 +282,11 @@ fn wait_for_start_completion(inner: &Arc<Mutex<ServerInner>>, lifecycle: &Arc<Co
   Ok(())
 }
 
-pub fn create_server(config: ServerConfig, provider: Box<dyn ProviderBridge>) -> Result<Arc<ServerHandle>, CoreError> {
+pub fn create_server(
+  config: ServerConfig,
+  provider: Box<dyn ProviderBridge>,
+  owner: Option<Arc<dyn crate::ApprovalBridge>>,
+) -> Result<Arc<ServerHandle>, CoreError> {
   validate_config(&config)?;
 
   let audit_store = Arc::new(UsageAuditStore::new());
@@ -283,6 +296,7 @@ pub fn create_server(config: ServerConfig, provider: Box<dyn ProviderBridge>) ->
       status: initial_status(&config),
       config,
       provider: Arc::from(provider),
+      owner,
       audit_store: audit_store.clone(),
       phase: ServerPhase::Stopped,
       start_generation: 0,
@@ -395,6 +409,7 @@ impl ServerHandle {
             bot,
             &inner.config,
             inner.provider.clone(),
+            inner.owner.clone(),
             audit_store.clone(),
             mail.as_ref(),
           )),
@@ -423,6 +438,9 @@ impl ServerHandle {
       inner.runtime = Some(runtime);
       inner.shutdown_tx = Some(shutdown_tx);
       inner.server_task = Some(server_task);
+      for session in sessions.iter() {
+        session.state.approvals.activate();
+      }
       inner.sessions = Some(sessions);
       inner.mail = mail;
       inner.phase = ServerPhase::Running;
@@ -457,6 +475,7 @@ impl ServerHandle {
         ServerPhase::Stopping => return Ok(()),
         ServerPhase::Running => {
           inner.phase = ServerPhase::Stopping;
+          revoke_sessions(&mut inner);
           (false, true)
         }
       }
@@ -742,7 +761,7 @@ mod tests {
 
   #[test]
   fn stop_clears_stale_runtime_when_already_stopped() {
-    let handle = create_server(test_config(), Box::new(StubProvider)).expect("create_server");
+    let handle = create_server(test_config(), Box::new(StubProvider), None).expect("create_server");
     inject_stale_runtime_after_serve_failure(&handle);
 
     handle.stop().expect("stop on stale stopped server");

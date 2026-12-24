@@ -126,6 +126,7 @@ pub(super) fn export_messages(
   runtime: &MailRuntime,
   arguments: &Value,
   provider: &dyn ProviderBridge,
+  review: Option<crate::approval::Review<'_>>,
 ) -> MailResult<Value> {
   let mut options = Options::read(arguments)?;
   let selection = resolve_selection(runtime, arguments, SELECTION_CAP, options.order)?;
@@ -173,12 +174,44 @@ pub(super) fn export_messages(
   }
   // One message per printed part, so each message's start page is known; more parts than that would be slow.
   options.page_numbers = options.format == Format::Pdf && options.combine && items.len() <= PAGED_MAX;
+  let planned = if let Some(review) =
+    review.filter(|r| items.iter().any(|item| r.for_account(item.account.identifier())))
+  {
+    let plan = export_dest::plan(options.destination.as_deref(), &options.title)?;
+    let messages = items
+      .iter()
+      .map(|item| {
+        let mut preview = crate::mail::ops::approval::message_preview(&item.account, &item.detail);
+        preview["address"] = json!(item.account.address());
+        preview
+      })
+      .collect::<Vec<_>>();
+    review.present(json!({"destination":plan.path,"messages":messages,"format":match options.format {Format::Pdf=>"PDF",Format::Eml=>"EML"},
+      "include_attachments":options.include_attachments,"remote_images":options.remote_images,"zip":options.zip, "combine":options.combine}))?;
+    for item in &items {
+      let now = item
+        .account
+        .readable_message(item.detail.id)
+        .map_err(|_| crate::approval::Refusal::Changed)?;
+      if now.envelope != item.detail.envelope
+        || now.locations != item.detail.locations
+        || now.locations.iter().any(|location| location.uidvalidity.is_none())
+      {
+        return Err(crate::approval::Refusal::Changed.into());
+      }
+    }
+    review.commit()?;
+    Some(plan)
+  } else {
+    None
+  };
   let accounts = selection.groups.iter().map(|(account, _)| account.identifier());
   let destination = export_dest::create(
     options.destination.as_deref(),
     &options.title,
     accounts,
     options.include_attachments,
+    planned,
   )?;
   let mut run = Run::new(&destination, &options, provider, items.len());
   for window in items.chunks(super::export_run::WINDOW) {

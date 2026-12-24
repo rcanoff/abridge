@@ -118,6 +118,10 @@ struct MailLaunchAccounts {
             updated.mailAccountTools = bot.mailAccountTools.filter { available.contains($0.key) }
             let remaining = Set(updated.mailAccountTools.values.joined())
             updated.toolNames.removeAll { $0.hasPrefix("mail_") && !remaining.contains($0) }
+            if var approvals = updated.approvals {
+                approvals.mailAccountTools = approvals.mailAccountTools.filter { available.contains($0.key) }
+                updated.approvals = approvals.toolNames.isEmpty && approvals.mailAccountTools.isEmpty ? nil : approvals
+            }
             return updated
         }
     }

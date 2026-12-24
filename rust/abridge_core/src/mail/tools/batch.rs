@@ -6,6 +6,9 @@
 use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
+use crate::approval::{Refusal, Review};
+use crate::mail::ops::approval::{BatchScope, CheckedBatch, Destination};
+use abridge_mail_store::MailboxRole;
 use serde_json::{Map, Value, json};
 
 use super::args::{self, invalid};
@@ -37,7 +40,11 @@ impl Action<'_> {
 }
 
 /// Sets `read` and/or `flagged`.
-pub(super) fn update_messages(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
+pub(super) fn update_messages(
+  runtime: &MailRuntime,
+  arguments: &Value,
+  review: Option<Review<'_>>,
+) -> MailResult<Value> {
   let write = FlagWrite {
     seen: args::boolean(arguments, "read"),
     flagged: args::boolean(arguments, "flagged"),
@@ -45,11 +52,11 @@ pub(super) fn update_messages(runtime: &MailRuntime, arguments: &Value) -> MailR
   if write.seen.is_none() && write.flagged.is_none() {
     return Err(invalid("pass read and/or flagged; nothing was changed"));
   }
-  run(runtime, arguments, Action::Update(write))
+  run(runtime, arguments, Action::Update(write), review)
 }
 
 /// Moves to a mailbox path or role word, creating the path with `create_mailbox`.
-pub(super) fn move_messages(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
+pub(super) fn move_messages(runtime: &MailRuntime, arguments: &Value, review: Option<Review<'_>>) -> MailResult<Value> {
   let mailbox = arguments
     .get("mailbox")
     .and_then(Value::as_str)
@@ -58,19 +65,23 @@ pub(super) fn move_messages(runtime: &MailRuntime, arguments: &Value) -> MailRes
       invalid("pass mailbox: a path from mail_list_mailboxes or a role word such as archive; nothing was changed")
     })?;
   let create = args::boolean(arguments, "create_mailbox").unwrap_or(false);
-  run(runtime, arguments, Action::Move { mailbox, create })
+  run(runtime, arguments, Action::Move { mailbox, create }, review)
 }
 
 /// Moves to Trash; nothing is deleted permanently.
-pub(super) fn delete_messages(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
-  let mut answer = run(runtime, arguments, Action::Delete)?;
+pub(super) fn delete_messages(
+  runtime: &MailRuntime,
+  arguments: &Value,
+  review: Option<Review<'_>>,
+) -> MailResult<Value> {
+  let mut answer = run(runtime, arguments, Action::Delete, review)?;
   if let Some(map) = answer.as_object_mut() {
     map.insert("deletion".to_owned(), json!("trash"));
   }
   Ok(answer)
 }
 
-fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResult<Value> {
+fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>, review: Option<Review<'_>>) -> MailResult<Value> {
   let selection = resolve_selection(runtime, arguments, SELECTION_CAP, SelectionOrder::Newest)?;
   let search = arguments.get("search").filter(|search| !search.is_null());
   let by_search = search.is_some();
@@ -117,6 +128,11 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
       path,
       copies: copies.as_ref(),
     });
+  if action == Action::Delete && (source.is_some() || copies.is_some()) {
+    return Err(invalid(
+      "source_mailbox and source_copies are for updates and moves only; nothing was changed",
+    ));
+  }
   if let Some(copies) = &copies
     && (source.is_none() || copies.is_empty() || by_search || arguments.get("thread_identifiers").is_some())
   {
@@ -124,6 +140,16 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
       "pass source_copies unchanged with the undo message_identifiers and source_mailbox; nothing was changed",
     ));
   }
+  let review = review.filter(|review| {
+    !dry_run
+      && selection
+        .groups
+        .iter()
+        .any(|(account, rows)| !rows.is_empty() && review.for_account(account.identifier()))
+  });
+  let scopes = review
+    .map(|review| review_selection(review, &selection, action, source))
+    .transpose()?;
   let before = (by_search || dry_run).then(|| batch_report::before(&selection));
   let archive = if copies.is_some() {
     None
@@ -134,8 +160,12 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
   let mut done = Vec::new();
   let mut unchanged = Vec::new();
   let mut failed: Vec<(String, MailError)> = Vec::new();
-  for (account, rows) in &selection.groups {
-    match write(account, rows, action, source, dry_run) {
+  for (index, (account, rows)) in selection.groups.iter().enumerate() {
+    let scope = scopes.as_ref().map(|(scopes, execution)| CheckedBatch {
+      scope: &scopes[index],
+      execution,
+    });
+    match write(account, rows, action, source, dry_run, scope) {
       Ok(outcomes) => {
         for outcome in outcomes {
           let identifier = message_identifier(account, outcome.message_id);
@@ -222,17 +252,67 @@ fn run(runtime: &MailRuntime, arguments: &Value, action: Action<'_>) -> MailResu
   Ok(Value::Object(answer))
 }
 
+fn review_selection(
+  review: Review<'_>,
+  selection: &super::selection::Selection,
+  action: Action<'_>,
+  source: Option<Source<'_>>,
+) -> MailResult<(Vec<BatchScope>, crate::approval::Execution)> {
+  let mut scopes = Vec::with_capacity(selection.groups.len());
+  let mut accounts = Vec::with_capacity(selection.groups.len());
+  for (account, rows) in &selection.groups {
+    let destination = match action {
+      Action::Update(_) => None,
+      Action::Delete => Some(Destination::existing(
+        &account
+          .read(|store| store.mailbox_by_role(MailboxRole::Trash))?
+          .ok_or(Refusal::Changed)?,
+      )),
+      Action::Move { mailbox, create } => {
+        let target = account.move_destination(mailbox, source)?;
+        Some(match target {
+          Some(target) => Destination::existing(&target),
+          None if create && source.is_none_or(|s| s.copies.is_none()) => Destination::new(mailbox.trim(), None),
+          None => return Err(Refusal::Changed.into()),
+        })
+      }
+    };
+    let (scope, display) = BatchScope::capture(account, rows, destination, source)?;
+    scopes.push(scope);
+    accounts.push(display);
+  }
+  let mut display = json!({"accounts":accounts});
+  if let Some(source) = source {
+    display["source_mailbox"] = json!(source.path);
+  }
+  if let Action::Update(flags) = action {
+    if let Some(seen) = flags.seen {
+      display["read"] = json!(seen);
+    }
+    if let Some(flagged) = flags.flagged {
+      display["flagged"] = json!(flagged);
+    }
+  }
+  review.present(display)?;
+  // Never rerun the selector. Check every group before the first change, then again under its guards.
+  for (scope, (account, _)) in scopes.iter().zip(&selection.groups) {
+    scope.recheck(account)?;
+  }
+  Ok((scopes, review.execution()?))
+}
+
 fn write(
   account: &Arc<MailAccount>,
   rows: &[i64],
   action: Action<'_>,
   source: Option<Source<'_>>,
   dry_run: bool,
+  scope: Option<CheckedBatch<'_>>,
 ) -> MailResult<Vec<ItemOutcome>> {
   match action {
-    Action::Update(flags) => account.set_flags(rows, flags, source, dry_run),
-    Action::Move { mailbox, create } => account.move_messages(rows, mailbox, source, create, dry_run),
-    Action::Delete => account.trash_messages(rows, dry_run),
+    Action::Update(flags) => account.set_flags(rows, flags, source, dry_run, scope),
+    Action::Move { mailbox, create } => account.move_messages(rows, mailbox, source, create, dry_run, scope),
+    Action::Delete => account.trash_messages(rows, dry_run, scope),
   }
 }
 

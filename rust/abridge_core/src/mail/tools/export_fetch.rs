@@ -33,18 +33,31 @@ fn too_large(max_bytes: usize) -> MailError {
 impl MailAccount {
   /// The raw source of each of `ids` (at most `max_bytes` each), in the order given; a message that could not be
   /// fetched carries its error.
-  pub(crate) fn fetch_raw_many(self: &Arc<Self>, ids: &[i64], max_bytes: usize) -> Vec<(i64, MailResult<Vec<u8>>)> {
+  pub(crate) fn fetch_raw_many(
+    self: &Arc<Self>,
+    ids: &[i64],
+    max_bytes: usize,
+    selected: Option<&[super::export_messages::Item]>,
+  ) -> Vec<(i64, MailResult<Vec<u8>>)> {
     let mut results: HashMap<i64, MailResult<Vec<u8>>> = HashMap::new();
     let mut groups: Vec<Vec<Target>> = Vec::new();
-    for &id in ids {
-      let target = self.message_detail(id).and_then(|detail| {
-        let location = primary_location(&detail)?.clone();
+    for (index, &id) in ids.iter().enumerate() {
+      let target = (|| {
+        let cached;
+        let detail = match selected {
+          Some(items) => &items[index].detail,
+          None => {
+            cached = self.message_detail(id)?;
+            &cached
+          }
+        };
+        let location = primary_location(detail)?.clone();
         Ok(Target {
           id,
           location,
           size: detail.size.unwrap_or(0),
         })
-      });
+      })();
       match target {
         Err(error) => {
           results.insert(id, Err(error));
@@ -52,10 +65,10 @@ impl MailAccount {
         Ok(target) if usize::try_from(target.size).unwrap_or(usize::MAX) > max_bytes => {
           results.insert(id, Err(too_large(max_bytes)));
         }
-        Ok(target) => match groups
-          .iter_mut()
-          .find(|group| group[0].location.mailbox_path == target.location.mailbox_path)
-        {
+        Ok(target) => match groups.iter_mut().find(|group| {
+          group[0].location.mailbox_id == target.location.mailbox_id
+            && group[0].location.uidvalidity == target.location.uidvalidity
+        }) {
           Some(group) => group.push(target),
           None => groups.push(vec![target]),
         },

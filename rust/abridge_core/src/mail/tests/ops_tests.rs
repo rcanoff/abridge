@@ -34,6 +34,7 @@ fn flag_writes_reach_server_then_cache() {
       },
       None,
       false,
+      None,
     )
     .unwrap();
   assert_eq!(outcomes.len(), 1);
@@ -53,6 +54,7 @@ fn flag_writes_reach_server_then_cache() {
       },
       None,
       false,
+      None,
     )
     .unwrap();
   assert_eq!(unread[0].changes.len(), 1);
@@ -64,7 +66,10 @@ fn flag_writes_reach_server_then_cache() {
 fn moves_keep_the_identifier() {
   let h = synced();
   let row = h.row(MailboxRole::Inbox, 1).unwrap();
-  let moved = h.account.move_messages(&[row], "archive", None, false, false).unwrap();
+  let moved = h
+    .account
+    .move_messages(&[row], "archive", None, false, false, None)
+    .unwrap();
   assert_eq!(moved[0].changes.len(), 1);
   assert!(h.server.uids("INBOX").is_empty());
   assert_eq!(h.server.uids("Archive"), vec![1]);
@@ -73,17 +78,20 @@ fn moves_keep_the_identifier() {
   assert_eq!(detail.locations[0].mailbox_role, Some(MailboxRole::Archive));
   assert_eq!(h.row(MailboxRole::Archive, 1), Some(row));
 
-  let again = h.account.move_messages(&[row], "Archive", None, false, false).unwrap();
+  let again = h
+    .account
+    .move_messages(&[row], "Archive", None, false, false, None)
+    .unwrap();
   assert!(again[0].changes.is_empty() && again[0].error.is_none());
 
-  let trashed = h.account.trash_messages(&[row], false).unwrap();
+  let trashed = h.account.trash_messages(&[row], false, None).unwrap();
   assert_eq!(trashed[0].changes.len(), 1);
   assert_eq!(h.server.uids("Trash"), vec![1]);
   assert_eq!(h.row(MailboxRole::Trash, 1), Some(row));
 
   let missing = h
     .account
-    .move_messages(&[row], "Nowhere", None, false, false)
+    .move_messages(&[row], "Nowhere", None, false, false, None)
     .unwrap_err();
   assert_eq!(missing.code, "mailbox_not_found");
 }
@@ -95,7 +103,7 @@ fn drafts_are_saved_sent_and_filed() {
   let draft = format!(
     "Message-ID: <d1@example.com>\r\nDate: 15 Nov 2026 10:00:00 +0000\r\nFrom: {JORDAN}\r\nTo: {RILEY}\r\nBcc: Jordan Park <jpark@example.com>\r\nSubject: Friday\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nFriday works for me.\r\n"
   );
-  let saved = h.account.save_draft(draft.as_bytes()).unwrap();
+  let saved = h.account.save_draft(draft.as_bytes(), None).unwrap();
   let draft_row = saved.message_id.unwrap();
   assert_eq!(saved.mailbox_path, "Drafts");
   assert_eq!(h.server.uids("Drafts"), vec![1]);
@@ -105,7 +113,7 @@ fn drafts_are_saved_sent_and_filed() {
   assert!(cached.flags.draft);
   assert!(cached.body.unwrap().markdown.contains("Friday works"));
 
-  let (sent, _) = h.account.send_draft(draft_row).unwrap();
+  let (sent, _) = h.account.send_draft(draft_row, None).unwrap();
   assert_eq!(sent.accepted.len(), 2);
   assert_eq!(sent.draft_removed, Some(Ok(())));
   assert!(matches!(sent.sent_copy, Filed::Appended(_)));
@@ -137,22 +145,25 @@ fn writes_respect_account_permissions() {
   ));
   assert_eq!(
     locked
-      .set_flags(&[1], FlagWrite::default(), None, false)
+      .set_flags(&[1], FlagWrite::default(), None, false, None)
       .unwrap_err()
       .code,
     "account_write_disabled"
   );
   assert_eq!(
-    locked.trash_messages(&[1], false).unwrap_err().code,
+    locked.trash_messages(&[1], false, None).unwrap_err().code,
     "account_write_disabled"
   );
   assert_eq!(
-    locked.trash_messages(&[1], true).unwrap_err().code,
+    locked.trash_messages(&[1], true, None).unwrap_err().code,
     "account_write_disabled"
   );
-  assert_eq!(locked.save_draft(b"x").unwrap_err().code, "account_write_disabled");
   assert_eq!(
-    locked.send_message(b"x", &[]).unwrap_err().code,
+    locked.save_draft(b"x", None).unwrap_err().code,
+    "account_write_disabled"
+  );
+  assert_eq!(
+    locked.send_message(b"x", &[], None).unwrap_err().code,
     "account_send_disabled"
   );
   assert_eq!(h.server.connections_logged_in(), 0);

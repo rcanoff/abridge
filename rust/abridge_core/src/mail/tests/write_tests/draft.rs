@@ -194,7 +194,7 @@ fn cancelled_submission_stays_uncertain_after_restart() {
     .1
     .parse()
     .unwrap();
-  assert_eq!(reopened.send_draft(row).unwrap_err().code, "send_unconfirmed");
+  assert_eq!(reopened.send_draft(row, None).unwrap_err().code, "send_unconfirmed");
   assert_eq!(env.server.state().sent.len(), 1);
 }
 

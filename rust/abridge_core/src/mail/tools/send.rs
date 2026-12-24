@@ -14,11 +14,23 @@ use crate::mail::ops::send::{Filed, SendOutcome};
 use crate::mail::runtime::MailRuntime;
 
 /// Composes and sends a message, then files its copy in Sent.
-pub(super) fn send_message(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
+pub(super) fn send_message(
+  runtime: &MailRuntime,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> MailResult<Value> {
   let prepared = compose::prepare(runtime, arguments, Purpose::Send)?;
   let account = &prepared.account;
   let composed = &prepared.composed;
-  let outcome = account.send_message(&composed.bytes, &composed.recipients)?;
+  let destination = prepared.review(review, abridge_mail_store::MailboxRole::Sent)?;
+  if let Some((_, execution)) = &destination {
+    execution.start()?;
+  }
+  let outcome = account.send_message(
+    &composed.bytes,
+    &composed.recipients,
+    destination.as_ref().map(|(target, _)| target),
+  )?;
   let recipients = Recipients {
     from: std::slice::from_ref(&prepared.from),
     to: &prepared.to,
@@ -30,10 +42,14 @@ pub(super) fn send_message(runtime: &MailRuntime, arguments: &Value) -> MailResu
 }
 
 /// Sends a saved draft exactly as saved, files it in Sent, and removes it from Drafts.
-pub(super) fn send_draft(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
+pub(super) fn send_draft(
+  runtime: &MailRuntime,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> MailResult<Value> {
   let text = args::required_string(arguments, "message_identifier")?;
   let (account, row) = ident::resolve(runtime, IdKind::Message, text)?;
-  let (outcome, envelope) = account.send_draft(row)?;
+  let (outcome, envelope) = account.send_draft(row, review)?;
   let (from, to, cc, bcc) = (
     content_addresses(&envelope.from),
     content_addresses(&envelope.to),

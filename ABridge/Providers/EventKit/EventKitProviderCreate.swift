@@ -34,6 +34,7 @@ extension EventKitProvider {
 
             let reminder = store.makeReminder()
             try applyCreateArguments(arguments, to: reminder, calendar: calendar)
+            try review?.inspect(["destination": EventKitSerialization.calendarJSONObject(from: calendar)])
             try store.saveReminder(reminder, commit: true)
 
             let payload = try EventKitSerialization.jsonString(

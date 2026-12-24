@@ -23,7 +23,7 @@ fn accounts() -> (Env, Env, Arc<MailRuntime>) {
 }
 
 fn call(mail: &MailRuntime, operation: &str, arguments: Value) -> Result<Value, MailError> {
-  crate::mail::tools::call(mail, operation, &arguments, &NoProvider, false).map(|output| output.payload)
+  crate::mail::tools::call(mail, operation, &arguments, &NoProvider, false, None).map(|output| output.payload)
 }
 
 #[test]

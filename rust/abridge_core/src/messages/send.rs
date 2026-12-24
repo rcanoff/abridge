@@ -7,8 +7,10 @@
 //! every error says whether anything was sent. Files are copied into `~/Library/Messages/Attachments/abridge/` first,
 //! where Messages can read them.
 
+use crate::approval::{Refusal, Review};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -60,7 +62,20 @@ impl Request {
   }
 }
 
-pub(crate) fn send_message(path: &Path, arguments: &Value, ctx: &Context<'_>) -> Result<Value, MessagesError> {
+fn describe(target: &Target, names: &Names) -> Result<Value, MessagesError> {
+  match target {
+    Target::To { handle, service } => Ok(json!({"handle":handle,"service":service})),
+    Target::Chat(chat) if !chat.participants.is_empty() => Ok(shape::chat_header(chat, names)),
+    Target::Chat(_) => Err(Refusal::Changed.into()),
+  }
+}
+
+pub(super) fn send_message(
+  path: &Path,
+  arguments: &Value,
+  ctx: &Context<'_>,
+  review: Option<Review<'_>>,
+) -> Result<Value, MessagesError> {
   let chat_identifier = args::optional_string(arguments, "chat_identifier")?;
   let chat_name = args::optional_string(arguments, "chat_name")?;
   let to = args::optional_string(arguments, "to")?;
@@ -79,33 +94,75 @@ pub(crate) fn send_message(path: &Path, arguments: &Value, ctx: &Context<'_>) ->
     return Err(nothing_sent("pass exactly one of chat_identifier, chat_name, or to"));
   }
   let recipient = to.map(recipient).transpose()?;
-  let mut names = ctx.names();
-  let _guard = SENDS.lock().unwrap_or_else(|err| err.into_inner());
-  let (target, baseline) = store::with_snapshot(path, |conn| {
-    names.bind_handles(conn, arguments)?;
-    let target = match recipient {
-      Some(handle) => {
-        if names.ambiguous_local(&handle) {
-          // Use the same candidate response as a lookup by number, before staging or dispatch.
-          query::chats_by_name(conn, &handle, &names)?;
+  let resolve = |recipient: Option<String>, mut names: Names| {
+    store::with_snapshot(path, |conn| {
+      names.bind_handles(conn, arguments)?;
+      let target = match recipient {
+        Some(handle) => {
+          if names.ambiguous_local(&handle) {
+            // Use the same candidate response as a lookup by number, before staging or dispatch.
+            query::chats_by_name(conn, &handle, &names)?;
+          }
+          Target::To { handle, service }
         }
-        Target::To { handle, service }
-      }
-      None => {
-        let set = resolve_chat(conn, arguments, &names, true)?.ok_or_else(chat_not_found)?;
-        Target::Chat(pick_chat(set, requested_service, chat_name.is_some())?)
-      }
-    };
-    let baseline: i64 = conn.query_row("SELECT COALESCE(MAX(ROWID), 0) FROM message", [], |row| row.get(0))?;
-    Ok((target, baseline))
-  })
-  .map_err(before_send)?;
+        None => {
+          let set = resolve_chat(conn, arguments, &names, true)?.ok_or_else(chat_not_found)?;
+          Target::Chat(pick_chat(set, requested_service, chat_name.is_some())?)
+        }
+      };
+      let baseline: i64 = conn.query_row("SELECT COALESCE(MAX(ROWID), 0) FROM message", [], |row| row.get(0))?;
+      Ok((target, baseline, names))
+    })
+    .map_err(before_send)
+  };
+  let approved = if let Some(review) = review {
+    let (target, _, names) = resolve(recipient.clone(), ctx.names())?;
+    let destination = describe(&target, &names)?;
+    let identities = files
+      .iter()
+      .map(|file| fingerprint(file, std::io::sink()))
+      .collect::<Result<Vec<_>, _>>()?;
+    let attachments: Vec<_> = files
+      .iter()
+      .zip(&identities)
+      .map(|(file, identity)| {
+        json!({
+          "path":file, "bytes":identity.bytes, "resolved_path":identity.path,
+        })
+      })
+      .collect();
+    review.present(json!({"recipient":destination,"text":text,"files":attachments}))?;
+    Some((destination, identities))
+  } else {
+    None
+  };
+  let names = ctx.names();
+  let _guard = SENDS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+  let execution = review.map(Review::execution).transpose()?;
+  let (target, baseline, names) = resolve(recipient, names).map_err(|error| {
+    if approved.is_some() {
+      Refusal::Changed.into()
+    } else {
+      error
+    }
+  })?;
+  if let Some((destination, _)) = &approved
+    && describe(&target, &names)? != *destination
+  {
+    return Err(Refusal::Changed.into());
+  }
   let request = Request {
     target,
     text,
-    files: stage_files(path, &files)?,
+    files: stage_files(
+      path,
+      &files,
+      execution
+        .as_ref()
+        .zip(approved.as_ref().map(|(_, files)| files.as_slice())),
+    )?,
   };
-  let script_request = match &request.target {
+  let mut script_request = match &request.target {
     Target::Chat(chat) => json!({
       "chat_guid": chat.guid, "text": request.text, "files": request.files, "service": Value::Null
     }),
@@ -113,8 +170,25 @@ pub(crate) fn send_message(path: &Path, arguments: &Value, ctx: &Context<'_>) ->
       "to": handle, "service": service, "text": request.text, "files": request.files
     }),
   };
+  if review.is_some() {
+    script_request["expected_handles"] = match &request.target {
+      Target::Chat(chat) => json!(chat.participants),
+      Target::To { handle, .. } => json!([handle]),
+    };
+  }
   let parts = request.parts();
-  match osascript::run(&script_request)? {
+  let outcome = osascript::run(&script_request);
+  // Only a definitive refusal before dispatch can release these copies. Messages may still be reading
+  // them after a timeout, a partial send, or any other uncertain outcome.
+  if osascript::refused_before_dispatch(&outcome) {
+    for file in &request.files {
+      let _ = std::fs::remove_file(file);
+      if let Some(dir) = Path::new(file).parent() {
+        let _ = std::fs::remove_dir(dir);
+      }
+    }
+  }
+  match outcome? {
     ScriptOutcome::Accepted { .. } => confirm(path, &request, baseline, parts, &names).map_err(|not| not.error),
     ScriptOutcome::TimedOut => confirm(path, &request, baseline, parts, &names).map_err(|not| {
       // The permission-prompt explanation fits only a send that left no trace in the store.
@@ -283,39 +357,104 @@ fn nothing_sent(message: impl Into<String>) -> MessagesError {
   MessagesError::invalid(format!("{}; nothing was sent", message.into()))
 }
 
+#[derive(PartialEq)]
+pub(super) struct FileIdentity {
+  path: PathBuf,
+  bytes: u64,
+  digest: [u8; 32],
+}
+
+// Hash exactly the bytes copied. Reopening by path after comparison would allow a substitution.
+fn fingerprint(source: &Path, mut output: impl std::io::Write) -> Result<FileIdentity, MessagesError> {
+  let path = source.canonicalize().map_err(|_| Refusal::Changed)?;
+  if path.to_str().is_none() {
+    return Err(Refusal::Changed.into());
+  }
+  let mut input = crate::private_dir::open_regular(&path).map_err(|_| Refusal::Changed)?;
+  let mut hash = Sha256::new();
+  let mut bytes = 0;
+  let mut buffer = [0; 32 * 1024];
+  loop {
+    let len = input.read(&mut buffer).map_err(|_| Refusal::Changed)?;
+    if len == 0 {
+      break;
+    }
+    bytes += len as u64;
+    if bytes > MAX_FILE_BYTES {
+      return Err(Refusal::Changed.into());
+    }
+    hash.update(&buffer[..len]);
+    output.write_all(&buffer[..len]).map_err(|_| staging_failed())?;
+  }
+  Ok(FileIdentity {
+    path,
+    bytes,
+    digest: hash.finalize().into(),
+  })
+}
+
 /// Copies each file into its own new folder under `<home>/Library/Messages/Attachments/abridge/`. The copies stay:
 /// Messages reads them after the script returns. If any copy fails, nothing is sent and the folders made for this
 /// call are removed.
-pub(crate) fn stage_files(store_path: &Path, files: &[PathBuf]) -> Result<Vec<String>, MessagesError> {
+pub(super) fn stage_files(
+  store_path: &Path,
+  files: &[PathBuf],
+  approved: Option<(&crate::approval::Execution, &[FileIdentity])>,
+) -> Result<Vec<String>, MessagesError> {
   if files.is_empty() {
+    if let Some((review, _)) = approved {
+      review.start()?;
+    }
     return Ok(Vec::new());
   }
   let home = store::home_of(store_path).ok_or_else(staging_failed)?;
   let root = home.join("Library/Messages/Attachments/abridge");
   let mut made: Vec<PathBuf> = Vec::with_capacity(files.len());
-  let mut staged = Vec::with_capacity(files.len());
-  for file in files {
-    match stage_one(&root, file, &mut made) {
-      Ok(destination) => staged.push(destination),
-      Err(error) => {
-        for dir in &made {
-          let _ = std::fs::remove_dir_all(dir);
-        }
-        return Err(error);
-      }
+  let result = (|| {
+    let mut staged = Vec::with_capacity(files.len());
+    for (index, file) in files.iter().enumerate() {
+      let expected = approved.map(|(_, files)| &files[index]);
+      staged.push(stage_one(&root, file, &mut made, expected)?);
+    }
+    if let Some((review, _)) = approved {
+      review.start()?;
+    }
+    Ok(staged)
+  })();
+  if result.is_err() {
+    for dir in made {
+      let _ = std::fs::remove_dir_all(dir);
     }
   }
-  Ok(staged)
+  result
 }
 
-fn stage_one(root: &Path, file: &Path, made: &mut Vec<PathBuf>) -> Result<String, MessagesError> {
+fn stage_one(
+  root: &Path,
+  file: &Path,
+  made: &mut Vec<PathBuf>,
+  expected: Option<&FileIdentity>,
+) -> Result<String, MessagesError> {
   let name = file.file_name().ok_or_else(staging_failed)?;
   let dir = root.join(unique_folder());
   std::fs::create_dir_all(&dir).map_err(|_| staging_failed())?;
   made.push(dir.clone());
   let destination = dir.join(name);
-  std::fs::copy(file, &destination).map_err(|_| staging_failed())?;
-  Ok(destination.to_string_lossy().into_owned())
+  if let Some(expected) = expected {
+    use std::os::unix::fs::OpenOptionsExt;
+    let output = std::fs::OpenOptions::new()
+      .write(true)
+      .create_new(true)
+      .mode(0o600)
+      .open(&destination)
+      .map_err(|_| staging_failed())?;
+    if fingerprint(file, output)? != *expected {
+      return Err(Refusal::Changed.into());
+    }
+  } else {
+    std::fs::copy(file, &destination).map_err(|_| staging_failed())?;
+  }
+  destination.into_os_string().into_string().map_err(|_| staging_failed())
 }
 
 /// An error before the script ran: nothing was sent. Errors that already say so pass through.

@@ -3,7 +3,8 @@ import Foundation
 /// Synchronous FFI entry point from Rust background threads. EventKit types are `@MainActor`;
 /// this type is `Sendable` because it stores only a main-actor factory closure and hops to the
 /// main thread before touching EventKit.
-final class AppleProviderBridge: ProviderBridge, Sendable {
+final class AppleProviderBridge: ProviderBridge, ApprovalBridge, Sendable {
+    private let approvals: ActionApprovalCenter?
     private let makeEventKitProvider: @MainActor @Sendable () -> EventKitProvider
     private let makeContactsProvider: @MainActor @Sendable () -> ContactsProvider
     /// Not MainActor: MapKit handle waits off-main; a full `main.sync` hop deadlocks MapKit network APIs.
@@ -16,6 +17,7 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
     private let makeWebKitProvider: @Sendable () -> WebKitProvider
 
     init(
+        approvals: ActionApprovalCenter? = nil,
         makeEventKitProvider: @escaping @MainActor @Sendable () -> EventKitProvider = {
             LiveEventKitEnvironment.sharedProvider
         },
@@ -35,6 +37,7 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
             LiveWebKitEnvironment.sharedProvider
         }
     ) {
+        self.approvals = approvals
         self.makeEventKitProvider = makeEventKitProvider
         self.makeContactsProvider = makeContactsProvider
         self.makeMapKitProvider = makeMapKitProvider
@@ -76,6 +79,68 @@ final class AppleProviderBridge: ProviderBridge, Sendable {
     /// Test seam: inject the WebKit provider.
     convenience init(webKitProvider: WebKitProvider) {
         self.init(makeWebKitProvider: { webKitProvider })
+    }
+
+    func requestApproval(ticket: ActionApproval, previewJson: String) {
+        guard let approvals else { return ticket.decide(allow: false) }
+        Task { @MainActor in approvals.submit(ticket, previewJSON: previewJson) }
+    }
+
+    private enum Preparation {
+        case invalid(ProviderResponse)
+        case pending(NativeActionReview)
+    }
+
+    func callWithApproval(request: ProviderRequest, ticket: ActionApproval) -> ProviderResponse {
+        guard let approvals, !Thread.isMainThread, ticket.isPending() else {
+            ticket.decide(allow: false)
+            return ticket.failure()
+        }
+        let preparation = Self.performOnMainActor {
+            self.prepare(request, ticket: ticket, approvals: approvals)
+        }
+        switch preparation {
+        case let .invalid(error): return error
+        case let .pending(review):
+            // Only the Rust blocking worker waits. Main stays free for reads, settings and revocation.
+            guard ticket.waitForDecision() else { return ticket.failure() }
+            return Self.performOnMainActor {
+                guard let response = review.execute(ifAuthorized: {
+                    approvals.authorize(ticket) && ticket.beginExecution()
+                }) else {
+                    ticket.targetChanged()
+                    return ticket.failure()
+                }
+                return response
+            }
+        }
+    }
+
+    @MainActor
+    private func prepare(_ request: ProviderRequest, ticket: ActionApproval,
+                         approvals: ActionApprovalCenter) -> Preparation
+    {
+        guard approvals.authorize(ticket), ticket.isPending(),
+              NativeActionReview.supports(request, tool: ticket.toolName()),
+              let review = try? NativeActionReview(payload: request.payloadJson, run: { gate in
+                  if request.provider == "eventkit" {
+                      return self.makeEventKitProvider().scoped(for: request, review: gate)
+                          .handle(operation: request.operation, payloadJson: request.payloadJson)
+                  }
+                  return ContactsProvider(store: self.makeContactsProvider().store, review: gate)
+                      .handle(operation: request.operation, payloadJson: request.payloadJson)
+              })
+        else {
+            ticket.decide(allow: false)
+            return .invalid(ticket.failure())
+        }
+        if let error = review.prepare() { return .invalid(error) }
+        guard let preview = review.previewJSON else {
+            ticket.decide(allow: false)
+            return .invalid(ticket.failure())
+        }
+        approvals.submit(ticket, previewJSON: preview)
+        return .pending(review)
     }
 
     func callProvider(request: ProviderRequest) -> ProviderResponse {

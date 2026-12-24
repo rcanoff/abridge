@@ -7,6 +7,7 @@ struct BotEditor: View {
 
     @Environment(\.colorScheme) private var scheme
     @State private var tools: Set<String>
+    @State private var asking: Set<String>
     @State private var all: Bool
     @State private var selected: Set<String>
 
@@ -22,6 +23,7 @@ struct BotEditor: View {
             guard sharesAll || !tool.requiresAllResources else { return nil }
             return prior?.tools.contains(tool.id) == true ? tool.id : nil
         }))
+        _asking = State(initialValue: prior?.askTools ?? [])
     }
 
     private var style: BotStyle {
@@ -61,7 +63,7 @@ struct BotEditor: View {
                     }
                     shortcuts
                     toolGroup("Read & search", tools: kind.botTools.filter(\.isReadOnly))
-                    toolGroup("Actions", tools: kind.botTools.filter { !$0.isReadOnly })
+                    actionGroup(kind.botTools.filter { !$0.isReadOnly })
                     warning
                 }
             }
@@ -144,11 +146,34 @@ struct BotEditor: View {
         }
     }
 
+    @ViewBuilder private func actionGroup(_ group: [BotTool]) -> some View {
+        if !group.isEmpty {
+            Text("Actions").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+                .padding(.leading, 3).padding(.top, 13).padding(.bottom, 2)
+            Text("Ask requires approval on this Mac each time. Allow runs without a prompt.")
+                .font(.system(size: 12)).foregroundStyle(style.secondary)
+                .padding(.leading, 3).padding(.bottom, 6)
+            VStack(spacing: 1) {
+                ForEach(group) { tool in
+                    BotActionRow(tool: tool, tools: $tools, asking: $asking)
+                        .disabled(!all && tool.requiresAllResources)
+                        .help(tool.id)
+                }
+            }
+            .padding(3)
+            .background(style.card, in: .rect(cornerRadius: 11))
+            if group.contains(where: { !$0.supportsAsk }) {
+                Text("Ask is unavailable for deleting a whole calendar. macOS can’t verify every event it contains.")
+                    .font(.system(size: 12)).foregroundStyle(style.secondary).padding(.top, 5)
+            }
+        }
+    }
+
     @ViewBuilder private var warning: some View {
         if !all, let noun = kind.botResourceNoun, kind.botTools.contains(where: \.requiresAllResources) {
             hint("Creating \(noun)s requires “All \(noun)s”.")
         } else if kind == .messages {
-            hint("Select Send messages separately. Sends are real and immediate.")
+            hint("Choose Ask or Allow separately for Send messages.")
         } else if kind == .contacts, context.app.contactsPermissionStatus == .limited {
             hint("Only selected contacts are available. Changes need full Contacts access.")
         }
@@ -163,7 +188,10 @@ struct BotEditor: View {
         if off {
             updated.permissions.removeValue(forKey: kind.rawValue)
         } else {
-            updated.permissions[kind.rawValue] = BotGrant(enabled: true, tools: tools, resources: scope)
+            let ask = asking.intersection(tools)
+            updated.permissions[kind.rawValue] = BotGrant(
+                enabled: true, tools: tools, resources: scope, askTools: ask.isEmpty ? nil : ask
+            )
         }
         try await context.save(updated, event: kind.title + (off ? " turned off" : " permissions updated"))
         context.dismiss()

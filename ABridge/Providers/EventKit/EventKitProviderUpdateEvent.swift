@@ -19,14 +19,26 @@ extension EventKitProvider {
     }
 
     func updateEvent(payloadJson: String) -> ProviderResponse {
-        mutateEvent(payloadJson: payloadJson) { event, dictionary in
-            try applyUpdateEventArguments(parseUpdateEventArguments(dictionary), to: event)
-        }
+        mutateEvent(payloadJson: payloadJson, prepare: { event, dictionary in
+            let changes = try parseUpdateEventArguments(dictionary)
+            try validateEventUpdate(changes, for: event)
+            return changes
+        }, apply: { event, changes in
+            try applyUpdateEventArguments(changes, to: event)
+        })
     }
 
     func mutateEvent(
         payloadJson: String,
         apply: (EKEvent, [String: Any]) throws -> Void
+    ) -> ProviderResponse {
+        mutateEvent(payloadJson: payloadJson, prepare: { _, dictionary in dictionary }, apply: apply)
+    }
+
+    private func mutateEvent<Change>(
+        payloadJson: String,
+        prepare: (EKEvent, [String: Any]) throws -> Change,
+        apply: (EKEvent, Change) throws -> Void
     ) -> ProviderResponse {
         guard isEventAuthorized else {
             return errorResponse(code: "permission_denied", message: "Calendars access not granted")
@@ -39,7 +51,9 @@ extension EventKitProvider {
                 identifier: SchemaTrustedPayload.requiredString(dictionary, "event_identifier"),
                 occurrenceDate: optionalOccurrenceDate(dictionary)
             )
-            try apply(event, dictionary)
+            let changes = try prepare(event, dictionary)
+            try review?.inspect(event: event, span: span, provider: self, moving: true)
+            try apply(event, changes)
             try store.saveEvent(event, span: span, commit: true)
 
             let payload = try EventKitSerialization.jsonString(
@@ -59,12 +73,12 @@ extension EventKitProvider {
         }
         try applyOptionalEventTitle(from: arguments, to: event)
         applyOptionalEventStringFields(from: arguments, to: event)
-        try applyOptionalEventStartEndDates(from: arguments, to: event)
-        try applyOptionalEventAllDay(from: arguments, to: event)
+        if case let .present(start?) = arguments.startDate { event.startDate = start }
+        if case let .present(end?) = arguments.endDate { event.endDate = end }
+        if case let .present(allDay?) = arguments.isAllDay { event.isAllDay = allDay }
         applyOptionalEventAvailability(from: arguments, to: event)
         applyOptionalEventStructuredLocation(from: arguments, to: event)
         applyOptionalEventCollectionFields(from: arguments, to: event)
-        try validateEventDateRange(for: event)
     }
 
     private func applyOptionalEventTitle(from arguments: UpdateEventArguments, to event: EKEvent) throws {
@@ -107,40 +121,6 @@ extension EventKitProvider {
         }
     }
 
-    private func applyOptionalEventStartEndDates(from arguments: UpdateEventArguments, to event: EKEvent) throws {
-        switch arguments.startDate {
-        case .absent:
-            break
-        case let .present(startDate):
-            guard let startDate else {
-                throw EventKitProviderError.invalidArguments("start_date must be an ISO8601 string")
-            }
-            event.startDate = startDate
-        }
-
-        switch arguments.endDate {
-        case .absent:
-            break
-        case let .present(endDate):
-            guard let endDate else {
-                throw EventKitProviderError.invalidArguments("end_date must be an ISO8601 string")
-            }
-            event.endDate = endDate
-        }
-    }
-
-    private func applyOptionalEventAllDay(from arguments: UpdateEventArguments, to event: EKEvent) throws {
-        switch arguments.isAllDay {
-        case .absent:
-            return
-        case let .present(isAllDay):
-            guard let isAllDay else {
-                throw EventKitProviderError.invalidArguments("is_all_day must be a boolean")
-            }
-            event.isAllDay = isAllDay
-        }
-    }
-
     private func applyOptionalEventAvailability(from arguments: UpdateEventArguments, to event: EKEvent) {
         switch arguments.availability {
         case .absent:
@@ -179,8 +159,21 @@ extension EventKitProvider {
         }
     }
 
-    private func validateEventDateRange(for event: EKEvent) throws {
-        if event.startDate > event.endDate {
+    private func validateEventUpdate(_ arguments: UpdateEventArguments, for event: EKEvent) throws {
+        if case .present(nil) = arguments.isAllDay {
+            throw EventKitProviderError.invalidArguments("is_all_day must be a boolean")
+        }
+        let start = switch arguments.startDate {
+        case .absent: event.startDate
+        case let .present(value): value
+        }
+        let end = switch arguments.endDate {
+        case .absent: event.endDate
+        case let .present(value): value
+        }
+        guard let start else { throw EventKitProviderError.invalidArguments("start_date must be an ISO8601 string") }
+        guard let end else { throw EventKitProviderError.invalidArguments("end_date must be an ISO8601 string") }
+        if start > end {
             throw EventKitProviderError.invalidArguments("start_date must not be after end_date")
         }
     }

@@ -9,7 +9,10 @@ struct BotMailEditor: View {
     init(context: BotContext, bot: BotProfile) {
         self.context = context
         self.bot = bot
-        _choices = State(initialValue: bot.mailTools.mapValues { BotMailChoice(tools: $0) })
+        let asking = bot.grant(for: .mail).mailAccountAsk ?? [:]
+        _choices = State(initialValue: bot.mailTools.reduce(into: [:]) { result, entry in
+            result[entry.key] = BotMailChoice(tools: entry.value, asking: asking[entry.key] ?? [])
+        })
     }
 
     private var style: BotStyle {
@@ -66,14 +69,15 @@ struct BotMailEditor: View {
             action: off ? "Turn off" : "Save", enabled: !needsTool && (!selection.isEmpty || off)
         ) {
             var updated = bot
-            updated.permissions[ProviderPermissionKind.mail.rawValue] = off ? nil : .mail(selection)
+            updated.permissions[ProviderPermissionKind.mail.rawValue] = off
+                ? nil : .mail(selection, asking: choices.mapValues(\.asking))
             try await context.save(updated, event: "Mail permissions updated")
             context.dismiss()
         } badge: {
             ProviderLogo(kind: .mail, size: 40)
         } content: {
             VStack(alignment: .leading, spacing: 0) {
-                Text("Set access per address. Choose Custom to pick individual tools.")
+                Text("Choose tools per address. If any account requires Ask, approve the whole request on this Mac.")
                     .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                     .frame(minHeight: 20).padding(.top, 3)
                 HStack {
@@ -92,18 +96,14 @@ struct BotMailEditor: View {
                         ))
                     }
                 }
-                hint(selection, accounts: accounts)
+                hint(accounts: accounts)
             }
         }
     }
 
-    private func hint(_ selection: [String: Set<String>], accounts: [MailAccount]) -> some View {
-        let sending = selection.values.contains { tools in
-            BotMailChoice.actions.contains { $0.capabilityID == "mail.send" && tools.contains($0.id) }
-        }
-        return VStack(alignment: .leading, spacing: 3) {
-            Text(sending ? "This bot can send mail from the accounts where you allowed sending."
-                : "New accounts start with no access.")
+    private func hint(accounts: [MailAccount]) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text("New accounts start with no access.")
             if !Set(bot.mailTools.keys).isSubset(of: accounts.map(\.id)) {
                 Text("Unavailable accounts will be removed from this bot’s permissions on save.")
                     .foregroundStyle(style.orange)

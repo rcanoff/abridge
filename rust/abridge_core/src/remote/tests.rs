@@ -1,3 +1,5 @@
+mod approvals;
+
 use super::*;
 use crate::mcp::McpState;
 use crate::{
@@ -17,8 +19,8 @@ impl ProviderBridge for NoProvider {
   }
 }
 
-fn sessions(audit: &Arc<UsageAuditStore>) -> Vec<Arc<McpState>> {
-  let config = ServerConfig {
+fn test_config() -> ServerConfig {
+  ServerConfig {
     host: "127.0.0.1".into(),
     port: 3020,
     bots: ["red", "blue"]
@@ -35,6 +37,7 @@ fn sessions(audit: &Arc<UsageAuditStore>) -> Vec<Arc<McpState>> {
         calendar_ids: None,
         mail_account_tools: Default::default(),
         can_send_message_files: false,
+        approvals: None,
       })
       .collect(),
     app_version: "test".into(),
@@ -45,11 +48,24 @@ fn sessions(audit: &Arc<UsageAuditStore>) -> Vec<Arc<McpState>> {
     enabled_capabilities: vec!["contacts.read".into()],
     mail_accounts: vec![],
     mail_data_dir: String::new(),
-  };
+  }
+}
+
+fn sessions(audit: &Arc<UsageAuditStore>) -> Vec<Arc<McpState>> {
+  let config = test_config();
   config
     .bots
     .iter()
-    .map(|bot| Arc::new(McpState::new(bot, &config, Arc::new(NoProvider), audit.clone(), None)))
+    .map(|bot| {
+      Arc::new(McpState::new(
+        bot,
+        &config,
+        Arc::new(NoProvider),
+        None,
+        audit.clone(),
+        None,
+      ))
+    })
     .collect()
 }
 

@@ -131,7 +131,9 @@ private struct BotPermissionRow: View {
         if kind == .mail { return BotMailSummary.text(for: bot, accounts: context.accounts) }
         let all = kind.botTools
         let selected = all.filter { grant.tools.contains($0.id) }
-        let rights: String = if selected.count == 1, let tool = selected.first {
+        let rights: String = if let asking = grant.askTools {
+            selected.count == 1 ? "\(selected[0].title) (Ask)" : "\(selected.count) tools · \(asking.count) ask"
+        } else if selected.count == 1, let tool = selected.first {
             tool.title
         } else if selected.count == all.count, all.contains(where: { !$0.isReadOnly }) {
             "Full access"

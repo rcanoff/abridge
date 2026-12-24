@@ -33,6 +33,29 @@ pub(super) struct Prepared {
   pub(super) bcc: Vec<Address>,
 }
 
+impl Prepared {
+  pub(super) fn review(
+    &self,
+    review: Option<crate::approval::Review<'_>>,
+    role: abridge_mail_store::MailboxRole,
+  ) -> MailResult<Option<(crate::mail::ops::approval::Destination, crate::approval::Execution)>> {
+    use crate::mail::ops::{approval::Destination, draft_review};
+    let Some(review) = review.filter(|r| r.for_account(self.account.identifier())) else {
+      return Ok(None);
+    };
+    let target = Destination::filing(&self.account, role)?;
+    let mut display = draft_review::preview(
+      &self.account,
+      &self.composed.bytes,
+      &self.composed.recipients,
+      Some(&self.bcc),
+    )?;
+    display["destination"] = target.preview();
+    review.present(display)?;
+    target.check(&self.account)?;
+    Ok(Some((target, review.execution()?)))
+  }
+}
 enum Mode {
   New,
   Reply { row: i64, all: bool },

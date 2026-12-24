@@ -139,7 +139,7 @@ fn gmail_flags_apply_once_and_trash_leaves_every_label() {
     seen: Some(true),
     flagged: Some(true),
   };
-  let outcome = h.account.set_flags(&[row], write, None, false).unwrap();
+  let outcome = h.account.set_flags(&[row], write, None, false, None).unwrap();
   assert_eq!(outcome[0].changes.len(), 1);
   assert_eq!(server.commands_matching("UID STORE"), 1, "one STORE for all labels");
   let detail = h.read(|s| s.message(row)).unwrap();
@@ -151,7 +151,7 @@ fn gmail_flags_apply_once_and_trash_leaves_every_label() {
     let inbox = state.mailboxes.iter().find(|m| m.name == "INBOX").unwrap();
     inbox.messages.iter().find(|m| m.uid == 2).unwrap().gm_msgid
   };
-  h.account.trash_messages(&[row], false).unwrap();
+  h.account.trash_messages(&[row], false, None).unwrap();
   let detail = h.read(|s| s.message(row)).unwrap();
   let located: Vec<&str> = detail.locations.iter().map(|l| l.mailbox_path.as_str()).collect();
   assert_eq!(located, vec![TRASH]);
@@ -168,7 +168,7 @@ fn gmail_send_relies_on_the_server_copy_and_drafts_leave_everywhere() {
   let outgoing = message("out1", JORDAN, "Invoice sent", "Attached.", 12).replace('\n', "\r\n");
   let sent = h
     .account
-    .send_message(outgoing.as_bytes(), &["rbrooks@example.com".to_owned()])
+    .send_message(outgoing.as_bytes(), &["rbrooks@example.com".to_owned()], None)
     .unwrap();
   assert_eq!(
     server.commands_matching("APPEND"),
@@ -181,10 +181,10 @@ fn gmail_send_relies_on_the_server_copy_and_drafts_leave_everywhere() {
   }
 
   let draft = message("d1", JORDAN, "Draft reply", "Will do.", 12).replace('\n', "\r\n");
-  let saved = h.account.save_draft(draft.as_bytes()).unwrap();
+  let saved = h.account.save_draft(draft.as_bytes(), None).unwrap();
   let draft_row = saved.message_id.unwrap();
   assert_eq!(server.uids(DRAFTS).len(), 1);
-  h.account.send_draft(draft_row).unwrap();
+  h.account.send_draft(draft_row, None).unwrap();
   assert!(server.uids(DRAFTS).is_empty(), "the draft is gone from Drafts");
   let left = h.read(|s| s.message(draft_row));
   assert!(

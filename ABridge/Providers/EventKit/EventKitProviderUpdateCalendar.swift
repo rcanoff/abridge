@@ -42,7 +42,11 @@ extension EventKitProvider {
     private func applyUpdateCalendarArguments(_ arguments: UpdateCalendarArguments, to calendar: EKCalendar) throws {
         // Resolve the destination before touching the shared EventKit object.
         if case let .present(identifier?) = arguments.sourceIdentifier {
-            calendar.source = try resolveEventSource(sourceIdentifier: identifier)
+            let source = try resolveEventSource(sourceIdentifier: identifier)
+            try review?.inspect(calendar: calendar, source: source)
+            calendar.source = source
+        } else {
+            try review?.inspect(calendar: calendar)
         }
 
         switch arguments.title {

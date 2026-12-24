@@ -21,6 +21,7 @@ extension EventKitProvider {
             let arguments = try parseDeleteEventArguments(payloadJson)
             let event = try eventForDelete(arguments)
             let deletedIdentifier = eventIdentifier(of: event)
+            try review?.inspect(event: event, span: arguments.span, provider: self, moving: false)
             try store.removeEvent(event, span: arguments.span, commit: true)
 
             let payload = try EventKitSerialization.jsonString(from: [

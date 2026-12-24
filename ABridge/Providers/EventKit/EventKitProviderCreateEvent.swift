@@ -34,6 +34,7 @@ extension EventKitProvider {
 
             let event = store.makeEvent()
             try applyCreateEventArguments(arguments, to: event, calendar: calendar)
+            try review?.inspect(["destination": EventKitSerialization.calendarJSONObject(from: calendar)])
             try store.saveEvent(event, span: .thisEvent, commit: true)
 
             let payload = try EventKitSerialization.jsonString(

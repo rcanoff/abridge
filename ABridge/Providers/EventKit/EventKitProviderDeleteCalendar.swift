@@ -17,6 +17,10 @@ extension EventKitProvider {
                 )
             }
 
+            // EventKit limits enumeration to four years and supplies no atomic whole-calendar revision.
+            guard review == nil else {
+                return errorResponse(code: "approval_denied", message: "A whole calendar cannot be reviewed safely.")
+            }
             try store.removeCalendar(calendar, commit: true)
 
             let payload = try EventKitSerialization.jsonString(from: [

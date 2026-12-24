@@ -4,8 +4,9 @@ use serde_json::Value;
 use std::time::Duration;
 
 use super::error::MessagesError;
-use super::script::SEND_SCRIPT;
 use crate::osascript::{RunError, run_jxa};
+
+const SEND_SCRIPT: &str = include_str!("send.js");
 
 /// Messages can take a while to hand a file over; the child is always bounded.
 const OSASCRIPT_TIMEOUT: Duration = Duration::from_secs(60);
@@ -50,6 +51,18 @@ pub(crate) fn run(request: &Value) -> Result<ScriptOutcome, MessagesError> {
   parse_outcome(finished.stdout.trim())
 }
 
+/// Only classify errors from `run` here, before confirmation can report a failed delivery.
+pub(super) fn refused_before_dispatch(outcome: &Result<ScriptOutcome, MessagesError>) -> bool {
+  match outcome {
+    Ok(ScriptOutcome::NotStarted { .. }) => true,
+    Err(error) => {
+      matches!(error.code, "send_failed" | "automation_denied")
+        || error.code == crate::approval::Refusal::Changed.code()
+    }
+    _ => false,
+  }
+}
+
 pub(crate) fn parse_outcome(stdout: &str) -> Result<ScriptOutcome, MessagesError> {
   let value: Value = serde_json::from_str(stdout).map_err(|_| unknown_outcome())?;
   let sent = value.get("sent").and_then(Value::as_u64).unwrap_or(0);
@@ -58,6 +71,7 @@ pub(crate) fn parse_outcome(stdout: &str) -> Result<ScriptOutcome, MessagesError
   }
   let number = value.get("number").and_then(Value::as_i64).unwrap_or(0);
   match value.get("phase").and_then(Value::as_str) {
+    Some("not_started") if value["reason"] == "target_changed" => Err(crate::approval::Refusal::Changed.into()),
     Some("not_started") => Ok(ScriptOutcome::NotStarted {
       number,
       no_account: value.get("reason").and_then(Value::as_str) == Some("no_account"),

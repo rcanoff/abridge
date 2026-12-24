@@ -32,7 +32,7 @@ struct BotPreset: View {
 
     private var explanation: String {
         var intro = readOnly ? "Allow only read and search tools in the apps you select."
-            : "Allow all tools in the apps you select, including deleting and sending mail where available."
+            : "Enable all selected tools, including deleting and sending mail. Existing Ask choices stay in place."
         if !readOnly, context.visibleApps.contains(.messages) {
             intro += " Sending in Messages is a separate choice."
         }
@@ -80,7 +80,7 @@ struct BotPreset: View {
                 appChoices
                 if selected.contains(.mail) { mailChoices(accounts) }
                 if !readOnly, selected.contains(.messages) {
-                    Toggle("Allow Send messages — sends are real and immediate.", isOn: $allowSending)
+                    Toggle("Include Send messages", isOn: $allowSending)
                         .toggleStyle(.checkbox)
                         .padding(.horizontal, 9)
                         .padding(.top, 10)

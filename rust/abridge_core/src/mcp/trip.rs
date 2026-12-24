@@ -112,7 +112,11 @@ pub(super) fn legs(kind: LegKind, arguments: &Value, provider: &dyn ProviderBrid
 
 /// Opens Apple Maps on the server Mac through every stop. A stop with only a MapKit identifier is looked
 /// up for its coordinate first.
-pub(super) fn open_navigation(arguments: &Value, provider: &dyn ProviderBridge) -> Result<Value, String> {
+pub(super) fn open_navigation(
+  arguments: &Value,
+  provider: &dyn ProviderBridge,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, String> {
   let stops = stops(arguments);
   let mut shaped = Vec::with_capacity(stops.len());
   for (index, stop) in stops.iter().enumerate() {
@@ -131,6 +135,12 @@ pub(super) fn open_navigation(arguments: &Value, provider: &dyn ProviderBridge) 
       "MapKit returned a place without a coordinate; pass that stop's coordinate",
     )
   })?;
+  if let Some(review) = review {
+    review
+      .present(json!({"Stops": shaped, "Maps URL": url}))
+      .and_then(|()| review.commit())
+      .map_err(crate::approval::Refusal::json)?;
+  }
   let result = call(provider, "open_navigation", &json!({ "url": url }), "open_navigation")?;
   let opened = result.get("opened").and_then(Value::as_bool) == Some(true);
   Ok(agent_shape::navigation_response(&shaped, &url, opened))
@@ -421,11 +431,38 @@ mod tests {
   }
 
   #[test]
+  fn navigation_opens_only_the_approved_resolved_url() {
+    for allow in [false, true] {
+      let provider = Legs::new(None);
+      let mut arguments = trip(json!({}));
+      arguments["destination"] = json!({"identifier":"I-TAMPA", "name":"Tampa"});
+      let result = crate::approval::tests::with_review(
+        "mapkit_open_navigation",
+        &[],
+        |preview| {
+          assert_eq!(preview["Maps URL"], TRIP_URL);
+          assert_eq!(provider.calls.lock().unwrap().len(), 1);
+          allow
+        },
+        |review| open_navigation(&arguments, &provider, Some(review)),
+      );
+      let calls = provider.calls.lock().unwrap();
+      assert_eq!(calls.len(), 1 + usize::from(allow));
+      if allow {
+        assert_eq!(calls[1].1, json!({"url":TRIP_URL}));
+        assert_eq!(result.unwrap()["opened"], true);
+      } else {
+        assert!(result.unwrap_err().contains("approval_denied"));
+      }
+    }
+  }
+
+  #[test]
   fn open_navigation_looks_up_identifier_stops_and_opens_the_trip_url() {
     let provider = Legs::new(None);
     let mut arguments = trip(json!({}));
     arguments["destination"] = json!({ "identifier": "I-TAMPA", "name": "Tampa" });
-    let shaped = open_navigation(&arguments, &provider).expect("ok");
+    let shaped = open_navigation(&arguments, &provider, None).expect("ok");
 
     let calls = provider.calls.lock().expect("calls").clone();
     assert_eq!(calls.len(), 2, "{calls:?}");
@@ -473,7 +510,7 @@ mod tests {
       { "name": "Wildwood", "coordinate": { "latitude": 28.8653, "longitude": -82.04 } },
       { "identifier": "I-PUBLIX", "coordinate": { "latitude": 28.8262, "longitude": -81.6424 } }
     ]);
-    let shaped = open_navigation(&arguments, &provider).expect("ok");
+    let shaped = open_navigation(&arguments, &provider, None).expect("ok");
     assert_eq!(
       shaped["maps_url"],
       "https://maps.apple.com/directions?source=28.8028,-81.6445\
@@ -487,7 +524,7 @@ mod tests {
     let provider = Legs::new(Some(0));
     let mut arguments = trip(json!({}));
     arguments["source"] = json!({ "identifier": "I-GONE" });
-    let error = open_navigation(&arguments, &provider).expect_err("lookup fails");
+    let error = open_navigation(&arguments, &provider, None).expect_err("lookup fails");
     let error: Value = serde_json::from_str(&error).expect("json");
     assert_eq!(error["message"], "source: Directions not available");
     assert_eq!(provider.calls.lock().expect("calls").len(), 1);

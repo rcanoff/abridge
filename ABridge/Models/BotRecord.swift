@@ -7,7 +7,8 @@ struct BotRecord: Codable {
     let remote: RemoteAccess?
 
     init(validating profiles: [BotProfile], previous: [BotProfile] = [], remote: RemoteAccess? = nil) throws {
-        version = 2
+        // An older app must refuse the record, not silently turn Ask into Allow.
+        version = Self.hasApprovals(profiles) ? 3 : 2
         self.profiles = profiles
         self.remote = remote
         var names = Set<String>()
@@ -18,8 +19,9 @@ struct BotRecord: Codable {
             if let token = profile.token { owners[token] = profile.id }
         }
         for (index, profile) in profiles.enumerated() {
+            for (key, grant) in profile.permissions { try grant.validateApproval(for: key) }
             if let grant = profile.permissions[ProviderPermissionKind.mail.rawValue],
-               grant != .mail(profile.mailTools, enabled: grant.enabled)
+               grant != .mail(profile.mailTools, enabled: grant.enabled, asking: grant.mailAccountAsk ?? [:])
             {
                 throw BotStoreError.invalidProfile
             }
@@ -60,8 +62,15 @@ struct BotRecord: Codable {
         return token.wholeMatch(of: #/[A-Fa-f0-9]{32}/#) != nil
     }
 
+    private static func hasApprovals(_ profiles: [BotProfile]) -> Bool {
+        profiles.contains { $0.permissions.values.contains(where: \.requiresApproval) }
+    }
+
     static func decode(_ raw: String, accounts: [MailAccount]) throws -> (record: Self, migrated: Bool) {
         var record = try JSONDecoder().decode(Self.self, from: Data(raw.utf8))
+        if (1 ... 3).contains(record.version), (record.version == 3) != hasApprovals(record.profiles) {
+            throw BotStoreError.invalidProfile
+        }
         switch record.version {
         case 1:
             guard record.remote == nil else { throw BotStoreError.invalidProfile }
@@ -73,7 +82,7 @@ struct BotRecord: Codable {
             }
             // BotStore validates and saves the entire upgrade before publishing any credentials.
             return (record, true)
-        case 2:
+        case 2, 3:
             return try (Self(validating: record.profiles, remote: record.remote), false)
         default:
             throw BotStoreError.unavailable

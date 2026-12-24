@@ -28,7 +28,11 @@ impl TunnelSlot {
       cancelled: AtomicBool::new(false),
       traffic: Arc::default(),
     });
-    *self.0.lock().map_err(|_| CoreError::StateUnavailable)? = Arc::downgrade(&session);
+    let mut slot = self.0.lock().map_err(|_| CoreError::StateUnavailable)?;
+    if let Some(previous) = slot.upgrade() {
+      previous.cancel();
+    }
+    *slot = Arc::downgrade(&session);
     Ok(session)
   }
 
@@ -51,6 +55,12 @@ pub struct TunnelSession {
   traffic: Arc<TunnelTraffic>,
 }
 
+impl Drop for TunnelSession {
+  fn drop(&mut self) {
+    self.cancel();
+  }
+}
+
 #[uniffi::export]
 impl TunnelSession {
   pub fn bearer_token(&self) -> String {
@@ -59,6 +69,7 @@ impl TunnelSession {
 
   pub fn cancel(&self) {
     self.cancelled.store(true, Ordering::Release);
+    self.traffic.approvals.close();
   }
 
   pub fn last_list_micros(&self) -> u64 {
@@ -73,6 +84,7 @@ impl TunnelSession {
 /// No request data or activity log is needed to verify the two setup operations.
 #[derive(Default)]
 pub(crate) struct TunnelTraffic {
+  pub approvals: crate::approval::Registry,
   last_list: AtomicU64,
   last_guide: AtomicU64,
 }

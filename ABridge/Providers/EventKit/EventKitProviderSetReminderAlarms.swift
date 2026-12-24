@@ -21,6 +21,7 @@ extension EventKitProvider {
                 )
             }
 
+            try review?.inspect(reminder: reminder)
             reminder.alarms = arguments.alarms
             try store.saveReminder(reminder, commit: true)
 

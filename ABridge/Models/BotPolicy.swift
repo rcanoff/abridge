@@ -50,6 +50,8 @@ enum BotPolicy {
     ) -> BotAccess? {
         guard let token = bot.token, !token.isEmpty else { return nil }
         var names: [String] = []
+        var asking: [String] = []
+        var mailAsk: [String: [String]] = [:]
         var lists: [String]? = []
         var calendars: [String]? = []
         var mail: [String: [String]] = [:]
@@ -58,15 +60,15 @@ enum BotPolicy {
             guard grant.enabled, !grant.tools.isEmpty, grant.resources?.isEmpty != true,
                   experimental || !kind.isExperimental,
                   grant.resources == nil || kind.calendarSharingKind != nil || kind == .mail else { continue }
-            if kind == .mail {
-                mail = effectiveMail(grant, accounts: accounts)
-            }
+            if kind == .mail { (mail, mailAsk) = effectiveMail(grant, accounts: accounts) }
             let selected = kind == .mail ? Set(mail.values.joined()) : grant.tools
             let previousCount = names.count
-            for tool in kind.botTools where selected.contains(tool.id) {
-                guard !tool.requiresAllResources || grant.resources == nil,
-                      allows(tool, in: kind, grants: grants) else { continue }
+            for tool in kind.botTools where selected.contains(tool.id)
+                && (!tool.requiresAllResources || grant.resources == nil)
+                && allows(tool, in: kind, grants: grants)
+            {
                 names.append(tool.id)
+                if grant.askTools?.contains(tool.id) == true { asking.append(tool.id) }
             }
             guard names.count > previousCount else { continue }
             switch kind {
@@ -79,7 +81,10 @@ enum BotPolicy {
         return BotAccess(
             botId: bot.id, bearerToken: token, toolNames: names,
             reminderListIds: lists, calendarIds: calendars, mailAccountTools: mail,
-            canSendMessageFiles: grants.hasAccess(to: .attachments) && names.contains("messages_send_message")
+            canSendMessageFiles: grants.hasAccess(to: .attachments) && names.contains("messages_send_message"),
+            approvals: asking.isEmpty && mailAsk.isEmpty ? nil : BotApprovals(
+                toolNames: asking, mailAccountTools: mailAsk
+            )
         )
     }
 
@@ -96,16 +101,24 @@ enum BotPolicy {
         }
     }
 
-    private static func effectiveMail(_ grant: BotGrant, accounts: [MailAccount]) -> [String: [String]] {
-        guard let ids = grant.resources, let choices = grant.mailAccountTools else { return [:] }
+    private static func effectiveMail(
+        _ grant: BotGrant, accounts: [MailAccount]
+    ) -> (tools: [String: [String]], asking: [String: [String]]) {
+        guard let ids = grant.resources, let choices = grant.mailAccountTools else { return ([:], [:]) }
         let names = ProviderPermissionKind.mail.botTools.map(\.id).filter(grant.tools.contains)
         var result: [String: [String]] = [:]
+        var asking: [String: [String]] = [:]
         for account in usableAccounts(accounts, within: ids) {
             guard let tools = choices[account.id] else { continue }
             let selected = names.filter(tools.contains)
-            if !selected.isEmpty { result[account.id] = selected }
+            guard !selected.isEmpty else { continue }
+            result[account.id] = selected
+            if let required = grant.mailAccountAsk?[account.id] {
+                let kept = selected.filter(required.contains)
+                if !kept.isEmpty { asking[account.id] = kept }
+            }
         }
-        return result
+        return (result, asking)
     }
 
     static let mailWriteTools = mailTools(for: ["mail.draft", "mail.edit", "mail.delete"])

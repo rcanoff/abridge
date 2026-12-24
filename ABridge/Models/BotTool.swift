@@ -5,6 +5,10 @@ struct BotTool: Identifiable, Hashable {
     let isReadOnly: Bool
     let requiresAllResources: Bool
 
+    var supportsAsk: Bool {
+        !isReadOnly && id != "eventkit_calendars_delete_calendar"
+    }
+
     var needsMessageAttachments: Bool {
         id == "messages_get_attachment"
     }

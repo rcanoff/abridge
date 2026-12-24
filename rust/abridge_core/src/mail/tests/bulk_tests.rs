@@ -36,7 +36,7 @@ struct Env {
 
 impl Env {
   fn call(&self, operation: &str, arguments: Value) -> Result<Value, MailError> {
-    crate::mail::tools::call(&self.mail, operation, &arguments, &NoProvider, false).map(|output| output.payload)
+    crate::mail::tools::call(&self.mail, operation, &arguments, &NoProvider, false, None).map(|output| output.payload)
   }
 
   fn ok(&self, operation: &str, arguments: Value) -> Value {

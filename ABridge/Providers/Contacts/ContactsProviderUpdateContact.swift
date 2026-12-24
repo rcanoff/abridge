@@ -16,7 +16,8 @@ extension ContactsProvider {
             let arguments = try parseUpdateContactArguments(payloadJson)
             let updated = try store.updateContact(
                 identifier: arguments.contactIdentifier,
-                fields: arguments.fields
+                fields: arguments.fields,
+                review: review
             )
             let payload = try ContactsSerialization.jsonString(from: contactJSONObject(from: updated))
             return ProviderResponse(ok: true, payloadJson: payload, errorJson: nil)
