@@ -4,6 +4,32 @@ import Testing
 
 /// Shares the isolated defaults, credentials and server of `RemoteAccessTests`.
 extension RemoteAccessTests {
+    @Test(arguments: [
+        ("0123456789abcdef", true),
+        ("0123456789ABCDEF", true),
+        (" \n0123456789abcdef\t\n", true),
+        ("", false),
+        ("0123456789abcdee", false),
+        ("0123456789abcde", false),
+        ("0123456789abcdefa", false),
+        ("01234567 89abcdef", false),
+        ("０123456789abcdef", false),
+        ("0123456789abcdeg", false),
+        ("fedcba9876543210", false),
+    ])
+    func fingerprintMatchesOnlyTheExactSixteenCharacters(entry: String, matches: Bool) {
+        let peer = "0123456789abcdef" + String(repeating: "a", count: 48)
+        #expect(RemotePairingSheet.fingerprintMatches(entry, peerKey: peer) == matches)
+    }
+
+    @Test
+    func fingerprintOfAnotherPeerDoesNotMatch() {
+        let shown = "0123456789abcdef"
+        let other = "0123456789abcdee" + String(repeating: "a", count: 48)
+        #expect(!RemotePairingSheet.fingerprintMatches(shown, peerKey: other))
+        #expect(!RemotePairingSheet.fingerprintMatches("0123", peerKey: "0123"))
+    }
+
     @Test
     func competingEnrollmentIsBusyBeforeAndAfterTheInvitationArrives() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }

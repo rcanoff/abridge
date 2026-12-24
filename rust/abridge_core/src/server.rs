@@ -551,9 +551,10 @@ impl ServerHandle {
     Ok(())
   }
 
-  pub fn remote_status(&self) -> Option<RemoteStatus> {
+  /// `Verified` only for a `peer` that received a general guide under its current grant.
+  pub fn remote_status(&self, peer: Option<RemotePeer>) -> Option<RemoteStatus> {
     let inner = self.inner.lock().ok()?;
-    inner.remote.as_ref().map(RemoteAccess::status)
+    inner.remote.as_ref().map(|remote| remote.status(peer.as_ref()))
   }
 
   pub fn begin_remote_pairing(&self) -> Result<Arc<RemotePairing>, CoreError> {

@@ -1,5 +1,5 @@
 use tokio::{
-  io::DuplexStream,
+  io::{AsyncReadExt, DuplexStream},
   task::JoinSet,
   time::{Duration, timeout},
 };
@@ -105,6 +105,154 @@ async fn changed_permissions_retire_the_previous_stream() {
   assert!(answers(&mut client).await);
   admission::publish(&live, map_grants(vec![peer(7, "red")], after.iter()).unwrap());
   assert!(!answers(&mut client).await);
+}
+
+const GUIDE: &str = "abridge_get_skill_guide";
+
+async fn reply(client: &mut BufReader<DuplexStream>, method: &str, params: Value) -> Value {
+  let request = json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string();
+  let mut line = Vec::new();
+  timeout(LIMIT, async {
+    write_line(client.get_mut(), request.as_bytes()).await.unwrap();
+    assert!(read_line(client, &mut line, MAX_RESPONSE).await.unwrap());
+  })
+  .await
+  .unwrap();
+  // Requests run in order, so a second answer proves the first write was fully accounted for.
+  assert!(answers(client).await);
+  serde_json::from_slice(&line).unwrap()
+}
+
+/// Blue has no permissions here, and usage logging is off.
+fn unprivileged_sessions() -> Vec<Arc<McpState>> {
+  let audit = Arc::new(UsageAuditStore::new());
+  audit.set_logging_enabled(false);
+  let mut config = test_config();
+  config.bots[1].tool_names.clear();
+  sessions_for(&config, &audit)
+}
+
+#[tokio::test]
+async fn only_a_general_guide_verifies_its_exact_peer() {
+  let states = unprivileged_sessions();
+  for general in [json!({"name":GUIDE,"arguments":{}}), json!({"name":GUIDE})] {
+    let grants = map_grants(vec![peer(7, "red"), peer(8, "blue")], states.iter()).unwrap();
+    let (live, admission) = admission::channel(grants);
+    let verified = |peer: RemotePeer| admission::guide_verified(&live.borrow(), &peer);
+    let mut tasks = JoinSet::new();
+    let mut red = connect(&admission, &mut tasks, 7);
+    let mut blue = connect(&admission, &mut tasks, 8);
+    assert!(answers(&mut red).await && answers(&mut blue).await);
+    assert!(!verified(peer(8, "blue")));
+
+    for (method, params) in [
+      ("initialize", json!({"clientInfo":{"name":"grok"}})),
+      ("tools/list", json!({})),
+    ] {
+      assert!(reply(&mut blue, method, params).await["result"].is_object());
+      assert!(!verified(peer(8, "blue")));
+    }
+    for params in [
+      json!({"name":GUIDE,"arguments":{"topic":"contacts"}}),
+      json!({"name":GUIDE,"arguments":{"unknown":true}}),
+      json!({"name":"contacts_list_groups","arguments":{}}),
+    ] {
+      assert_eq!(reply(&mut blue, "tools/call", params).await["result"]["isError"], true);
+      assert!(!verified(peer(8, "blue")));
+    }
+    // A notification gets no reply, so nothing was delivered.
+    let notification = json!({"jsonrpc":"2.0","method":"tools/call","params":general}).to_string();
+    write_line(blue.get_mut(), notification.as_bytes()).await.unwrap();
+    assert!(answers(&mut blue).await);
+    assert!(!verified(peer(8, "blue")));
+
+    let response = reply(&mut blue, "tools/call", general).await;
+    assert_eq!(response["result"]["isError"], false);
+    assert!(
+      response["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap()
+        .contains("ABridge skill guide")
+    );
+    assert!(verified(peer(8, "blue")));
+    for other in [peer(7, "red"), peer(7, "blue"), peer(8, "red"), peer(9, "blue")] {
+      assert!(!verified(other));
+    }
+    for peer_key in [String::new(), "not a key".into(), "08".repeat(31), "00".repeat(32)] {
+      assert!(!verified(RemotePeer {
+        peer_key,
+        bot_id: "blue".into(),
+      }));
+    }
+  }
+}
+
+#[tokio::test]
+async fn topic_guide_does_not_verify() {
+  let states = sessions(&Arc::new(UsageAuditStore::new()));
+  let (live, admission) = admission::channel(map_grants(vec![peer(8, "blue")], states.iter()).unwrap());
+  let mut tasks = JoinSet::new();
+  let mut blue = connect(&admission, &mut tasks, 8);
+  let topic = json!({"name":GUIDE,"arguments":{"topic":"contacts"}});
+  assert_eq!(reply(&mut blue, "tools/call", topic).await["result"]["isError"], false);
+  assert!(!admission::guide_verified(&live.borrow(), &peer(8, "blue")));
+}
+
+#[tokio::test]
+async fn verification_lasts_only_as_long_as_its_grant() {
+  let before = unprivileged_sessions();
+  let after = unprivileged_sessions();
+  let grants = |peers, states: &[Arc<McpState>]| map_grants(peers, states.iter()).unwrap();
+  for restored in [true, false] {
+    let (live, admission) = admission::channel(grants(vec![peer(7, "red"), peer(8, "blue")], &before));
+    let verified = || admission::guide_verified(&live.borrow(), &peer(8, "blue"));
+    let mut tasks = JoinSet::new();
+    let mut blue = connect(&admission, &mut tasks, 8);
+    reply(&mut blue, "tools/call", json!({"name":GUIDE})).await;
+    assert!(verified());
+
+    admission::publish(&live, grants(vec![peer(8, "blue")], &before));
+    assert!(verified());
+    if restored {
+      admission::publish(&live, grants(vec![], &before));
+      assert!(!verified());
+      admission::publish(&live, grants(vec![peer(8, "blue")], &before));
+    } else {
+      admission::publish(&live, grants(vec![peer(8, "blue")], &after));
+    }
+    assert!(live.borrow().contains_key(&key(8)));
+    assert!(!verified());
+  }
+}
+
+#[tokio::test]
+async fn undelivered_guide_does_not_verify() {
+  let states = unprivileged_sessions();
+  let (live, admission) = admission::channel(map_grants(vec![peer(8, "blue")], states.iter()).unwrap());
+  let verified = || admission::guide_verified(&live.borrow(), &peer(8, "blue"));
+  let mut tasks = JoinSet::new();
+  // The guide is far longer than this buffer, so its write cannot finish until the client drains it.
+  let (mut client, server) = duplex(64);
+  admission.admit(key(8), server, &mut tasks);
+  let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":GUIDE}}).to_string();
+  timeout(LIMIT, async {
+    write_line(&mut client, request.as_bytes()).await.unwrap();
+    // The first byte proves the reply's write began.
+    client.read_exact(&mut [0]).await.unwrap();
+  })
+  .await
+  .unwrap();
+  assert!(!verified());
+
+  drop(client);
+  let stopped = timeout(LIMIT, tasks.join_next()).await.unwrap().unwrap();
+  assert_eq!(stopped.unwrap().unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
+  assert!(!verified());
+
+  // The same grant is still live: only delivery was missing.
+  let mut client = connect(&admission, &mut tasks, 8);
+  reply(&mut client, "tools/call", json!({"name":GUIDE})).await;
+  assert!(verified());
 }
 
 fn saved_host() -> RemoteHost {
@@ -235,9 +383,9 @@ async fn forgotten_host_rotates_only_after_the_invitation_ends() {
   drop(access.stop());
 }
 
-#[tokio::test]
-async fn closed_listener_is_unavailable_before_its_task_ends() {
-  // Synthetic address: distinct node and discovery keys, a PSK and map region 1.
+/// A listener that has come up, at a synthetic address: distinct node and discovery keys, a PSK
+/// and map region 1.
+fn listening() -> Ready {
   let address = format!(
     "tcpGFwWCAB{}AWFrWCAC{}AmFxWCAD{}A2FpAQ",
     "AQEB".repeat(10),
@@ -246,22 +394,56 @@ async fn closed_listener_is_unavailable_before_its_task_ends() {
   );
   let mut host = saved_host();
   host.region_id = 1;
-  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![], &[], None).unwrap();
-  let (_publish, ready) = watch::channel(Some(Ready {
+  Ready {
     host,
     address: Address::parse(&address).unwrap(),
-  }));
+  }
+}
+
+#[tokio::test]
+async fn status_reports_verification_only_while_ready() {
+  let states = unprivileged_sessions();
+  let grants = map_grants(vec![peer(7, "red"), peer(8, "blue")], states.iter()).unwrap();
+  let (live, listener) = admission::channel(grants);
+  let mut tasks = JoinSet::new();
+  let mut client = connect(&listener, &mut tasks, 8);
+  reply(&mut client, "tools/call", json!({"name":GUIDE})).await;
+
+  // Nothing below awaits, so the network task is never polled.
+  let up = listening();
+  let mut access = RemoteAccess::start(&Handle::current(), Some(up.host.clone()), vec![], &[], None).unwrap();
+  access.grants = live;
+  let blue = peer(8, "blue");
+  assert!(matches!(access.status(Some(&blue)), RemoteStatus::Starting));
+  let (_publish, ready) = watch::channel(Some(up));
+  access.ready = ready;
+  assert!(matches!(access.status(Some(&blue)), RemoteStatus::Verified));
+  for other in [None, Some(&peer(7, "red")), Some(&peer(8, "red"))] {
+    assert!(matches!(access.status(other), RemoteStatus::Ready));
+  }
+
+  drop(listener);
+  assert!(matches!(access.status(Some(&blue)), RemoteStatus::Unavailable));
+  assert!(!admission::guide_verified(&access.grants.borrow(), &blue));
+  drop(access.stop());
+}
+
+#[tokio::test]
+async fn closed_listener_is_unavailable_before_its_task_ends() {
+  let up = listening();
+  let mut access = RemoteAccess::start(&Handle::current(), Some(up.host.clone()), vec![], &[], None).unwrap();
+  let (_publish, ready) = watch::channel(Some(up));
   let (grants, listener) = admission::channel(Grants::new());
   access.ready = ready;
   access.grants = grants;
-  assert!(matches!(access.status(), RemoteStatus::Ready));
+  assert!(matches!(access.status(None), RemoteStatus::Ready));
   let first = access.begin_pairing(&Handle::current()).unwrap();
   assert!(access.begin_pairing(&Handle::current()).is_err());
   first.cancel();
 
   drop(listener);
   assert!(!access.task.is_finished());
-  assert!(matches!(access.status(), RemoteStatus::Unavailable));
+  assert!(matches!(access.status(None), RemoteStatus::Unavailable));
   assert!(access.begin_pairing(&Handle::current()).is_err());
   drop(access.stop());
 }
@@ -288,12 +470,12 @@ async fn valid_update_relaunches_a_closed_listener() {
     (Some(host.clone()), vec![peer(7, "green")]),
   ] {
     assert!(access.update(host, peers, &bots).is_err());
-    assert!(matches!(access.status(), RemoteStatus::Unavailable));
+    assert!(matches!(access.status(None), RemoteStatus::Unavailable));
   }
   assert!(!pairing.snapshot().failed);
 
   access.update(Some(host.clone()), red(), &bots).unwrap();
-  assert!(matches!(access.status(), RemoteStatus::Starting));
+  assert!(matches!(access.status(None), RemoteStatus::Starting));
   assert!(access.host.secret == host.secret && access.host.region_id == host.region_id);
   assert_eq!(access.grants.borrow().len(), 1);
   assert!(!Arc::ptr_eq(&access.grants.borrow()[&key(7)], &old));
@@ -302,11 +484,11 @@ async fn valid_update_relaunches_a_closed_listener() {
   // Paused devices keep the saved identity. Only a forgotten host gets a fresh one.
   close(&mut access);
   access.update(Some(host.clone()), vec![], &bots).unwrap();
-  assert!(matches!(access.status(), RemoteStatus::Starting));
+  assert!(matches!(access.status(None), RemoteStatus::Starting));
   assert!(access.host.secret == host.secret);
   close(&mut access);
   access.update(None, vec![], &bots).unwrap();
-  assert!(matches!(access.status(), RemoteStatus::Starting));
+  assert!(matches!(access.status(None), RemoteStatus::Starting));
   assert!(access.host.secret != host.secret);
   drop(access.stop());
 }

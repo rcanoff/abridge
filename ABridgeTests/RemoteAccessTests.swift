@@ -266,3 +266,63 @@ struct RemoteAccessTests {
         #expect(settings.remoteDevices.isEmpty)
     }
 }
+
+extension RemoteAccessTests {
+    @Test
+    func grokSetupReturnsToConnectionsWithoutStartingADotOrGrantingAccess() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (settings, _) = try await ready()
+        await settings.applyRemoteAccessChange(false)
+        settings.appSettings.experimentalFeaturesEnabled = false
+        let context = BotContext(
+            settings: settings, app: TestStores.appStore(),
+            calendars: CalendarSharingStore(defaults: defaults) { _ in [] }, workspace: BotWorkspace()
+        )
+        let grok = try await context.create(name: "Work", client: "grok-bot", copying: nil)
+        context.choose(grok)
+        context.beginRemoteSetup(for: grok)
+        #expect(settings.selectedTab == .permissions)
+        #expect(!settings.appSettings.experimentalFeaturesEnabled)
+        settings.appSettings.experimentalFeaturesEnabled = true
+        context.continueRemoteSetup()
+        #expect(settings.selectedTab == .mcp)
+        #expect(!settings.appSettings.remoteAccessEnabled)
+        await settings.applyRemoteAccessChange(true)
+        context.continueRemoteSetup()
+        #expect(settings.selectedTab == .overview)
+        #expect(context.workspace.tab == .connection)
+        #expect(context.selected?.id == grok.id)
+        #expect(context.selected?.permissions.isEmpty == true)
+        #expect(context.activeSetup == nil)
+        #expect(settings.bots.pairing == nil)
+        #expect(context.returningAgent == nil)
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aLateGuideCannotVerifyTheNextAgentOrAResumedDevice(switchAgent: Bool) async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (settings, bot) = try await ready()
+        let first = device("a", bot)
+        let second = try device("b", otherBot(in: settings))
+        try settings.bots.addRemoteDevice(first, host: host)
+        try settings.bots.addRemoteDevice(second, host: host)
+        await settings.refreshBotAccess()
+        let server = settings.serverStore
+        let peer = RemotePeer(peerKey: first.id, botId: bot.id)
+        let entered = await service.holdVerifiedStatus(for: peer)
+        let pending = Task { await server.remoteStatus(for: first) }
+        for await _ in entered { break }
+        if switchAgent {
+            pending.cancel()
+        } else {
+            try await settings.setRemotePaused(true, for: first)
+            let paused = try #require(settings.bots.device(for: bot.id))
+            try await settings.setRemotePaused(false, for: paused)
+        }
+        await service.releaseStatus()
+        #expect(await pending.value == nil)
+        #expect(await server.remoteStatus(for: second) == .ready)
+        #expect(await server.remoteStatus(for: nil) == .ready)
+        if switchAgent { #expect(await server.remoteStatus(for: first) == .verified) }
+    }
+}

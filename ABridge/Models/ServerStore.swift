@@ -10,6 +10,8 @@ final class ServerStore {
     private(set) var clients: [ClientHandshake] = []
     private(set) var unavailableMailIDs: Set<String> = []
     private(set) var generation = 0
+    /// Also changes for live updates that can replace an authorization without restarting the server.
+    private(set) var accessRevision = 0
     private(set) var isStarting = false
     let host = "127.0.0.1"
 
@@ -96,6 +98,7 @@ final class ServerStore {
                 tunnels?.stopAll()
             }
             desired = launch
+            accessRevision += 1
             accessUpdates.append((current, launch))
             if worker == nil {
                 worker = Task { await drainAccessUpdates() }
@@ -141,6 +144,7 @@ final class ServerStore {
         tunnels?.stopAll()
         desired = launch
         generation += 1
+        accessRevision += 1
         withdrawInvitation?()
         activePort = nil
         clients = []
@@ -233,11 +237,15 @@ final class ServerStore {
         return lease
     }
 
-    func remoteStatus() async -> RemoteStatus? {
-        guard runState == .running, desired?.remote != nil else { return nil }
-        let revision = generation
-        let status = await serverService.remoteStatus()
-        return revision == generation ? status : nil
+    func remoteStatus(for device: RemoteDevice?) async -> RemoteStatus? {
+        let revision = accessRevision
+        if device != nil { await worker?.value }
+        guard revision == accessRevision, !Task.isCancelled, runState == .running, desired?.remote != nil
+        else { return nil }
+        let peer = device.map { RemotePeer(peerKey: $0.id, botId: $0.botID) }
+        let status = await serverService.remoteStatus(peer: peer)
+        guard revision == accessRevision, runState == .running, !Task.isCancelled else { return nil }
+        return status
     }
 
     func beginRemotePairing(while isCurrent: () -> Bool) async throws -> any RemotePairingProtocol {

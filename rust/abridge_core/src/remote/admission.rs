@@ -3,7 +3,10 @@
 use std::{
   collections::HashMap,
   io,
-  sync::{Arc, Mutex, MutexGuard, PoisonError, Weak},
+  sync::{
+    Arc, Mutex, MutexGuard, PoisonError, Weak,
+    atomic::{AtomicBool, Ordering},
+  },
 };
 
 use tailcat_rust::{PeerKey, Server};
@@ -14,7 +17,7 @@ use tokio::{
 };
 
 use super::{
-  credentials::Grants,
+  credentials::{Grants, RemotePeer},
   transport::{StreamScope, serve_scoped},
 };
 use crate::{approval::Registry, mcp::McpState};
@@ -25,6 +28,8 @@ pub(super) struct Grant {
   state: Arc<McpState>,
   /// `None` once retired, so a late accept cannot attach.
   streams: Mutex<Option<Vec<ActiveStream>>>,
+  /// This epoch's peer was sent a complete general guide.
+  guide_written: Arc<AtomicBool>,
 }
 
 struct ActiveStream {
@@ -37,6 +42,7 @@ impl Grant {
     Self {
       state,
       streams: Mutex::new(Some(Vec::new())),
+      guide_written: Arc::default(),
     }
   }
 
@@ -50,7 +56,12 @@ impl Grant {
     active.retain(|stream| !stream.task.is_finished());
     let scope = StreamScope::default();
     let approvals = scope.downgrade();
-    let task = tasks.spawn(serve_scoped(stream, Arc::clone(&self.state), scope));
+    let task = tasks.spawn(serve_scoped(
+      stream,
+      Arc::clone(&self.state),
+      scope,
+      Arc::clone(&self.guide_written),
+    ));
     active.push(ActiveStream { approvals, task });
   }
 
@@ -67,6 +78,20 @@ impl Grant {
 
 fn contains(grants: &LiveGrants, peer: &PeerKey, grant: &Arc<Grant>) -> bool {
   grants.get(peer).is_some_and(|other| Arc::ptr_eq(other, grant))
+}
+
+/// Whether the peer's current grant, for this same bot, has delivered a general guide.
+pub(super) fn guide_verified(grants: &LiveGrants, peer: &RemotePeer) -> bool {
+  let mut raw = [0; 32];
+  if hex::decode_to_slice(&peer.peer_key, &mut raw).is_err() {
+    return false;
+  }
+  let Ok(key) = PeerKey::from_bytes(raw) else {
+    return false;
+  };
+  grants.get(&key).is_some_and(|grant| {
+    grant.state.bot_id() == peer.bot_id && grant.streams().is_some() && grant.guide_written.load(Ordering::Relaxed)
+  })
 }
 
 /// Peers whose grant in `left` is absent from or different in `right`.

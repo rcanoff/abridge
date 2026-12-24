@@ -56,7 +56,7 @@ struct BotRecord: Codable {
     }
 
     static func validateClient(_ client: String) throws {
-        guard client == "dot" || client == "custom" || AgentHarness(rawValue: client) != nil else {
+        guard ["dot", "grok-bot", "custom"].contains(client) || AgentHarness(rawValue: client) != nil else {
             throw BotStoreError.invalidProfile
         }
     }

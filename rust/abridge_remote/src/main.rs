@@ -18,17 +18,21 @@ use profile::Profile;
 
 #[derive(Debug, thiserror::Error)]
 enum Error {
-  #[error("usage: abridge-connect pair [--from-env] [profile] | abridge-connect stdio [profile]")]
+  #[error(
+    "usage: abridge-connect pair [--from-env | --from-env=ABRIDGE_INVITATION_<SUFFIX>] [profile] | abridge-connect stdio [profile]; SUFFIX is 1–32 uppercase ASCII letters or digits"
+  )]
   Usage,
   #[error("provide ABRIDGE_INVITATION using a secure secret field before running pair --from-env")]
   MissingInvitation,
+  #[error("selected invitation field is missing or empty; request a fresh masked field")]
+  MissingField,
   #[error("use a profile name of 1–64 ASCII letters, digits, underscores or hyphens, starting with a letter or digit")]
   Name,
   #[error("profile already exists; choose another profile name")]
   Exists,
   #[error("check ~/.abridge-connect (private directory, mode 0700) and the profile (mode 0600), or pair a new profile")]
   Profile,
-  #[error("profile in use; close the other connector or pair another profile for this agent")]
+  #[error("profile in use; stop and check that this is the intended registration before continuing")]
   Busy,
   #[error("profile saved but MCP is not reachable; check that Remote Access is listening before running stdio")]
   NotReady,
@@ -68,7 +72,15 @@ fn main() -> ExitCode {
 fn run() -> Result<(), Error> {
   let mut args = env::args_os().skip(1).peekable();
   let action = args.next().ok_or(Error::Usage)?;
-  let from_env = action == "pair" && args.next_if(|arg| arg == "--from-env").is_some();
+  let from_env = if action == "pair" {
+    args.next_if(|arg| arg == "--from-env" || arg.as_encoded_bytes().starts_with(b"--from-env="))
+  } else {
+    None
+  };
+  let field = from_env
+    .as_deref()
+    .map(|option| pair::environment_field(option).ok_or(Error::Usage))
+    .transpose()?;
   let name = args.next().unwrap_or_else(|| "default".into());
   if args.next().is_some() || (action != "pair" && action != "stdio") {
     return Err(Error::Usage);
@@ -81,8 +93,8 @@ fn run() -> Result<(), Error> {
     .map_err(|_| Error::Runtime)?;
   let result = if action == "pair" {
     profile.ensure_new()?;
-    let invitation = if from_env {
-      pair::from_environment()?
+    let invitation = if let Some(field) = field {
+      pair::from_environment(field)?
     } else {
       pair::invitation()?
     };

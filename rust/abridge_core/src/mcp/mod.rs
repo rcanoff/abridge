@@ -29,6 +29,10 @@ use crate::{
   usage_audit::{EVENT_TOOL_CALL, UsageAuditStore},
 };
 
+/// Response extension on a successful general guide, so the stream that writes it can observe delivery.
+#[derive(Clone)]
+pub(crate) struct GuideReply;
+
 /// One immutable state per credential. The shared union and the key are not available during dispatch.
 pub struct McpState {
   bot_id: String,
@@ -368,7 +372,7 @@ fn handle_tools_call(
           traffic.verified();
         }
         record_tool_call(tool.name, true);
-        json_response(
+        let mut response = json_response(
           StatusCode::OK,
           json_rpc_result(
             id,
@@ -377,7 +381,11 @@ fn handle_tools_call(
               "isError": false
             }),
           ),
-        )
+        );
+        if tool.name == tools::TOOL_GET_SKILL_GUIDE && arguments.get("topic").is_none() {
+          response.extensions_mut().insert(GuideReply);
+        }
+        response
       }
       Err(message) => {
         record_tool_call(tool.name, false);

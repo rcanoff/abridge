@@ -56,14 +56,17 @@ fn test_config() -> ServerConfig {
 }
 
 fn sessions(audit: &Arc<UsageAuditStore>) -> Vec<Arc<McpState>> {
-  let config = test_config();
+  sessions_for(&test_config(), audit)
+}
+
+fn sessions_for(config: &ServerConfig, audit: &Arc<UsageAuditStore>) -> Vec<Arc<McpState>> {
   config
     .bots
     .iter()
     .map(|bot| {
       Arc::new(McpState::new(
         bot,
-        &config,
+        config,
         Arc::new(NoProvider),
         None,
         audit.clone(),
@@ -141,8 +144,21 @@ async fn only_the_authenticated_peer_selects_the_bot() {
 #[tokio::test]
 async fn oversized_reply_preserves_the_request_id_and_warns_against_replaying() {
   let request = br#"{"jsonrpc":"2.0","id":"original","method":"tools/call"}"#;
-  let body = axum::body::Body::from("a completed operation returned too much data");
-  let bytes = transport::response_bytes(body, request, 8).await;
+  let reply = |marked| {
+    let mut response =
+      axum::response::Response::new(axum::body::Body::from("a completed operation returned too much data"));
+    if marked {
+      response.extensions_mut().insert(crate::mcp::GuideReply);
+    }
+    response
+  };
+  for marked in [true, false] {
+    let (bytes, guide) = transport::response_bytes(reply(marked), request, MAX_RESPONSE).await;
+    assert_eq!(&bytes[..], b"a completed operation returned too much data");
+    assert_eq!(guide, marked);
+  }
+  let (bytes, guide) = transport::response_bytes(reply(true), request, 8).await;
+  assert!(!guide);
   let response: Value = serde_json::from_slice(&bytes).unwrap();
   assert_eq!(response["jsonrpc"], "2.0");
   assert_eq!(response["id"], "original");

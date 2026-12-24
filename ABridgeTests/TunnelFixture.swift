@@ -122,7 +122,7 @@ actor TunnelService: ServerServing {
         throw RemoteAccessError.unavailable
     }
 
-    func remoteStatus() -> RemoteStatus? {
+    func remoteStatus(peer _: RemotePeer?) -> RemoteStatus? {
         remoteEnabled ? .ready : nil
     }
 

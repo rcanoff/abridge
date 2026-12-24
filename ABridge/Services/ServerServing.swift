@@ -14,7 +14,7 @@ protocol ServerServing: Sendable {
     func updateAccess(_ request: ServerLaunchRequest) async throws
     func stop() async throws
     func openTunnel(for botID: String) async throws -> TunnelSession
-    func remoteStatus() async -> RemoteStatus?
+    func remoteStatus(peer: RemotePeer?) async -> RemoteStatus?
     func beginRemotePairing() async throws -> any RemotePairingProtocol
     func setUsageLoggingEnabled(_ enabled: Bool) async
     func usageLoggingEnabled() async -> Bool

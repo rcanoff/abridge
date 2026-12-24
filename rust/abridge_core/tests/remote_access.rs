@@ -48,13 +48,13 @@ fn local_launch_never_opens_pairing() {
     Err(CoreError::StateUnavailable)
   ));
   server.start().unwrap();
-  assert!(server.remote_status().is_none());
+  assert!(server.remote_status(None).is_none());
   assert!(matches!(
     server.begin_remote_pairing(),
     Err(CoreError::StateUnavailable)
   ));
   server.stop().unwrap();
-  assert!(server.remote_status().is_none());
+  assert!(server.remote_status(None).is_none());
 }
 
 #[test]
@@ -91,7 +91,7 @@ fn invalid_snapshot_does_not_authorize_or_stop_local_mcp() {
       server.enable_remote(host, peers),
       Err(CoreError::InvalidConfig { .. })
     ));
-    assert!(server.remote_status().is_none());
+    assert!(server.remote_status(None).is_none());
     assert!(server.status().running);
   }
   server.stop().unwrap();

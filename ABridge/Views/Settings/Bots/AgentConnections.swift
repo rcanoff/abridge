@@ -3,9 +3,15 @@ import SwiftUI
 struct AgentConnections: View {
     let context: BotContext
     let bot: BotProfile
-    /// Captured when pairing starts, so the sheet never follows a later selection or row change.
-    @State private var pairingBot: BotProfile?
+    @State private var pairing: Pairing?
     @Environment(\.colorScheme) private var scheme
+
+    /// The sheet belongs to the selected agent and the chosen instructions, not a later selection.
+    private struct Pairing: Identifiable {
+        let bot: BotProfile
+        let isGrok: Bool
+        var id: String { bot.id }
+    }
 
     private var style: BotStyle {
         BotStyle(scheme: scheme)
@@ -23,28 +29,18 @@ struct AgentConnections: View {
         settings.tunnels.record(for: bot.id) != nil || settings.tunnels.isRemoving(bot.id)
     }
 
-    /// A blocked Dot or saved tunnel gets a way back from Settings. Other agents keep the plain links.
-    private var guidesDot: Bool {
-        !context.remoteReady && context.canOwnTunnel(bot)
-            && (bot.client == "dot" || settings.tunnels.record(for: bot.id) != nil)
+    private var guidesRemote: Bool {
+        !context.remoteReady && context.canBeginRemoteSetup(bot) && (bot.prefersConnection || hasTunnel)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            heading("Local connection")
-            DotCard {
-                DotRow(icon: "desktopcomputer", title: "Local MCP",
-                       detail: "Clients on this Mac use the access token. This works independently of remote access.",
-                       compact: true)
-                {
-                    Button("Access token") { context.workspace.tab = .token }
-                }
-            }
+            if !bot.isGrokBot { local }
             heading("Remote connection")
             if settings.appSettings.experimentalFeaturesEnabled {
                 remote
             } else {
-                let connectsDot = guidesDot && bot.client == "dot"
+                let connectsDot = guidesRemote && bot.client == "dot"
                 DotCard {
                     DotRow(icon: "checkmark.shield",
                            title: connectsDot ? "Connect a Dot to this Mac" : "Remote connections are hidden",
@@ -54,19 +50,34 @@ struct AgentConnections: View {
                            compact: true)
                     {
                         Button("macOS Access") {
-                            if guidesDot { context.beginDotSetup(for: bot) } else { context.openMacAccess() }
+                            if guidesRemote { context.beginRemoteSetup(for: bot) } else { context.openMacAccess() }
                         }
                     }
                 }
             }
+            if bot.isGrokBot { local }
         }
         .buttonStyle(DotButtonStyle(.row))
-        .sheet(item: $pairingBot) { bot in
-            RemotePairingSheet(settings: settings, bot: bot)
+        .sheet(item: $pairing) { request in
+            RemotePairingSheet(settings: settings, bot: request.bot, isGrok: request.isGrok)
         }
         .onDisappear { [request = settings.bots.pairing] in
             // Changing the selected agent can tear down the presenter before its sheet dismisses.
             if let request, request.bot.id == bot.id { settings.cancelRemotePairing(request) }
+        }
+    }
+
+    @ViewBuilder private var local: some View {
+        heading("Local connection")
+        DotCard {
+            DotRow(icon: "desktopcomputer", title: "Local MCP",
+                   detail: bot.isGrokBot
+                       ? "Only for clients on this Mac. Never share the access token with Grok Bot."
+                       : "Clients on this Mac use the access token. This works independently of remote access.",
+                   compact: true)
+            {
+                Button("Access token") { context.workspace.tab = .token }
+            }
         }
     }
 
@@ -75,7 +86,7 @@ struct AgentConnections: View {
             DotCard {
                 DotRow(icon: "exclamationmark.triangle", title: notice.title, detail: notice.detail, compact: true) {
                     Button("MCP Server") {
-                        if guidesDot { context.beginDotSetup(for: bot) } else { context.openServer() }
+                        if guidesRemote { context.beginRemoteSetup(for: bot) } else { context.openServer() }
                     }
                 }
             }
@@ -83,7 +94,8 @@ struct AgentConnections: View {
         }
         if let device {
             DotCard {
-                RemoteDeviceRow(context: context, bot: bot, device: device).padding(.vertical, 13)
+                RemoteDeviceRow(context: context, bot: bot, device: device)
+                    .id(device.id).padding(.vertical, 13)
                 if settings.tunnels.isRemoving(bot.id) {
                     Divider()
                     leftoverKey
@@ -124,28 +136,33 @@ struct AgentConnections: View {
     }
 
     @ViewBuilder private var choices: some View {
-        let pairing = settings.bots.pairing
-        DotCard {
-            RemoteListenerRow(settings: settings, bot: bot, pair: { pairingBot = bot })
-                .id(settings.serverStore.generation)
-                .disabled(pairing != nil || settings.tunnels.isSettingUp(bot.id))
-                .padding(.vertical, 13)
-            Divider()
-            DotRow(icon: "lock", title: "OpenAI Tunnel (Dot)",
-                   detail: "Connect a Dot in ChatGPT through your OpenAI account.", compact: true)
-            {
-                Button("Set Up Tunnel…") { context.setUpTunnel(.connect, for: bot) }
-                    .disabled(!context.canSetUpTunnel(.connect, for: bot))
+        let pending = settings.bots.pairing
+        DotCard(outlined: bot.isGrokBot) {
+            RemoteListenerRow(settings: settings, bot: bot) { grok in
+                pairing = Pairing(bot: bot, isGrok: grok)
+            }
+            .id(settings.serverStore.generation)
+            .disabled(pending != nil || settings.tunnels.isSettingUp(bot.id))
+            .padding(.vertical, 13)
+            if !bot.isGrokBot {
+                Divider()
+                DotRow(icon: "lock", title: "OpenAI Tunnel (Dot)",
+                       detail: "Connect a Dot in ChatGPT through your OpenAI account.", compact: true)
+                {
+                    Button("Set Up Tunnel…") { context.setUpTunnel(.connect, for: bot) }
+                        .disabled(!context.canSetUpTunnel(.connect, for: bot))
+                }
             }
         }
-        if let pairing {
-            DotNote(text: pairing.bot.id == bot.id
+        if let pending {
+            DotNote(text: pending.bot.id == bot.id
                 ? "Pairing is in progress for this agent. Finish or cancel it before choosing another connection."
                 : "Another agent is pairing. Finish or cancel that request before pairing this agent.",
                 icon: "clock")
+        } else if !bot.isGrokBot {
+            DotNote(text: "Each agent can have one remote connection. Choose the one this agent will use.",
+                    icon: "info.circle")
         }
-        DotNote(text: "Each agent can have one remote connection. Choose the one this agent will use.",
-                icon: "info.circle")
     }
 
     private var leftoverKey: some View {

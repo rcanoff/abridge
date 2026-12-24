@@ -1,3 +1,4 @@
+use std::ffi::OsStr;
 use std::io::{self, BufRead, IsTerminal, Read};
 use std::os::unix::ffi::OsStringExt;
 use std::time::Duration;
@@ -10,10 +11,27 @@ use zeroize::Zeroizing;
 
 use crate::{Error, Profile, parse_address};
 
-pub(super) fn from_environment() -> Result<Address, Error> {
-  let value = std::env::var_os("ABRIDGE_INVITATION")
+const DEFAULT_FIELD: &str = "ABRIDGE_INVITATION";
+
+/// The field a `--from-env` option selects. Only invitation fields are readable, never arbitrary variables.
+pub(super) fn environment_field(option: &OsStr) -> Option<&str> {
+  if option == "--from-env" {
+    return Some(DEFAULT_FIELD);
+  }
+  let field = option.to_str()?.strip_prefix("--from-env=")?;
+  let suffix = field.strip_prefix("ABRIDGE_INVITATION_")?;
+  ((1..=32).contains(&suffix.len()) && suffix.bytes().all(|c| c.is_ascii_uppercase() || c.is_ascii_digit()))
+    .then_some(field)
+}
+
+pub(super) fn from_environment(field: &str) -> Result<Address, Error> {
+  let value = std::env::var_os(field)
     .filter(|value| !value.is_empty())
-    .ok_or(Error::MissingInvitation)?;
+    .ok_or(if field == DEFAULT_FIELD {
+      Error::MissingInvitation
+    } else {
+      Error::MissingField
+    })?;
   let bytes = Zeroizing::new(value.into_vec());
   parse_address(&bytes).ok_or(Error::Invitation)
 }

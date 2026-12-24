@@ -4,7 +4,6 @@ struct RemoteDeviceRow: View {
     let context: BotContext
     let bot: BotProfile
     let device: RemoteDevice
-    @State private var status: RemoteStatus = .starting
     @State private var confirming = false
     /// Captured when renaming starts, so the sheet never follows a later selection or row change.
     @State private var renaming: RemoteDevice?
@@ -57,22 +56,22 @@ struct RemoteDeviceRow: View {
             if let blocker = settings.remoteBlocker {
                 Text(blocker).textSelection(.enabled)
             } else if !device.isPaused {
-                switch status {
-                case .starting:
-                    Text("Starting remote access…")
-                case .ready:
-                    Label("Listening for this device", systemImage: "lock.shield")
-                case .unavailable:
-                    RemoteUnavailableLabel()
-                }
+                RemoteGuideStatus(context: context, device: device, isGrok: bot.isGrokBot)
+                    .id(settings.serverStore.accessRevision)
             }
             Text("This device gets the agent’s current and future permissions. "
                 + "On a Grok Bot computer, every Grok Bot on that account shares them.")
                 .font(.callout).foregroundStyle(.secondary)
-            Text("Use `abridge-connect stdio` for MCP. If you named the profile, append its name.")
-                .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            if !bot.isGrokBot {
+                Text("Use `abridge-connect stdio` for MCP. If you named the profile, append its name.")
+                    .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
+            }
+            DisclosureGroup(bot.isGrokBot ? "Update Grok Bot" : "Using Grok Bot?") {
+                GrokBotSetup(bot: bot).padding(.top, 8)
+                Text("Removing a connector in Grok doesn’t revoke access. Choose Revoke here first.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
-        .task(id: settings.remoteGeneration) { await settings.watchRemoteStatus($status) }
         .sheet(item: $renaming) { RemoteDeviceRenameSheet(context: context, device: $0) }
     }
 
@@ -114,6 +113,43 @@ struct RemoteDeviceRow: View {
 
     private func record(_ event: String) {
         context.record(bot, event: event, detail: "Tailcat · This agent only")
+    }
+}
+
+private struct RemoteGuideStatus: View {
+    let context: BotContext
+    let device: RemoteDevice
+    let isGrok: Bool
+    @State private var status: RemoteStatus = .starting
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            switch status {
+            case .starting:
+                Text("Starting remote access…")
+            case .ready:
+                Label("Listening for this device", systemImage: "lock.shield")
+                if isGrok {
+                    Text("Once the connector is registered, send this test in a new message. "
+                        + "No app permissions are needed.")
+                    CopyButton(title: "Copy Test Prompt") {
+                        "Using only the ABridge connector you just set up, call abridge_get_skill_guide with {}. "
+                            + "Report success or failure. Don’t call any other tool or read any personal data."
+                    }
+                }
+            case .verified:
+                Label("Guide verified", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("This Mac sent the guide to the paired computer. This isn’t a live connection indicator.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Button("Choose Permissions") { context.workspace.tab = .permissions }
+                    .buttonStyle(DotButtonStyle())
+            case .unavailable:
+                RemoteUnavailableLabel()
+            }
+        }
+        .task(id: context.settings.remoteGeneration) {
+            await context.settings.watchRemoteStatus($status, for: device)
+        }
     }
 }
 

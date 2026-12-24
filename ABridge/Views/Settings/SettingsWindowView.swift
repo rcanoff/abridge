@@ -25,21 +25,21 @@ struct SettingsWindowView: View {
     var body: some View {
         ZStack {
             Group {
-                if let setup, !workspace.adding, workspace.tunnelSetup == nil, workspace.dotReturn == nil {
+                if let setup, !workspace.adding, workspace.tunnelSetup == nil, workspace.remoteReturn == nil {
                     SetupGuide(context: context, step: setup, move: moveSetup)
                 } else {
                     HStack(spacing: 0) {
                         BotSidebar(context: context)
                         VStack(spacing: 0) {
                             detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                            if let bot = context.returningDot,
+                            if let bot = context.returningAgent,
                                settingsStore.selectedTab == .permissions || settingsStore.selectedTab == .mcp
                             {
                                 returnFooter(bot)
                             }
                         }
-                        .onChange(of: context.returningDot?.id) { _, id in
-                            if id == nil { workspace.dotReturn = nil }
+                        .onChange(of: context.returningAgent?.id) { _, id in
+                            if id == nil { workspace.remoteReturn = nil }
                         }
                     }
                 }
@@ -109,12 +109,12 @@ struct SettingsWindowView: View {
                 workspace.adding = false
                 workspace.tunnelSetup = nil
             }
-            if tab != .permissions, tab != .mcp { workspace.dotReturn = nil }
+            if tab != .permissions, tab != .mcp { workspace.remoteReturn = nil }
         }
         .onChange(of: workspace.tunnelSetup) { _, step in
             if setup != nil, step != nil { moveSetup(nil) }
         }
-        .onChange(of: workspace.dotReturn != nil) { _, returning in
+        .onChange(of: workspace.remoteReturn != nil) { _, returning in
             if returning { moveSetup(nil) }
         }
         .onChange(of: context.activeSetup == nil) { _, ended in
@@ -128,7 +128,7 @@ struct SettingsWindowView: View {
         }
         .onAppear {
             presentationStore.settingsWindowDidOpen()
-            if workspace.selectedID == nil, context.selected?.client == "dot" { workspace.tab = .connection }
+            if workspace.selectedID == nil, context.selected?.prefersConnection == true { workspace.tab = .connection }
             refreshAccess()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -138,8 +138,8 @@ struct SettingsWindowView: View {
             context.dismiss()
             workspace.adding = false
             workspace.tunnelSetup = nil
-            workspace.dotReturn = nil
-            workspace.tab = context.selected?.client == "dot" ? .connection : .permissions
+            workspace.remoteReturn = nil
+            workspace.tab = context.selected?.prefersConnection == true ? .connection : .permissions
             presentationStore.settingsWindowDidClose()
         }
     }
@@ -197,7 +197,7 @@ struct SettingsWindowView: View {
         setup = next
     }
 
-    /// What still blocks the Dot, and the button that leads there when it isn’t on this tab.
+    /// What still blocks remote setup, and the button that leads there when it isn’t on this tab.
     private var returnStep: (text: String, button: String?) {
         let onServerTab = settingsStore.selectedTab == .mcp
         if context.remoteReady { return ("Everything is ready.", "Continue setup") }
@@ -233,12 +233,12 @@ struct SettingsWindowView: View {
                 Button("Back to agent") { context.choose(bot, tab: .connection) }
                     .buttonStyle(.link).foregroundStyle(style.link).fixedSize()
                 if let button = step.button {
-                    Button(button, action: context.continueDotSetup).buttonStyle(DotButtonStyle()).fixedSize()
+                    Button(button, action: context.continueRemoteSetup).buttonStyle(DotButtonStyle()).fixedSize()
                 }
             }
             .padding(.horizontal, 28).padding(.vertical, 14)
         }
-        .accessibilityElement(children: .contain).accessibilityLabel("Dot setup")
+        .accessibilityElement(children: .contain).accessibilityLabel("Remote setup")
     }
 
     @ViewBuilder private var detail: some View {
@@ -290,7 +290,7 @@ struct SettingsWindowView: View {
                     .padding(.horizontal, 28).padding(.top, 25)
                 if settingsStore.selectedTab == .mcp {
                     MCPSettingsView(settingsStore: settingsStore, serverStore: serverStore,
-                                    forDotSetup: context.returningDot != nil)
+                                    forRemoteSetup: context.returningAgent != nil)
                 } else {
                     GeneralSettingsView(settingsStore: settingsStore, presentationStore: presentationStore,
                                         updater: updaterService)

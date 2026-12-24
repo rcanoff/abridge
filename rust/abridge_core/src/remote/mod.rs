@@ -30,6 +30,8 @@ pub enum RemoteStatus {
   Starting,
   Ready,
   Unavailable,
+  /// Ready, and the peer asked about has received a general guide under its current grant.
+  Verified,
 }
 
 struct Ready {
@@ -149,11 +151,16 @@ impl RemoteAccess {
     self.grants.is_closed()
   }
 
-  pub fn status(&self) -> RemoteStatus {
+  /// Without a peer, only the listener's own state.
+  pub fn status(&self, peer: Option<&RemotePeer>) -> RemoteStatus {
     if self.is_closed() {
       RemoteStatus::Unavailable
     } else if self.ready.borrow().is_some() {
-      RemoteStatus::Ready
+      if peer.is_some_and(|peer| admission::guide_verified(&self.grants.borrow(), peer)) {
+        RemoteStatus::Verified
+      } else {
+        RemoteStatus::Ready
+      }
     } else {
       RemoteStatus::Starting
     }

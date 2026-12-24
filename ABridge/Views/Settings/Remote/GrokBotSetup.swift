@@ -2,19 +2,20 @@ import SwiftUI
 
 struct GrokBotSetup: View {
     let bot: BotProfile
+    var pair: (() -> Void)?
 
     /// Public text only: the prompt can enter chat history.
     static let prompt = """
     Set up ABridge on your Grok Bot Linux computer using the abridge-setup skill at \
-    https://raw.githubusercontent.com/rcanoff/abridge/v0.19.0/skills/abridge-setup/SKILL.md. \
+    https://raw.githubusercontent.com/rcanoff/abridge/v0.22.0/skills/abridge-setup/SKILL.md. \
     I understand all Grok Bots on my account will share the selected agent’s current and future permissions. \
-    First follow “Choose setup, upgrade or recovery” to decide whether pairing is needed and which profile to use. \
-    Never open a key file, or reuse or replace a profile or connector without my confirmation. \
-    Install the verified release. Only if pairing is needed, ask for ABRIDGE_INVITATION using the masked \
-    secure secret card, never a normal message, then run pair --from-env with the chosen unused profile and \
-    show me the 16-character fingerprint. After I approve it on my Mac, or confirm an existing pairing, \
-    add or update the ABridge Command MCP connector. Verify it only with abridge_get_skill_guide, \
-    without reading personal data.
+    Follow “Choose setup, upgrade or recovery” first. Never open a key file or replace a connection. \
+    Confirm the intended profile and install the verified GitHub release. Keep upgrade arguments unchanged. \
+    Only if pairing is needed, request a new masked secure card with a confirmed unused field name \
+    starting with ABRIDGE_INVITATION_. Never reuse a Vault entry or ask for secrets in chat. \
+    Use the skill’s named-field pairing command with a new profile and show the 16-character fingerprint. \
+    After approval on my Mac or confirmation of an existing pairing, register or update the Command connector. \
+    Verify only with abridge_get_skill_guide and {}, without reading personal data.
     """
 
     static var promptURL: URL? {
@@ -27,22 +28,39 @@ struct GrokBotSetup: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("Grok Bot").font(.headline)
-            Text("All Grok Bots on the account you pair share \(bot.name)’s current and future permissions. "
-                + "For another Grok account, add a separate agent.")
+        VStack(alignment: .leading, spacing: 10) {
+            Text(pair == nil ? "Update the Grok Bot connector" : "1. Open Grok Bot").font(.headline)
+            Text("All Bots on this Grok account share \(bot.name)’s current and future permissions. "
+                + "Use a separate agent and pairing for each account.")
                 .font(.callout)
-            HStack {
-                if let url = Self.promptURL, NSWorkspace.shared.urlForApplication(toOpen: url) != nil {
-                    Link("Open Grok Bot", destination: url)
-                }
-                CopyButton(title: "Copy Setup Prompt") { Self.prompt }
+            Text(pair == nil
+                ? "Confirm the computer and profile. Grok updates the connector without pairing again."
+                : "Check the account, then review and send the prompt. Grok installs a verified connector from GitHub.")
+                .fixedSize(horizontal: false, vertical: true)
+            ViewThatFits(in: .horizontal) {
+                HStack { actions }
+                VStack(alignment: .leading) { actions }
             }
-            Text("Check that Grok Bot is signed in to the account you want, then review and send the prompt. "
-                + "If it doesn’t appear, paste it into a new message. If Grok opens its secure form, choose "
-                + "Pair Device. Approve only the 16-character fingerprint shown by that account’s computer. "
-                + "Never paste an invitation into a message.")
+            Text("If the prompt doesn’t appear, copy it into a new Grok Bot message.")
                 .font(.callout).foregroundStyle(.secondary)
+            if let pair {
+                Divider()
+                Text("2. Pair this account").font(.headline)
+                Text("Wait for a new, empty masked field whose name starts with ABRIDGE_INVITATION_. "
+                    + "Never paste an invitation into chat or replace a saved field.")
+                Button("Pair Device…", action: pair).buttonStyle(DotButtonStyle())
+                Text("Your plan and workspace must allow a Bot computer, secure forms and custom Command connectors.")
+                    .font(.callout).foregroundStyle(.secondary)
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private var actions: some View {
+        if let url = Self.promptURL, NSWorkspace.shared.urlForApplication(toOpen: url) != nil {
+            Link("Open Grok Bot", destination: url)
+                .buttonStyle(DotButtonStyle(pair == nil ? .row : .primary))
+        }
+        CopyButton(title: "Copy Setup Prompt") { Self.prompt }
     }
 }

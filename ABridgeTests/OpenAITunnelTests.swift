@@ -165,7 +165,7 @@ struct OpenAITunnelTests {
     }
 
     @Test
-    func selectingADotDoesNotChangeTheDefaultTabForOtherClients() throws {
+    func onlyRemoteClientsOpenOnConnectionsByDefault() throws {
         let domain = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -177,6 +177,10 @@ struct OpenAITunnelTests {
                                  calendars: CalendarSharingStore(defaults: defaults) { _ in [] }, workspace: workspace)
         try context.choose(BotStore.newProfile(name: "Chief", client: "dot"))
         #expect(workspace.tab == .connection)
+        try context.choose(BotStore.newProfile(name: "Cloud", client: "grok-bot"))
+        #expect(workspace.tab == .connection)
+        try context.choose(BotStore.newProfile(name: "Terminal", client: "grok"))
+        #expect(workspace.tab == .permissions)
         try context.choose(BotStore.newProfile(name: "Other", client: "custom"))
         #expect(workspace.tab == .permissions)
     }

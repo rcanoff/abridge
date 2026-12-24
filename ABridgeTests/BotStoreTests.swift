@@ -82,6 +82,40 @@ struct BotStoreTests {
         #expect(try storage.loadBearerToken()?.contains(oldToken) == false)
     }
 
+    @Test
+    func grokBotAgentsPersistWithoutAccessAndWithSeparateCredentials() throws {
+        let first = try BotStore.newProfile(name: "Grok Bot", client: "grok-bot")
+        let second = try BotStore.newProfile(name: "Grok Bot 2", client: "grok-bot")
+        let local = try BotStore.newProfile(name: "Terminal", client: "grok")
+        try open().replace([first, second, local])
+        let restored = open().profiles
+        #expect(restored == [first, second, local])
+        #expect(restored.map(\.client) == ["grok-bot", "grok-bot", "grok"])
+        for profile in restored {
+            #expect(profile.permissions.isEmpty)
+            #expect(profile.mailTools.isEmpty)
+        }
+        #expect(Set(restored.map(\.id)).count == 3)
+        #expect(Set(restored.compactMap(\.token)).count == 3)
+    }
+
+    @Test(arguments: ["", "grokbot", "Grok Bot", "GROK-BOT", "grok-bot "])
+    func unknownClientsAreNeverSaved(client: String) throws {
+        #expect(throws: BotStoreError.invalidProfile) { try BotStore.newProfile(name: "Work", client: client) }
+        let store = open()
+        let bot = BotProfile(name: "Work", client: client, token: nil)
+        #expect(throws: BotStoreError.invalidProfile) { try store.replace([bot]) }
+        #expect(try storage.loadBearerToken() == nil)
+    }
+
+    @Test
+    func suggestedNamesSkipExistingAgentsWhateverTheirCase() {
+        let names = ["chief", "GROK BOT", "Grok Bot 2"]
+        #expect(AddBotView.suggestedName(for: "grok-bot", avoiding: names) == "Grok Bot 3")
+        #expect(AddBotView.suggestedName(for: "dot", avoiding: names) == "Chief 2")
+        #expect(AddBotView.suggestedName(for: "grok-bot", avoiding: ["Chief"]) == "Grok Bot")
+    }
+
     @Test(arguments: [" \n", String(repeating: "x", count: 49)])
     func creationAndEditsEnforceNameLength(name: String) throws {
         #expect(throws: BotStoreError.invalidName) { try BotStore.newProfile(name: name, client: "dot") }
