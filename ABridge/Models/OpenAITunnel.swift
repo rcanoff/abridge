@@ -26,10 +26,10 @@ enum TunnelSetupError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .unavailable: "This bot can’t connect right now. Check its access token and the MCP server."
+        case .unavailable: "This agent can’t connect right now. Check its access token and the MCP server."
         case .invalidID: "Copy the tunnel ID starting with tunnel_ from OpenAI Platform, then paste it here."
         case .invalidKey: "Paste a restricted OpenAI key starting with sk-. Don’t use an admin key."
-        case .duplicate: "That tunnel belongs to another bot. Create a separate tunnel for this bot."
+        case .duplicate: "That tunnel belongs to another agent. Create a separate tunnel for this agent."
         case .keychain: "Couldn’t access the OpenAI key in Keychain. Unlock your login keychain and try again."
         case .browser: "Couldn’t open the page. Check your default browser and try again."
         case .clipboard: "Couldn’t copy to the clipboard. Try again."

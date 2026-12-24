@@ -77,7 +77,7 @@ impl Names {
     match self.unavailable {
       Unavailable::No => None,
       Unavailable::Disabled => Some(
-        "Contact names are not available: this bot cannot list contacts. People appear as handles \
+        "Contact names are not available: this agent cannot list contacts. People appear as handles \
          only; query, from, and chat_name match handles (phone numbers and addresses) and group names, not \
          contact names.",
       ),

@@ -26,7 +26,7 @@ struct BotSidebar: View {
             navigation("All Activity", icon: "waveform.path.ecg", tab: .activity).padding(.top, 1)
             Rectangle().fill(style.separator).frame(height: 1)
                 .padding(.horizontal, 6).padding(.top, 15).padding(.bottom, 14)
-            Text("Bots").foregroundStyle(style.secondary)
+            Text(SettingsTab.overview.title).foregroundStyle(style.secondary)
                 .font(.system(size: 12, weight: .semibold)).padding(.leading, 11)
                 .frame(height: 17).padding(.bottom, 8)
             ScrollViewReader { reader in
@@ -39,7 +39,7 @@ struct BotSidebar: View {
                         Button(action: context.addBot) {
                             HStack(spacing: 10) {
                                 Image(systemName: "plus").font(.system(size: 16)).frame(width: 23)
-                                Text("Add bot")
+                                Text("Add Agent")
                             }
                             .foregroundStyle(adding ? .white : style.link)
                             .padding(.leading, 13)

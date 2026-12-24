@@ -28,20 +28,20 @@
     <p>Ask Codex which tasks are due before your next meeting. You can give it one reminder list and one calendar without turning on Full Disk Access or sharing your messages.</p>
 
     <h2>1. Start ABridge</h2>
-    <p>On an Apple silicon Mac running macOS 27 or later, <a href="../#setup">install ABridge</a>. Choose <b>Start server</b>, then <b>Add bot</b>. Name the bot and select Codex.</p>
+    <p>On an Apple silicon Mac running macOS 27 or later, <a href="../#setup">install ABridge</a>. Choose <b>Start server</b>, then <b>Add Agent</b>. Name the agent and select Codex.</p>
     <h2>2. Choose a list</h2>
-    <p>In <b>macOS Access</b>, allow ABridge to use Reminders. Select your Codex bot and open <b>Permissions → Reminders</b>. Choose a list such as Work, select <b>Read-only</b>, then save. Leave <b>All lists</b> unchecked.</p>
+    <p>In <b>macOS Access</b>, allow ABridge to use Reminders. Select your Codex agent and open <b>Permissions → Reminders</b>. Choose a list such as Work, select <b>Read-only</b>, then save. Leave <b>All lists</b> unchecked.</p>
     <p>For meeting times, repeat this under <b>Calendars</b>. Use <b>Test access</b> to check that Codex can list reminders in Work but not Personal.</p>
     <picture data-title="Reminders for Codex">
       <source media="(prefers-color-scheme: dark)" srcset="../assets/codex-reminders-dark.webp">
-      <img src="../assets/codex-reminders.webp" loading="lazy" width="1568" height="1259" alt="Codex has four read and search tools on Work, with Shopping, Personal, and all actions unchecked">
+      <img src="../assets/codex-reminders.webp" loading="lazy" width="964" height="774" alt="Codex has four read and search tools on Work, with Shopping and Personal unchecked and changes denied">
     </picture>
     <h2>3. Add the server to Codex</h2>
-    <p>On the bot’s <b>Access token</b> tab, choose <b>Connect agent… → Codex</b>. Copy and run the command in Terminal. This adds ABridge for all projects. The copied URL contains this bot’s token, even though the preview hides it. Keep the entire URL private.</p>
+    <p>On the agent’s <b>Access token</b> tab, choose <b>Connect client… → Codex</b>. Copy and run the command in Terminal. This adds ABridge for all projects. The copied URL contains this agent’s token, even though the preview hides it. Keep the entire URL private.</p>
     <h2>4. Ask about your day</h2>
     <p>Keep ABridge running, open a Codex session, and try:</p>
     <blockquote>List my overdue and due-today reminders. Suggest a time to tackle them before my first afternoon meeting. Don’t change anything.</blockquote>
-    <p>If Codex misses a task, check that its list is shared with this bot. To let Codex complete tasks later, select <b>Complete reminders</b> under <b>Reminders</b>. You can leave creation and deletion off.</p>
+    <p>If Codex misses a task, check that its list is shared with this agent. To let Codex complete tasks later, select <b>Complete reminders</b> under <b>Reminders</b>. You can leave creation and deletion off.</p>
     <p>Codex may send tool results to its model provider. <a href="../#faq">Learn about local access and privacy</a>.</p>
   </main>
 </body>

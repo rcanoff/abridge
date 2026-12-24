@@ -65,7 +65,7 @@ macro_rules! bulk_selection {
      sample (up to 10 cards). A message can also be in failed if only some copies or flags changed. \
      Unconfirmed writes may have taken effect. undo gives a tool and arguments, or calls to run in order, \
      for confirmed changes only. Pass undo arguments intact to target just those copies. Changes and \
-     previews require this bot's permission for the operation on each selected account."
+     previews require this agent's permission for the operation on each selected account."
   };
 }
 
@@ -76,14 +76,14 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     provider: "mail",
     operation: "list_accounts",
     description: concat!(
-      "List mail accounts this bot can enumerate: account_identifier, address, aliases (other addresses the account \
+      "List mail accounts this agent can enumerate: account_identifier, address, aliases (other addresses the account \
        sends and receives as, usable as from when composing; absent when there are none), display_name (the \
        account's label in ABridge, never put on mail), sender_name (the name recipients see on mail composed from \
        this account; absent when mail goes out as the bare address), state (connecting, \
        syncing, idle, offline, auth_failed, error), message_count (messages cached with their headers), \
        bodies_cached_count (messages whose body is cached too), sync_note while the first message list load is \
        running (from the first moment, so an empty account and one still loading differ) or bodies are still \
-       being fetched, last_sync and last_error, can_write / can_send (whether this bot has any such tools here), and \
+       being fetched, last_sync and last_error, can_write / can_send (whether this agent has any such tools here), and \
        archive_style: mailbox (archive is a mailbox) or gmail_all_mail (Gmail labels: archiving removes INBOX and \
        the message stays in All Mail). Subject and \
        sender search covers every cached message; body search and snippets cover messages whose body is \

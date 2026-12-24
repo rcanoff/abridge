@@ -43,7 +43,7 @@ struct RemotePairingSheet: View {
                     Text("Resume the server and enable Remote Access to connect. No new invitation is needed.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                Text("Grok Bot can now finish setup. For another agent, set its MCP server command to:")
+                Text("Grok Bot can now finish setup. For another client, set its MCP server command to:")
                 Text("abridge-connect stdio").monospaced().textSelection(.enabled)
                 Text("If you named the profile, append its name after `stdio`.")
                     .font(.callout).foregroundStyle(.secondary)
@@ -80,9 +80,9 @@ struct RemotePairingSheet: View {
                 TextField("Device name", text: $name, prompt: Text("Work laptop")).labelsHidden()
             }
             GridRow {
-                Text("Bot")
-                Picker("Bot", selection: $botID) {
-                    Text("Choose a bot").tag(nil as String?)
+                Text("Agent")
+                Picker("Agent", selection: $botID) {
+                    Text("Choose an agent").tag(nil as String?)
                     ForEach(settings.bots.profiles) { profile in
                         if profile.token != nil { Text(profile.name).tag(profile.id) }
                     }
@@ -90,8 +90,8 @@ struct RemotePairingSheet: View {
                 .labelsHidden()
             }
         }
-        Text("This device gets the bot’s current and future permissions. "
-            + "For Grok Bot, that includes every Bot on your Grok account.")
+        Text("This device gets the agent’s current and future permissions. "
+            + "For Grok Bot, all Grok Bots on your account share those permissions.")
             .font(.callout).foregroundStyle(.secondary)
         if !deviceName.isEmpty, !RemoteAccess.validName(deviceName) {
             Text("Use up to 48 characters on one line.").font(.callout).foregroundStyle(.red)
@@ -101,7 +101,7 @@ struct RemotePairingSheet: View {
     private var invitation: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text("For Grok Bot, paste the invitation into the masked ABRIDGE_INVITATION field. "
-                + "For another agent, run this command and use its private prompt:")
+                + "For another client, run this command and use its private prompt:")
             HStack {
                 Text("abridge-connect pair").monospaced().textSelection(.enabled)
                 Spacer()

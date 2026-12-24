@@ -75,13 +75,13 @@ function mailPage() {
       );
     })
     .join('');
-  return `<div class="note blue">${icon('lock', 17)}<div>New accounts are private. Adding an address doesn’t give any bot access.</div></div>
+  return `<div class="note blue">${icon('lock', 17)}<div>New accounts are private. Adding an address doesn’t give any agent access.</div></div>
  <div class="grouphead"><h2>Accounts <span class="muted">· ${state.accounts.length}</span></h2>${btn('addAccount', icon('add', 15) + 'Add account…', 'button primary')}</div>
  <div class="group">${rows || '<div class="empty">No accounts yet. Add an email address to get started.</div>'}</div>
  <p class="hint">Use sample addresses only. The demo never connects to a mail provider.</p>
- <div class="grouphead"><h2>Access by bot</h2></div>
+ <div class="grouphead"><h2>Access by agent</h2></div>
  ${bots ? `<div class="group">${bots}</div>
- <p class="hint">Select a bot to open Permissions → Mail. Only that bot’s access will change.</p>` : `<p class="hint">${btn('add', 'Add a bot', 'link')} to share a mail account.</p>`}`;
+ <p class="hint">Select an agent to open Permissions → Mail. Only that agent’s access will change.</p>` : `<p class="hint">To share a mail account, choose ${btn('add', 'Add Agent', 'link')}.</p>`}`;
 }
 
 // Sample mail accounts and verification. The password is a non-editable label.
@@ -258,10 +258,10 @@ function reviewAccount(account, draft) {
     ['User name', connection.username],
   ];
   const access = changed
-    ? 'Changing server or sign-in settings removes this account from every bot. Grant access again inside each bot.'
+    ? 'Changing server or sign-in settings removes this account from every agent. Grant access again in each agent’s Permissions → Mail.'
     : account
-      ? 'These changes keep this account’s existing bot permissions.'
-      : 'No bot will have access until you choose this address in its Mail permissions.';
+      ? 'These changes keep this account’s existing agent permissions.'
+      : 'No agent will have access until you choose this address in its Mail permissions.';
   dialog(
     'Review account',
     'Verification preview · No sign-in attempted',
@@ -282,9 +282,9 @@ function reviewAccount(account, draft) {
       } else state.accounts.push({ id: randomId(), ...draft });
       done(
         !account
-          ? 'Account added · Not shared with any bot'
+          ? 'Account added · Not shared with any agent'
           : changed
-            ? 'Account updated · Bot access cleared'
+            ? 'Account updated · Agent access cleared'
             : 'Account updated'
       );
     },
@@ -324,7 +324,7 @@ function editMail() {
       'Mail',
       `Permissions for ${b.name}`,
       image('mail', 40),
-      '<div class="mailEmpty"><strong>No mail accounts yet</strong><p class="sub">First add an address in Mail Accounts. Then come back here to choose what this bot can do.</p></div>',
+      '<div class="mailEmpty"><strong>No mail accounts yet</strong><p class="sub">First add an address in Mail Accounts. Then come back here to choose what this agent can do.</p></div>',
       'Open Mail Accounts',
       actions.mail
     );
@@ -376,7 +376,7 @@ function editMail() {
     );
     const sending = Object.values(accounts).some(tools => tools.some(t => t.startsWith('Send ')));
     $('#mailWarning').textContent = sending
-      ? 'This bot can send mail from the accounts where you allowed sending. This preview never sends mail.'
+      ? 'This agent can send mail from the accounts where you allowed sending. This preview never sends mail.'
       : 'New accounts start with no access.';
     $('#footnote').textContent = empty
       ? 'Choose a tool or select No access.'

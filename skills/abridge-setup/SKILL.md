@@ -9,9 +9,9 @@ Connect the **Bot’s Linux computer** to the user’s running ABridge Mac app. 
 
 ## Before installing
 
-**Every Bot on this Grok account can use the selected ABridge bot’s current and future permissions.** They share a computer and its credentials. If the user needs isolation, stop. Explain this and get consent unless the user already acknowledged it in the setup request. Do not ask them to reconfirm steps they already authorized.
+**Every Bot on this Grok account can use the selected ABridge agent’s current and future permissions.** They share a computer and its credentials. If the user needs isolation, stop. Explain this and get consent unless the user already acknowledged it in the setup request. Do not ask them to reconfirm steps they already authorized.
 
-On the Mac (Apple silicon, macOS 26+, ABridge 0.15.0 or later), have the user choose a dedicated, minimally privileged bot and enable **macOS Access → Experimental features**. In **MCP Server**, turn on **Enable server**, resume if paused, enable **Allow remote access** and wait for **Listening for paired devices**. Keep the Mac awake. Stop if the server is unavailable or **Pair Device** is disabled.
+On the Mac (Apple silicon, macOS 26+, ABridge 0.15.0 or later), have the user choose a dedicated, minimally privileged ABridge agent and enable **macOS Access → Experimental features**. In **MCP Server**, turn on **Enable server**, resume if paused, enable **Allow remote access** and wait for **Listening for paired devices**. Keep the Mac awake. Stop if the server is unavailable or **Pair Device** is disabled.
 
 ## Install on the Bot computer
 
@@ -34,8 +34,8 @@ On any failure **stop**. Never use an unsigned substitute, ignore verification, 
 
 ## Pair once
 
-1. Check only for existence of `~/.abridge-connect/grok.key` with `test -e`. Never read, print, copy or replace a profile. If it exists, skip pairing only after the user confirms the original device, Mac, ABridge bot and its grants in the Mac’s paired-device list. If the bot is different or the identity is uncertain, stop. Do not register or test that profile.
-2. Ask for `ABRIDGE_INVITATION` using Grok Bot’s **masked secure secret card**, not a chat message or a login form. Tell the user: open the secure form, choose **Pair Device** on the Mac, name the connection, select the bot, then paste **Copy Invitation** only in the masked field. This one-use invitation expires within five minutes; Grok’s vault can retain the expired value. Never ask for a Mac bearer token or a permanent key. Never reuse an earlier card value.
+1. Check only for existence of `~/.abridge-connect/grok.key` with `test -e`. Never read, print, copy or replace a profile. If it exists, skip pairing only after the user confirms the original device, Mac, ABridge agent and its grants in the Mac’s paired-device list. If the ABridge agent is different or the identity is uncertain, stop. Do not register or test that profile.
+2. Ask for `ABRIDGE_INVITATION` using Grok Bot’s **masked secure secret card**, not a chat message or a login form. Tell the user: open the secure form, choose **Pair Device** on the Mac, name the connection, select the ABridge agent, then paste **Copy Invitation** only in the masked field. This one-use invitation expires within five minutes; Grok’s vault can retain the expired value. Never ask for a Mac bearer token or a permanent key. Never reuse an earlier card value.
 3. After submission, run the verified absolute executable with `pair --from-env grok`. Grok injects the variable. Never expand, inspect, echo or pass its value in a command, argument, file, URL, log or connector configuration. Keep the process running and read its stderr as it arrives. If secure injection is unavailable, offer a private terminal takeover with `pair grok` instead. Never accept a secret in ordinary chat.
 4. Show the **16-character fingerprint** from that running command immediately. The user must compare all characters with the Mac and approve there. Reject any mismatch. Wait for `Paired with ABridge.` and a successful exit before registration. Do not require another confirmation message if the command has already succeeded.
 

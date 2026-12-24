@@ -86,8 +86,8 @@ struct BotAccessRequest: View {
                 + "Pairings are saved, but you’ll need to turn Remote Access back on separately."
         }
         text += allowed
-            ? "\n\nRemoving access blocks the affected tools for every bot. Their saved choices stay in place."
-            : "\n\nThis applies to ABridge on this Mac. It doesn’t select tools for any bot."
+            ? "\n\nRemoving access blocks the affected tools for every agent. Their saved choices stay in place."
+            : "\n\nThis applies to ABridge on this Mac. It doesn’t select tools for any agent."
         let affected = context.settings.bots.profiles.filter { bot in
             bot.token != nil && ProviderPermissionKind.botOrder.contains { kind in
                 let grant = bot.grant(for: kind)
@@ -99,7 +99,7 @@ struct BotAccessRequest: View {
             }
         }
         if !affected.isEmpty {
-            text += allowed ? "\n\nAffected bots: " : "\n\nPreviously configured tools may resume for: "
+            text += allowed ? "\n\nAffected agents: " : "\n\nPreviously configured tools may resume for: "
             text += affected.map(\.name).formatted()
         }
         if case let .folder(folder) = gate {

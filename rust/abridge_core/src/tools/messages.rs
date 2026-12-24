@@ -24,8 +24,8 @@ macro_rules! message_shape {
   () => {
     "Each message: message_identifier, date (the server Mac's local wall time with a numeric offset, not the \
      caller's), from_me, sender {handle, name}, text, attachments [{attachment_identifier, title, kind (photo, pdf, \
-     audio, video, document, text, file), mime_type, size, file_unavailable (true if this bot lacks attachment access \
-     or the file is unavailable on the server Mac)}], reactions [{kind (love, like, \
+     audio, video, document, text, file), mime_type, size, file_unavailable (true if this agent lacks attachment \
+     access or the file is unavailable on the server Mac)}], reactions [{kind (love, like, \
      dislike, laugh, emphasis, question, emoji with emoji), sender or from_me}] (tapbacks are folded in, never \
      separate messages), reply_to (message_identifier of the thread's first message), edited, unsent, service \
      (imessage, sms, rcs), and on your own messages status (sending, sent, delivered, read, failed). A group event \
@@ -36,7 +36,7 @@ macro_rules! message_shape {
 
 macro_rules! names_rule {
   () => {
-    "Contact names (name on people and direct chats) appear only when this bot can list contacts; otherwise the \
+    "Contact names (name on people and direct chats) appear only when this agent can list contacts; otherwise the \
      response has names_note, and query, from, and chat_name match handles and group names only."
   };
 }

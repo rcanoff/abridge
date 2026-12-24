@@ -5,13 +5,13 @@ struct DeveloperSettingsView: View {
 
     var body: some View {
         Section {
-            Toggle("Use Keychain for bot tokens", isOn: keychainBinding)
+            Toggle("Use Keychain for agent tokens", isOn: keychainBinding)
                 .disabled(settingsStore.serverStore.isStarting)
         } header: {
-            Text("Bot Storage")
+            Text("Agent Storage")
         } footer: {
             if settingsStore.appSettings.useKeychainForAPIKey {
-                Text("Recommended. Bots and their tokens are stored in the macOS Keychain.")
+                Text("Recommended. Agents and their tokens are stored in the macOS Keychain.")
             } else {
                 Text(fileStorageDisclaimer)
                     .foregroundStyle(.orange)
@@ -23,7 +23,7 @@ struct DeveloperSettingsView: View {
     }
 
     private var fileStorageDisclaimer: String {
-        "Bots and their tokens are stored in a local file on this Mac. "
+        "Agents and their tokens are stored in a local file on this Mac. "
             + "This is less secure and intended for development and automation only — not for everyday use."
     }
 

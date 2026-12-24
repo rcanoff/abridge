@@ -33,8 +33,8 @@ struct BotMacAccess: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: "info.circle").font(.system(size: 17)).accessibilityHidden(true)
-                Text("macOS grants access to ABridge, not individual bots. "
-                    + "Allowing a permission here doesn’t add tools to any bot.")
+                Text("macOS grants access to ABridge, not individual agents. "
+                    + "Allowing a permission here doesn’t add tools to any agent.")
                     .font(.system(size: 12.7))
                     .lineSpacing(2)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -102,7 +102,7 @@ struct BotMacAccess: View {
                     .font(.system(size: 23, weight: .bold))
                     .tracking(-0.7)
                     .accessibilityAddTraits(.isHeader)
-                Text("Give ABridge access on this Mac. Choose tools separately for each bot.")
+                Text("Give ABridge access on this Mac. Choose tools separately for each agent.")
                     .font(.system(size: 12.5))
                     .foregroundStyle(style.secondary)
             }

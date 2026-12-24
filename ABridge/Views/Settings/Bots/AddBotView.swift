@@ -40,15 +40,15 @@ struct AddBotView: View {
         DotJourney(
             step: isDot ? .bot : nil,
             bot: BotProfile(id: "", name: trimmed, client: client, token: nil),
-            title: isDot ? "Connect a Dot to this Mac" : "Add a bot",
+            title: isDot ? "Connect a Dot to this Mac" : "Add Agent",
             subtitle: isDot ? "Set up a private connection through OpenAI. Your Mac stays off the public internet."
                 : "Create a separate profile with its own access token and permissions."
         ) {
             DotCard(outlined: true) {
-                row("Bot name") {
-                    TextField("Bot name", text: $name).textFieldStyle(.plain).focused($focused)
+                row("Agent name") {
+                    TextField("Agent name", text: $name).textFieldStyle(.plain).focused($focused)
                         .onChange(of: name) { _, value in if value.count > 48 { name = String(value.prefix(48)) } }
-                        .accessibilityLabel("Bot name").padding(.horizontal, 11).frame(height: 36)
+                        .accessibilityLabel("Agent name").padding(.horizontal, 11).frame(height: 36)
                         .overlay {
                             if focused {
                                 RoundedRectangle(cornerRadius: 9).stroke(style.accent.opacity(0.42), lineWidth: 3)
@@ -59,18 +59,18 @@ struct AddBotView: View {
                 row("Client") { picker }
             }
             if duplicate {
-                Text("There’s already a bot with that name.").foregroundStyle(style.red).padding(.top, 9)
+                Text("There’s already an agent with that name.").foregroundStyle(style.red).padding(.top, 9)
             }
             DotNote(text: """
             **All app permissions start off.** You can test the connection before sharing any reminders, \
             calendars or mail.
             """)
         } footer: {
-            Label(isDot ? "You’ll need your OpenAI account." : "Local connection with a bot token.",
+            Label(isDot ? "You’ll need your OpenAI account." : "Local connection with an access token.",
                   systemImage: "lock")
                 .font(.system(size: 12.3)).foregroundStyle(style.secondary)
             Spacer()
-            DotNext(title: "Create bot", symbol: isDot ? "arrow.right" : nil, action: create)
+            DotNext(title: "Create Agent", symbol: isDot ? "arrow.right" : nil, action: create)
                 .disabled(trimmed.isEmpty || duplicate || saving || context.settings.serverStore.isStarting)
         }
         .disabled(saving)
@@ -114,7 +114,7 @@ struct AddBotView: View {
                 try await context.create(name: trimmed, client: client, copying: nil)
                 if isDot { context.workspace.tunnelSetup = .connect }
             } catch {
-                context.workspace.error = ("Couldn’t create bot", error.localizedDescription)
+                context.workspace.error = ("Couldn’t create agent", error.localizedDescription)
             }
         }
     }

@@ -53,8 +53,8 @@ struct BotDetail: View {
                         Image(systemName: "pencil").font(.system(size: 13))
                             .frame(width: 25, height: 25).contentShape(.rect)
                     }
-                    .foregroundStyle(style.secondary).buttonStyle(.plain).help("Rename bot")
-                    .accessibilityLabel("Rename bot")
+                    .foregroundStyle(style.secondary).buttonStyle(.plain).help("Rename agent")
+                    .accessibilityLabel("Rename agent")
                 }
                 .frame(height: 28)
                 HStack(spacing: 6) {
@@ -111,7 +111,7 @@ struct BotDetail: View {
                 }
             }
             Divider()
-            Button("Delete bot…", systemImage: "trash", role: .destructive) {
+            Button("Delete agent…", systemImage: "trash", role: .destructive) {
                 workspace.dialog = .deleteBot(bot)
             }
         } label: {
@@ -121,7 +121,7 @@ struct BotDetail: View {
         .menuStyle(.button).menuIndicator(.hidden).buttonStyle(.plain)
         .frame(width: 32, height: 32).background(style.raised, in: .circle)
         .shadow(color: .black.opacity(0.13), radius: 1.5, y: 1)
-        .accessibilityLabel("Bot actions").help("Bot actions")
+        .accessibilityLabel("Agent actions").help("Agent actions")
     }
 
     private var status: String {
@@ -160,7 +160,7 @@ struct BotDetail: View {
         }
         .padding(3).frame(width: bot.client == "dot" ? 476 : 382)
         .background(style.segment, in: .rect(cornerRadius: 10))
-        .accessibilityElement(children: .contain).accessibilityLabel("Bot settings")
+        .accessibilityElement(children: .contain).accessibilityLabel("Agent settings")
     }
 }
 

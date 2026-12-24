@@ -86,7 +86,7 @@ struct BotAccessTest: View {
     }
 
     @ViewBuilder private func fields(resources: [BotResource], item: BotResource?, tool: BotTool?) -> some View {
-        BotPicker(title: "Bot", value: bot?.name ?? "", selection: $botID) {
+        BotPicker(title: "Agent", value: bot?.name ?? "", selection: $botID) {
             ForEach(context.settings.bots.profiles) { profile in Text(profile.name).tag(profile.id) }
         }
         BotPicker(title: "App", value: kind.title, selection: $kind) {
@@ -141,8 +141,8 @@ struct BotAccessTest: View {
     }
 
     private func blockedReason(_ bot: BotProfile, tool: BotTool, item: BotResource?) -> String? {
-        guard bot.token != nil else { return "This bot’s token has been revoked." }
-        if context.settings.isPaused { return "The server is paused for every bot." }
+        guard bot.token != nil else { return "This agent’s token has been revoked." }
+        if context.settings.isPaused { return "The server is paused for every agent." }
         guard context.settings.canConfigureAgent else { return "The server is not running on the configured port." }
         let grant = bot.grant(for: kind)
         guard grant.enabled else { return "\(kind.title) is off for \(bot.name)." }

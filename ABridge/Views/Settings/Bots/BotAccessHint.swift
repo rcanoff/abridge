@@ -102,10 +102,10 @@ enum BotAccessGate: Hashable {
         switch self {
         case .calendars:
             "To read or change events, ABridge needs Full Access to Calendars. "
-                + "You choose the calendars each bot can use."
+                + "You choose the calendars each agent can use."
         case .reminders:
             "To read or create reminders, ABridge needs Full Access to Reminders. "
-                + "You choose the lists each bot can use."
+                + "You choose the lists each agent can use."
         case .contacts:
             "To look up people and groups, ABridge needs access to Contacts. Changes require full Contacts access."
         case .location:

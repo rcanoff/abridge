@@ -97,7 +97,7 @@ struct AgentConnectionView: View {
 
     @ViewBuilder
     private var command: some View {
-        Picker("Agent", selection: $harness) {
+        Picker("Client", selection: $harness) {
             ForEach(AgentHarness.allCases) { agent in
                 Label { Text(agent.label) } icon: { AgentLogo(agent: agent, size: 18) }
                     .tag(agent)
@@ -160,8 +160,8 @@ struct AgentConnectionView: View {
                 }
             }
             if !verified {
-                Text("Only a new connection using this bot’s token and identifying itself as \(harness.label) counts. "
-                    + "No tools are called during verification.")
+                Text("Only a new connection using this agent’s token and identifying itself as \(harness.label) "
+                    + "counts. No tools are called during verification.")
                     .font(.callout).foregroundStyle(.secondary)
             }
         }

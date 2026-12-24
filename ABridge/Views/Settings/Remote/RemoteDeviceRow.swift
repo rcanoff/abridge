@@ -11,7 +11,7 @@ struct RemoteDeviceRow: View {
         HStack {
             VStack(alignment: .leading, spacing: 3) {
                 Text(device.name).fontWeight(.medium)
-                Text("\(bot ?? "Unknown bot") · \(fingerprint)")
+                Text("\(bot ?? "Unknown agent") · \(fingerprint)")
                     .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
             }
             Spacer()

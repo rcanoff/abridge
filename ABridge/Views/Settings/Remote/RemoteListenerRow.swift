@@ -26,7 +26,7 @@ struct RemoteListenerRow: View {
                     }
                 }
                 if !hasBot {
-                    Text("Add a bot or restore a bot’s access before pairing.")
+                    Text("Add an agent or restore an agent’s access before pairing.")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }

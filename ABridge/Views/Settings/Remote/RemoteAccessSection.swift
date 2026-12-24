@@ -14,7 +14,7 @@ struct RemoteAccessSection: View {
                 set: { enabled in Task { await settings.applyRemoteAccessChange(enabled) } }
             )) {
                 Text("Allow remote access")
-                Text("Paired devices get one bot’s permissions over an encrypted relay or direct connection.")
+                Text("Each paired device gets one agent’s permissions over an encrypted relay or direct connection.")
                     .font(.callout).foregroundStyle(.secondary)
             }
             .disabled(settings.serverStore.isStarting || removing)
@@ -27,9 +27,9 @@ struct RemoteAccessSection: View {
                     .disabled(removing)
                 GrokBotSetup()
                     .disabled(removing || settings.serverStore.isStarting)
-                DisclosureGroup("Set up another agent") {
+                DisclosureGroup("Set up another client") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("On the Mac or Linux machine running your agent, install Rust, then run this "
+                        Text("On the Mac or Linux machine running your client, install Rust, then run this "
                             + "from the ABridge source directory:")
                         Text("cargo install --locked --path rust/abridge_remote")
                             .monospaced().textSelection(.enabled)

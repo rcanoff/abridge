@@ -128,7 +128,7 @@ struct BotPreset: View {
     }
 
     @ViewBuilder private func mailChoices(_ accounts: [MailAccount]) -> some View {
-        Text("Mail accounts for this bot").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
+        Text("Mail accounts for this agent").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
             .frame(minHeight: 26).padding(.leading, 4).padding(.top, 15).padding(.bottom, 7)
         if accounts.isEmpty {
             Button("Open Mail Accounts…", action: context.openMail).buttonStyle(.link)

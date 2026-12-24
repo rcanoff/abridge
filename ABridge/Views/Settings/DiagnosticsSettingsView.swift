@@ -107,7 +107,7 @@ struct DiagnosticsSettingsView: View {
             }
             Divider()
             if let bot = context.profiles.first(where: { $0.id == entry.botId }) {
-                LabeledContent("Bot", value: bot.name)
+                LabeledContent("Agent", value: bot.name)
             }
             LabeledContent("Service", value: entry.provider?.title ?? "MCP Server")
             if let tool = entry.toolName { LabeledContent("Tool", value: tool).textSelection(.enabled) }
