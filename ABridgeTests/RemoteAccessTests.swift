@@ -299,7 +299,27 @@ extension RemoteAccessTests {
     }
 
     @Test(.timeLimit(.minutes(1)), arguments: [false, true])
-    func aLateGuideCannotVerifyTheNextAgentOrAResumedDevice(switchAgent: Bool) async throws {
+    func listenerPollSurvivesOnlyLiveAccessUpdates(restart: Bool) async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (settings, bot) = try await ready()
+        let laptop = device("a", bot)
+        try settings.bots.addRemoteDevice(laptop, host: host)
+        await settings.refreshBotAccess()
+        let entered = await service.holdStatus(for: nil)
+        let pending = Task { await settings.serverStore.remoteStatus(for: nil) }
+        for await _ in entered { break }
+        if restart {
+            await settings.restartServer()
+        } else {
+            try await settings.setRemotePaused(true, for: laptop)
+        }
+        await service.releaseStatus()
+        let result = await pending.value
+        #expect(result == (restart ? nil : .ready))
+    }
+
+    @Test(.timeLimit(.minutes(1)), arguments: [false, true])
+    func aLateGuideCannotMarkTheNextAgentOrAResumedDevice(switchAgent: Bool) async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, bot) = try await ready()
         let first = device("a", bot)
@@ -309,7 +329,7 @@ extension RemoteAccessTests {
         await settings.refreshBotAccess()
         let server = settings.serverStore
         let peer = RemotePeer(peerKey: first.id, botId: bot.id)
-        let entered = await service.holdVerifiedStatus(for: peer)
+        let entered = await service.holdStatus(for: peer)
         let pending = Task { await server.remoteStatus(for: first) }
         for await _ in entered { break }
         if switchAgent {
@@ -323,6 +343,6 @@ extension RemoteAccessTests {
         #expect(await pending.value == nil)
         #expect(await server.remoteStatus(for: second) == .ready)
         #expect(await server.remoteStatus(for: nil) == .ready)
-        if switchAgent { #expect(await server.remoteStatus(for: first) == .verified) }
+        if switchAgent { #expect(await server.remoteStatus(for: first) == .guideSent) }
     }
 }

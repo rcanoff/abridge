@@ -133,24 +133,24 @@ fn unprivileged_sessions() -> Vec<Arc<McpState>> {
 }
 
 #[tokio::test]
-async fn only_a_general_guide_verifies_its_exact_peer() {
+async fn only_a_general_guide_marks_its_exact_peer() {
   let states = unprivileged_sessions();
   for general in [json!({"name":GUIDE,"arguments":{}}), json!({"name":GUIDE})] {
     let grants = map_grants(vec![peer(7, "red"), peer(8, "blue")], states.iter()).unwrap();
     let (live, admission) = admission::channel(grants);
-    let verified = |peer: RemotePeer| admission::guide_verified(&live.borrow(), &peer);
+    let sent = |peer: RemotePeer| admission::guide_sent(&live.borrow(), &peer);
     let mut tasks = JoinSet::new();
     let mut red = connect(&admission, &mut tasks, 7);
     let mut blue = connect(&admission, &mut tasks, 8);
     assert!(answers(&mut red).await && answers(&mut blue).await);
-    assert!(!verified(peer(8, "blue")));
+    assert!(!sent(peer(8, "blue")));
 
     for (method, params) in [
       ("initialize", json!({"clientInfo":{"name":"grok"}})),
       ("tools/list", json!({})),
     ] {
       assert!(reply(&mut blue, method, params).await["result"].is_object());
-      assert!(!verified(peer(8, "blue")));
+      assert!(!sent(peer(8, "blue")));
     }
     for params in [
       json!({"name":GUIDE,"arguments":{"topic":"contacts"}}),
@@ -158,13 +158,13 @@ async fn only_a_general_guide_verifies_its_exact_peer() {
       json!({"name":"contacts_list_groups","arguments":{}}),
     ] {
       assert_eq!(reply(&mut blue, "tools/call", params).await["result"]["isError"], true);
-      assert!(!verified(peer(8, "blue")));
+      assert!(!sent(peer(8, "blue")));
     }
-    // A notification gets no reply, so nothing was delivered.
+    // A notification gets no reply.
     let notification = json!({"jsonrpc":"2.0","method":"tools/call","params":general}).to_string();
     write_line(blue.get_mut(), notification.as_bytes()).await.unwrap();
     assert!(answers(&mut blue).await);
-    assert!(!verified(peer(8, "blue")));
+    assert!(!sent(peer(8, "blue")));
 
     let response = reply(&mut blue, "tools/call", general).await;
     assert_eq!(response["result"]["isError"], false);
@@ -174,12 +174,12 @@ async fn only_a_general_guide_verifies_its_exact_peer() {
         .unwrap()
         .contains("ABridge skill guide")
     );
-    assert!(verified(peer(8, "blue")));
+    assert!(sent(peer(8, "blue")));
     for other in [peer(7, "red"), peer(7, "blue"), peer(8, "red"), peer(9, "blue")] {
-      assert!(!verified(other));
+      assert!(!sent(other));
     }
     for peer_key in [String::new(), "not a key".into(), "08".repeat(31), "00".repeat(32)] {
-      assert!(!verified(RemotePeer {
+      assert!(!sent(RemotePeer {
         peer_key,
         bot_id: "blue".into(),
       }));
@@ -188,48 +188,48 @@ async fn only_a_general_guide_verifies_its_exact_peer() {
 }
 
 #[tokio::test]
-async fn topic_guide_does_not_verify() {
+async fn topic_guide_does_not_count_as_a_general_guide() {
   let states = sessions(&Arc::new(UsageAuditStore::new()));
   let (live, admission) = admission::channel(map_grants(vec![peer(8, "blue")], states.iter()).unwrap());
   let mut tasks = JoinSet::new();
   let mut blue = connect(&admission, &mut tasks, 8);
   let topic = json!({"name":GUIDE,"arguments":{"topic":"contacts"}});
   assert_eq!(reply(&mut blue, "tools/call", topic).await["result"]["isError"], false);
-  assert!(!admission::guide_verified(&live.borrow(), &peer(8, "blue")));
+  assert!(!admission::guide_sent(&live.borrow(), &peer(8, "blue")));
 }
 
 #[tokio::test]
-async fn verification_lasts_only_as_long_as_its_grant() {
+async fn guide_send_lasts_only_as_long_as_its_grant() {
   let before = unprivileged_sessions();
   let after = unprivileged_sessions();
   let grants = |peers, states: &[Arc<McpState>]| map_grants(peers, states.iter()).unwrap();
   for restored in [true, false] {
     let (live, admission) = admission::channel(grants(vec![peer(7, "red"), peer(8, "blue")], &before));
-    let verified = || admission::guide_verified(&live.borrow(), &peer(8, "blue"));
+    let sent = || admission::guide_sent(&live.borrow(), &peer(8, "blue"));
     let mut tasks = JoinSet::new();
     let mut blue = connect(&admission, &mut tasks, 8);
     reply(&mut blue, "tools/call", json!({"name":GUIDE})).await;
-    assert!(verified());
+    assert!(sent());
 
     admission::publish(&live, grants(vec![peer(8, "blue")], &before));
-    assert!(verified());
+    assert!(sent());
     if restored {
       admission::publish(&live, grants(vec![], &before));
-      assert!(!verified());
+      assert!(!sent());
       admission::publish(&live, grants(vec![peer(8, "blue")], &before));
     } else {
       admission::publish(&live, grants(vec![peer(8, "blue")], &after));
     }
     assert!(live.borrow().contains_key(&key(8)));
-    assert!(!verified());
+    assert!(!sent());
   }
 }
 
 #[tokio::test]
-async fn undelivered_guide_does_not_verify() {
+async fn interrupted_guide_write_does_not_count_as_sent() {
   let states = unprivileged_sessions();
   let (live, admission) = admission::channel(map_grants(vec![peer(8, "blue")], states.iter()).unwrap());
-  let verified = || admission::guide_verified(&live.borrow(), &peer(8, "blue"));
+  let sent = || admission::guide_sent(&live.borrow(), &peer(8, "blue"));
   let mut tasks = JoinSet::new();
   // The guide is far longer than this buffer, so its write cannot finish until the client drains it.
   let (mut client, server) = duplex(64);
@@ -242,17 +242,17 @@ async fn undelivered_guide_does_not_verify() {
   })
   .await
   .unwrap();
-  assert!(!verified());
+  assert!(!sent());
 
   drop(client);
   let stopped = timeout(LIMIT, tasks.join_next()).await.unwrap().unwrap();
   assert_eq!(stopped.unwrap().unwrap_err().kind(), std::io::ErrorKind::BrokenPipe);
-  assert!(!verified());
+  assert!(!sent());
 
-  // The same grant is still live: only delivery was missing.
+  // The same grant is still live: only the write failed.
   let mut client = connect(&admission, &mut tasks, 8);
   reply(&mut client, "tools/call", json!({"name":GUIDE})).await;
-  assert!(verified());
+  assert!(sent());
 }
 
 fn saved_host() -> RemoteHost {
@@ -401,13 +401,24 @@ fn listening() -> Ready {
 }
 
 #[tokio::test]
-async fn status_reports_verification_only_while_ready() {
+async fn ready_listener_reports_a_buffered_send_even_when_the_client_never_reads_it() {
   let states = unprivileged_sessions();
   let grants = map_grants(vec![peer(7, "red"), peer(8, "blue")], states.iter()).unwrap();
   let (live, listener) = admission::channel(grants);
   let mut tasks = JoinSet::new();
   let mut client = connect(&listener, &mut tasks, 8);
-  reply(&mut client, "tools/call", json!({"name":GUIDE})).await;
+  // Allow the complete reply into the buffer, close the request side and discard the unread reply.
+  // The Mac can observe a send, not a receipt.
+  let request = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":GUIDE}}).to_string();
+  write_line(client.get_mut(), request.as_bytes()).await.unwrap();
+  client.get_mut().shutdown().await.unwrap();
+  timeout(LIMIT, tasks.join_next())
+    .await
+    .unwrap()
+    .unwrap()
+    .unwrap()
+    .unwrap();
+  drop(client);
 
   // Nothing below awaits, so the network task is never polled.
   let up = listening();
@@ -417,14 +428,14 @@ async fn status_reports_verification_only_while_ready() {
   assert!(matches!(access.status(Some(&blue)), RemoteStatus::Starting));
   let (_publish, ready) = watch::channel(Some(up));
   access.ready = ready;
-  assert!(matches!(access.status(Some(&blue)), RemoteStatus::Verified));
+  assert!(matches!(access.status(Some(&blue)), RemoteStatus::GuideSent));
   for other in [None, Some(&peer(7, "red")), Some(&peer(8, "red"))] {
     assert!(matches!(access.status(other), RemoteStatus::Ready));
   }
 
   drop(listener);
   assert!(matches!(access.status(Some(&blue)), RemoteStatus::Unavailable));
-  assert!(!admission::guide_verified(&access.grants.borrow(), &blue));
+  assert!(!admission::guide_sent(&access.grants.borrow(), &blue));
   drop(access.stop());
 }
 

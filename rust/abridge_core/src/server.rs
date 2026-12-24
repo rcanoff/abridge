@@ -551,7 +551,7 @@ impl ServerHandle {
     Ok(())
   }
 
-  /// `Verified` only for a `peer` that received a general guide under its current grant.
+  /// `GuideSent` records a completed write for this peer's current grant, not remote receipt.
   pub fn remote_status(&self, peer: Option<RemotePeer>) -> Option<RemoteStatus> {
     let inner = self.inner.lock().ok()?;
     inner.remote.as_ref().map(|remote| remote.status(peer.as_ref()))

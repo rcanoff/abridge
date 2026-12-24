@@ -1007,7 +1007,7 @@ public protocol ServerHandleProtocol: AnyObject, Sendable {
     func recordApiKeyRotation(success: Bool) 
     
     /**
-     * `Verified` only for a `peer` that received a general guide under its current grant.
+     * `GuideSent` records a completed write for this peer's current grant, not remote receipt.
      */
     func remoteStatus(peer: RemotePeer?)  -> RemoteStatus?
     
@@ -1153,7 +1153,7 @@ open func recordApiKeyRotation(success: Bool)  {try! rustCall() {
 }
     
     /**
-     * `Verified` only for a `peer` that received a general guide under its current grant.
+     * `GuideSent` records a completed write for this peer's current grant, not remote receipt.
      */
 open func remoteStatus(peer: RemotePeer?) -> RemoteStatus?  {
     return try!  FfiConverterOptionTypeRemoteStatus.lift(try! rustCall() {
@@ -3256,9 +3256,9 @@ public enum RemoteStatus: Equatable, Hashable {
     case ready
     case unavailable
     /**
-     * Ready, and the peer asked about has received a general guide under its current grant.
+     * Ready, and the Mac wrote a full general guide on this grant. Not a receipt from the peer.
      */
-    case verified
+    case guideSent
 
 
 
@@ -3286,7 +3286,7 @@ public struct FfiConverterTypeRemoteStatus: FfiConverterRustBuffer {
         
         case 3: return .unavailable
         
-        case 4: return .verified
+        case 4: return .guideSent
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -3308,7 +3308,7 @@ public struct FfiConverterTypeRemoteStatus: FfiConverterRustBuffer {
             writeInt(&buf, Int32(3))
         
         
-        case .verified:
+        case .guideSent:
             writeInt(&buf, Int32(4))
         
         }
@@ -4528,7 +4528,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_abridge_core_checksum_method_serverhandle_record_api_key_rotation() != 1243) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_abridge_core_checksum_method_serverhandle_remote_status() != 57445) {
+    if (uniffi_abridge_core_checksum_method_serverhandle_remote_status() != 56323) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_set_usage_logging_enabled() != 25292) {

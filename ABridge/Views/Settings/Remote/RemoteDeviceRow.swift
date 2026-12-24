@@ -132,19 +132,23 @@ private struct RemoteGuideStatus: View {
                 if isGrok {
                     Text("Once the connector is registered, send this test in a new message. "
                         + "No app permissions are needed.")
-                    CopyButton(title: "Copy Test Prompt") {
-                        "Using only the ABridge connector you just set up, call abridge_get_skill_guide with {}. "
-                            + "Report success or failure. Don’t call any other tool or read any personal data."
-                    }
                 }
-            case .verified:
-                Label("Guide verified", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
-                Text("This Mac sent the guide to the paired computer. This isn’t a live connection indicator.")
+            case .guideSent:
+                Label("Guide sent", systemImage: "paperplane")
+                Text(isGrok
+                    ? "Check that Grok Bot received the guide before choosing permissions."
+                    : "Check the reply on the other computer before choosing permissions.")
                     .font(.callout).foregroundStyle(.secondary)
                 Button("Choose Permissions") { context.workspace.tab = .permissions }
                     .buttonStyle(DotButtonStyle())
             case .unavailable:
                 RemoteUnavailableLabel()
+            }
+            if isGrok, status == .ready || status == .guideSent {
+                CopyButton(title: "Copy Test Prompt") {
+                    "Using only the ABridge connector you just set up, call abridge_get_skill_guide with {}. "
+                        + "Report success or failure. Don’t call any other tool or read any personal data."
+                }
             }
         }
         .task(id: context.settings.remoteGeneration) {

@@ -80,8 +80,8 @@ fn contains(grants: &LiveGrants, peer: &PeerKey, grant: &Arc<Grant>) -> bool {
   grants.get(peer).is_some_and(|other| Arc::ptr_eq(other, grant))
 }
 
-/// Whether the peer's current grant, for this same bot, has delivered a general guide.
-pub(super) fn guide_verified(grants: &LiveGrants, peer: &RemotePeer) -> bool {
+/// Did the Mac write a complete general guide on this peer's current grant for this bot?
+pub(super) fn guide_sent(grants: &LiveGrants, peer: &RemotePeer) -> bool {
   let mut raw = [0; 32];
   if hex::decode_to_slice(&peer.peer_key, &mut raw).is_err() {
     return false;

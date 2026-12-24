@@ -56,7 +56,7 @@ struct RemoteListenerRow: View {
             switch status {
             case .starting:
                 Text("Starting remote access…")
-            case .ready, .verified:
+            case .ready, .guideSent:
                 Label("Listening for paired devices", systemImage: "lock.shield")
             case .unavailable:
                 RemoteUnavailableLabel()

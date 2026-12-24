@@ -30,8 +30,8 @@ pub enum RemoteStatus {
   Starting,
   Ready,
   Unavailable,
-  /// Ready, and the peer asked about has received a general guide under its current grant.
-  Verified,
+  /// Ready, and the Mac wrote a full general guide on this grant. Not a receipt from the peer.
+  GuideSent,
 }
 
 struct Ready {
@@ -156,8 +156,8 @@ impl RemoteAccess {
     if self.is_closed() {
       RemoteStatus::Unavailable
     } else if self.ready.borrow().is_some() {
-      if peer.is_some_and(|peer| admission::guide_verified(&self.grants.borrow(), peer)) {
-        RemoteStatus::Verified
+      if peer.is_some_and(|peer| admission::guide_sent(&self.grants.borrow(), peer)) {
+        RemoteStatus::GuideSent
       } else {
         RemoteStatus::Ready
       }

@@ -238,13 +238,15 @@ final class ServerStore {
     }
 
     func remoteStatus(for device: RemoteDevice?) async -> RemoteStatus? {
-        let revision = accessRevision
+        // A live policy change can replace a device grant without replacing the listener.
+        var currentRevision: Int { device == nil ? generation : accessRevision }
+        let revision = currentRevision
         if device != nil { await worker?.value }
-        guard revision == accessRevision, !Task.isCancelled, runState == .running, desired?.remote != nil
+        guard revision == currentRevision, !Task.isCancelled, runState == .running, desired?.remote != nil
         else { return nil }
         let peer = device.map { RemotePeer(peerKey: $0.id, botId: $0.botID) }
         let status = await serverService.remoteStatus(peer: peer)
-        guard revision == accessRevision, runState == .running, !Task.isCancelled else { return nil }
+        guard revision == currentRevision, runState == .running, !Task.isCancelled else { return nil }
         return status
     }
 

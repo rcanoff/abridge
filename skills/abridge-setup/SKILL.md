@@ -102,7 +102,7 @@ Add **ABridge** through Grok Bot’s custom connector action, only after pairing
 
 If using manual setup, choose **Add plugin**. In the next message call only `abridge_get_skill_guide` with `{}` through this connector. Report whether it responded, not private records. Do not claim success on registration alone.
 
-The agent’s **Connections** tab shows **Guide verified** after the Mac sends this device the guide. That does not indicate a live connection or prove a later upgrade worked. Check the result of the new call. The guide works without app access. Only the user chooses what to share through **Choose Permissions** on the Mac.
+The agent’s **Connections** tab shows **Guide sent** when the Mac sends its reply. This does not confirm receipt, a live connection or a successful upgrade. Verify the result of the new call in Grok Bot before suggesting **Choose Permissions** on the Mac. If the call failed, follow the recovery instructions below and test again. The guide works without app access. Only the user chooses what to share.
 
 ## Common mistakes
 
