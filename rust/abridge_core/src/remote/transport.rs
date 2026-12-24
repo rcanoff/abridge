@@ -40,16 +40,16 @@ pub(super) async fn accept(mut listener: Listener, grants: Grants, mut stopped: 
 struct Pipeline {
   queued: VecDeque<(Vec<u8>, Deadline, Option<Value>)>,
   partial: Vec<u8>,
+  busy: Vec<u8>,
   closed: bool,
 }
 
 impl Pipeline {
-  // The connector limits outstanding requests (including the active one). Reserve one frame
-  // beyond its byte budget for cancellation/EOF. Apply backpressure to a larger raw pipeline.
-  fn can_read_ahead(&self) -> bool {
-    !self.closed
-      && self.queued.len() < 32
-      && self.queued.iter().map(|(bytes, _, _)| bytes.len()).sum::<usize>() <= 2 * MAX_REQUEST
+  // Keep the accepted work bounded. Continue reading the stream even at that limit: the next
+  // frame might cancel the current decision or the client might close its write half.
+  fn full(&self, incoming: usize) -> bool {
+    self.queued.len() >= 32
+      || self.queued.iter().map(|(bytes, _, _)| bytes.len()).sum::<usize>() + incoming > 2 * MAX_REQUEST
   }
 
   async fn receive(
@@ -69,8 +69,12 @@ impl Pipeline {
     )
     .await??;
     let frame = std::mem::take(&mut self.partial);
-    if ahead
-      && let Ok(rpc) = serde_json::from_slice::<Value>(&frame)
+    let rpc = if ahead {
+      serde_json::from_slice::<Value>(&frame).ok()
+    } else {
+      None
+    };
+    if let Some(rpc) = &rpc
       && rpc["jsonrpc"] == "2.0"
       && rpc["method"] == "notifications/cancelled"
       && rpc.get("id").is_none()
@@ -84,6 +88,18 @@ impl Pipeline {
         {
           *cancelled = Some(id.clone());
         }
+      }
+    } else if ahead && self.full(frame.len()) {
+      // Only a request gets a response. An overflowing notification must not run a tool.
+      if let Some(id) = rpc.as_ref().and_then(|call| call.get("id")) {
+        if !self.busy.is_empty() {
+          self.busy.push(b'\n');
+        }
+        serde_json::to_writer(
+          &mut self.busy,
+          &json!({"jsonrpc":"2.0", "id":id,
+          "error":{"code":-32003,"message":"Too many outstanding requests. This request was not run."}}),
+        )?;
       }
     } else {
       self.queued.push_back((frame, Deadline::new(), None));
@@ -105,27 +121,52 @@ pub(super) async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, state: Ar
       pipeline.receive(&mut stream, &approvals, false).await?;
       continue;
     };
-    // Keep consuming bounded input during both execution and output backpressure. In particular,
-    // a slow consumer cannot extend a queued request's deadline or hide its cancellation.
-    let send = async {
+    let dispatch = async {
       let response = if let Some(id) = cancelled {
         mcp::tool_error_response(id, Refusal::Cancelled.code(), Refusal::Cancelled.message())
       } else {
         mcp::dispatch(Arc::clone(&state), &request, &approvals, deadline).await
       };
-      if response.status() != http::StatusCode::NO_CONTENT {
-        let bytes = response_bytes(response.into_body(), &request, MAX_RESPONSE).await;
-        timeout(Duration::from_secs(180), write_line(&mut writer, &bytes)).await??;
+      if response.status() == http::StatusCode::NO_CONTENT {
+        None
+      } else {
+        Some(response_bytes(response.into_body(), &request, MAX_RESPONSE).await)
       }
-      Ok::<(), io::Error>(())
     };
-    tokio::pin!(send);
-    loop {
-      tokio::select! {
-        biased;
-        result = &mut send => break result?,
-        result = pipeline.receive(&mut stream, &approvals, true), if state.has_approvals() && pipeline.can_read_ahead() => result?,
+    tokio::pin!(dispatch);
+    let mut pending = true;
+    let mut reply = None;
+    // A capacity error can be sent while the Mac owner is deciding. Pin each complete write
+    // across incoming frames so a short write can never corrupt or duplicate a reply.
+    while pending || reply.is_some() || !pipeline.busy.is_empty() {
+      let frame = reply
+        .take()
+        .or_else(|| (!pipeline.busy.is_empty()).then(|| Bytes::from(std::mem::take(&mut pipeline.busy))));
+      let write = timeout(
+        Duration::from_secs(180),
+        write_line(&mut writer, frame.as_deref().unwrap_or_default()),
+      );
+      tokio::pin!(write);
+      loop {
+        // Only a peer that also stopped draining capacity errors can fill this *output* budget.
+        // Disarm before pausing reads. Do not lose accepted replies or tear down the connection.
+        let stalled = frame.is_some() && pipeline.busy.len() >= MAX_REQUEST;
+        if stalled && pending {
+          approvals.close();
+        }
+        tokio::select! {
+          biased;
+          result = &mut write, if frame.is_some() => { result??; break; }
+          result = &mut dispatch, if pending => { reply = result; pending = false; }
+          result = pipeline.receive(&mut stream, &approvals, true), if state.has_approvals() && !pipeline.closed && !stalled => result?,
+        }
+        if frame.is_none() {
+          break;
+        }
       }
+    }
+    if !pipeline.closed {
+      approvals.activate();
     }
   }
   writer.shutdown().await
