@@ -28,6 +28,7 @@ final class BotWorkspace {
     var tab = BotTab.permissions
     var adding = false
     var tunnelSetup: DotSetup?
+    var dotReturn: (id: String, issued: Date)?
     var dialog: BotDialog?
     var error: (title: String, message: String)?
     var showingDiagnostics = false
@@ -109,7 +110,7 @@ struct BotContext {
         return setup
     }
 
-    private func canOwnTunnel(_ bot: BotProfile) -> Bool {
+    func canOwnTunnel(_ bot: BotProfile) -> Bool {
         bot.token != nil && settings.bots.device(for: bot.id) == nil
             && settings.bots.pairing?.bot.id != bot.id && !settings.tunnels.isRemoving(bot.id)
     }
@@ -130,14 +131,47 @@ struct BotContext {
         workspace.tunnelSetup = DotSetup(botID: bot.id, mode: mode, generation: settings.serverStore.generation)
     }
 
+    /// Keep only the agent identity across settings changes, never a credential or a live form.
+    var returningDot: BotProfile? {
+        guard let target = workspace.dotReturn, let bot = selected,
+              bot.id == target.id, bot.issued == target.issued, canOwnTunnel(bot) else { return nil }
+        return bot
+    }
+
+    func beginDotSetup(for bot: BotProfile) {
+        guard let current = selected, current.id == bot.id, current.issued == bot.issued,
+              canOwnTunnel(current) else { return }
+        guard remoteReady else {
+            workspace.tunnelSetup = nil
+            workspace.dotReturn = (current.id, current.issued)
+            settings.selectedTab = settings.appSettings.experimentalFeaturesEnabled ? .mcp : .permissions
+            return
+        }
+
+        choose(current, tab: .connection)
+        // A paused, verified or failed connection has its own actions in Connections.
+        let state = DotConnectionState(context: self, bot: current)
+        if state == .setup || state == .ready { setUpTunnel(.connect, for: current) }
+    }
+
+    func continueDotSetup() {
+        guard let bot = returningDot else {
+            workspace.dotReturn = nil
+            return
+        }
+        beginDotSetup(for: bot)
+    }
+
     func addBot() {
         workspace.adding = true
+        workspace.dotReturn = nil
         workspace.tunnelSetup = nil
         settings.selectedTab = .overview
     }
 
     func choose(_ bot: BotProfile, tab: BotTab? = nil) {
         workspace.adding = false
+        workspace.dotReturn = nil
         workspace.tunnelSetup = nil
         workspace.selectedID = bot.id
         workspace.tab = tab ?? (bot.client == "dot" ? .connection : .permissions)
@@ -163,12 +197,15 @@ struct BotContext {
         workspace.dialog = nil
     }
 
-    @discardableResult
     func create(name: String, client: String, copying source: BotProfile?) async throws -> BotProfile {
         let bot = try BotStore.newProfile(name: name, client: client, copying: source)
-        try await settings.saveBots(profiles + [bot])
+        do {
+            try await settings.saveBots(profiles + [bot])
+        } catch let error as ServerOperationError {
+            // The profile was saved. Dot setup continues to MCP Server, which shows the error and retry action.
+            guard source == nil, client == "dot" else { throw error }
+        }
         record(bot, event: source == nil ? "Agent created" : "Permissions copied", detail: "")
-        choose(bot)
         return bot
     }
 

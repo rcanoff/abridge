@@ -5,7 +5,7 @@ import Testing
 @Suite("OpenAI tunnel access gates", .timeLimit(.minutes(1)))
 @MainActor
 struct OpenAITunnelGateTests {
-    enum Drift: CaseIterable { case remoteOff, experimentsOff, rotated, paired, pairing, replacedID }
+    enum Drift: CaseIterable { case remoteOff, experimentsOff, rotated, revoked, deleted, paired, pairing, replacedID }
 
     private let bot: BotProfile
     private let other: BotProfile
@@ -296,6 +296,11 @@ struct OpenAITunnelGateTests {
         case .remoteOff: fixture.settings.remoteAccessEnabled = false
         case .experimentsOff: fixture.settings.experimentalFeaturesEnabled = false
         case .rotated: try fixture.bots.replace([BotStore.renew(bot), other])
+        case .deleted: try fixture.bots.replace([other])
+        case .revoked:
+            var revoked = bot
+            revoked.token = nil
+            try fixture.bots.replace([revoked, other])
         case .paired: _ = try fixture.pair(bot)
         case .pairing: fixture.bots.pairing = RemoteEnrollment(bot: bot, generation: 0)
         case .replacedID:
@@ -303,5 +308,93 @@ struct OpenAITunnelGateTests {
                 id: TunnelFixture.secondID, issued: bot.issued, mode: .active
             )
         }
+    }
+}
+
+extension OpenAITunnelGateTests {
+    @Test
+    func dotSetupWaitsForBothOptInsThenReturnsToTheSameAgent() async {
+        let context = await setupContext()
+        await context.settings.applyRemoteAccessChange(false)
+        fixture.settings.experimentalFeaturesEnabled = false
+        context.choose(other)
+        context.beginDotSetup(for: other)
+
+        #expect(context.settings.selectedTab == .permissions)
+        #expect(!fixture.settings.experimentalFeaturesEnabled)
+        fixture.settings.experimentalFeaturesEnabled = true
+        context.continueDotSetup()
+        #expect(context.settings.selectedTab == .mcp)
+        #expect(!fixture.settings.remoteAccessEnabled)
+
+        await context.settings.applyRemoteAccessChange(true)
+        #expect(context.activeSetup == nil)
+        context.continueDotSetup()
+        #expect(context.settings.selectedTab == .overview)
+        #expect(context.activeSetup?.botID == other.id)
+        #expect(context.selected?.permissions == other.permissions)
+        #expect(context.returningDot == nil)
+    }
+
+    @Test
+    func aPausedServerKeepsTheDraftButDoesNotReopenTheOldForm() async throws {
+        let context = await setupContext()
+        context.choose(other)
+        context.beginDotSetup(for: other)
+        let initial = try #require(context.activeSetup)
+        let tunnels = context.settings.tunnels
+        let attempt = try tunnels.beginSetup(for: other)
+        try tunnels.saveID(TunnelFixture.firstID, attempt: attempt)
+        await context.settings.toggleServer()
+        context.beginDotSetup(for: other)
+        #expect(context.settings.selectedTab == .mcp)
+        #expect(context.settings.isPaused)
+        #expect(context.activeSetup == nil)
+
+        await context.settings.toggleServer()
+        context.continueDotSetup()
+        #expect(context.activeSetup?.botID == other.id)
+        #expect(context.activeSetup?.generation != initial.generation)
+        #expect(tunnels.record(for: other.id)?.id == TunnelFixture.firstID)
+        #expect(throws: TunnelSetupError.expired) { try tunnels.saveID(TunnelFixture.secondID, attempt: attempt) }
+    }
+
+    @Test(arguments: [Drift.rotated, .revoked, .deleted, .paired, .pairing])
+    func aSettingsReturnCannotFollowAnUnavailableAgent(drift: Drift) async throws {
+        let context = await setupContext()
+        fixture.settings.remoteAccessEnabled = false
+        context.beginDotSetup(for: bot)
+        #expect(context.returningDot?.id == bot.id)
+        try apply(drift)
+        fixture.settings.remoteAccessEnabled = true
+        context.continueDotSetup()
+        fixture.bots.pairing = nil
+        #expect(context.returningDot == nil)
+        context.continueDotSetup()
+        #expect(context.settings.selectedTab == .mcp)
+        #expect(context.activeSetup == nil)
+    }
+
+    @Test
+    func leavingSetupCannotRedirectAnotherAgentOrReopenAPausedTunnel() async {
+        let context = await setupContext()
+        context.choose(other)
+        await context.settings.applyRemoteAccessChange(false)
+        context.beginDotSetup(for: other)
+        context.choose(bot)
+        await context.settings.applyRemoteAccessChange(true)
+        context.continueDotSetup()
+        #expect(context.selected?.id == bot.id)
+        #expect(context.workspace.tab == .permissions)
+        #expect(context.activeSetup == nil)
+
+        fixture.settings.openAITunnels[other.id] = OpenAITunnel(
+            id: TunnelFixture.firstID, issued: other.issued, mode: .paused
+        )
+        context.choose(other)
+        context.beginDotSetup(for: other)
+        #expect(context.workspace.tab == .connection)
+        #expect(context.activeSetup == nil)
+        #expect(context.settings.tunnels.record(for: other.id)?.mode == .paused)
     }
 }

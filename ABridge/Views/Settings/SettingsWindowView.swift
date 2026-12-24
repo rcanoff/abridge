@@ -25,12 +25,22 @@ struct SettingsWindowView: View {
     var body: some View {
         ZStack {
             Group {
-                if let setup, !workspace.adding, workspace.tunnelSetup == nil {
+                if let setup, !workspace.adding, workspace.tunnelSetup == nil, workspace.dotReturn == nil {
                     SetupGuide(context: context, step: setup, move: moveSetup)
                 } else {
                     HStack(spacing: 0) {
                         BotSidebar(context: context)
-                        detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        VStack(spacing: 0) {
+                            detail.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            if let bot = context.returningDot,
+                               settingsStore.selectedTab == .permissions || settingsStore.selectedTab == .mcp
+                            {
+                                returnFooter(bot)
+                            }
+                        }
+                        .onChange(of: context.returningDot?.id) { _, id in
+                            if id == nil { workspace.dotReturn = nil }
+                        }
                     }
                 }
             }
@@ -99,9 +109,13 @@ struct SettingsWindowView: View {
                 workspace.adding = false
                 workspace.tunnelSetup = nil
             }
+            if tab != .permissions, tab != .mcp { workspace.dotReturn = nil }
         }
         .onChange(of: workspace.tunnelSetup) { _, step in
             if setup != nil, step != nil { moveSetup(nil) }
+        }
+        .onChange(of: workspace.dotReturn != nil) { _, returning in
+            if returning { moveSetup(nil) }
         }
         .onChange(of: context.activeSetup == nil) { _, ended in
             if ended { workspace.tunnelSetup = nil }
@@ -124,6 +138,7 @@ struct SettingsWindowView: View {
             context.dismiss()
             workspace.adding = false
             workspace.tunnelSetup = nil
+            workspace.dotReturn = nil
             workspace.tab = context.selected?.client == "dot" ? .connection : .permissions
             presentationStore.settingsWindowDidClose()
         }
@@ -182,6 +197,50 @@ struct SettingsWindowView: View {
         setup = next
     }
 
+    /// What still blocks the Dot, and the button that leads there when it isn’t on this tab.
+    private var returnStep: (text: String, button: String?) {
+        let onServerTab = settingsStore.selectedTab == .mcp
+        if context.remoteReady { return ("Everything is ready.", "Continue setup") }
+        if !settingsStore.appSettings.experimentalFeaturesEnabled {
+            return ("Turn on Experimental features. This applies to ABridge on this Mac, not just this agent.",
+                    onServerTab ? "macOS Access" : nil)
+        }
+        guard onServerTab else { return ("Next, finish in MCP Server.", "MCP Server") }
+        // The switches are disabled while the server starts, so don't ask for one yet.
+        if serverStore.isStarting || serverStore.runState == .starting { return ("The server is starting…", nil) }
+        let reconnects = " Other agents may reconnect."
+        if !context.remoteAllowed { return ("Turn on Allow remote access." + reconnects, nil) }
+        if settingsStore.isPaused { return ("Resume the server." + reconnects, nil) }
+        return switch serverStore.runState {
+        case .error: ("Choose Retry to start the server." + reconnects, nil)
+        case .stopped: ("Start the server." + reconnects, nil)
+        case .starting, .running: ("Waiting for the server…", nil)
+        }
+    }
+
+    private func returnFooter(_ bot: BotProfile) -> some View {
+        let step = returnStep
+        return VStack(spacing: 0) {
+            Rectangle().fill(style.separator).frame(height: 1)
+            HStack(spacing: 14) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connecting \(bot.name)").fontWeight(.semibold)
+                        .lineLimit(1).truncationMode(.middle).help(bot.name)
+                    Text(step.text).font(.system(size: 12.4)).foregroundStyle(style.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                Button("Back to agent") { context.choose(bot, tab: .connection) }
+                    .buttonStyle(.link).foregroundStyle(style.link).fixedSize()
+                if let button = step.button {
+                    Button(button, action: context.continueDotSetup).buttonStyle(DotButtonStyle()).fixedSize()
+                }
+            }
+            .padding(.horizontal, 28).padding(.vertical, 14)
+        }
+        .accessibilityElement(children: .contain).accessibilityLabel("Dot setup")
+    }
+
     @ViewBuilder private var detail: some View {
         switch settingsStore.selectedTab {
         case .overview:
@@ -230,7 +289,8 @@ struct SettingsWindowView: View {
                 Text(settingsStore.selectedTab.title).font(.system(size: 23, weight: .bold))
                     .padding(.horizontal, 28).padding(.top, 25)
                 if settingsStore.selectedTab == .mcp {
-                    MCPSettingsView(settingsStore: settingsStore, serverStore: serverStore)
+                    MCPSettingsView(settingsStore: settingsStore, serverStore: serverStore,
+                                    forDotSetup: context.returningDot != nil)
                 } else {
                     GeneralSettingsView(settingsStore: settingsStore, presentationStore: presentationStore,
                                         updater: updaterService)

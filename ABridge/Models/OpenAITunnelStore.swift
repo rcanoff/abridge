@@ -164,6 +164,8 @@ final class OpenAITunnelStore {
         }
         stop(botID)
         record.mode = .prepared
+        // The plugin still belongs to this tunnel, but its last test used the previous key.
+        record.verifiedAt = nil
         settings.openAITunnels[botID] = record
     }
 
@@ -328,6 +330,10 @@ final class OpenAITunnelStore {
             guard discovery == .accepted else {
                 if guideDelivery == .unconfirmed || discovery == .unconfirmed, !unconfirmed.contains(botID) {
                     unconfirmed.insert(botID)
+                    // A pause or restart clears transient warnings, not the need for a fresh test.
+                    if guideDelivery == .unconfirmed, record.verifiedAt != nil {
+                        settings.openAITunnels[botID]?.verifiedAt = nil
+                    }
                 }
                 return
             }

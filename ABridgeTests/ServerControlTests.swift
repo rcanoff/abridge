@@ -82,6 +82,44 @@ struct ServerControlTests {
     }
 
     @Test
+    func aSavedDotCanRecoverFromAServerFailureWithoutCreatingAnotherAgent() async throws {
+        let domain = UUID().uuidString
+        let defaults = try #require(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        let service = MockServerService()
+        let first = try BotStore.newProfile(name: "Local", client: "omp")
+        let settings = TestStores.settingsStore(
+            appSettings: AppSettings(defaults: defaults), serverStore: ServerStore(serverService: service),
+            bots: BotStore(profiles: [first])
+        )
+        let context = BotContext(
+            settings: settings, app: TestStores.appStore(),
+            calendars: CalendarSharingStore(defaults: defaults) { _ in [] }, workspace: BotWorkspace()
+        )
+        settings.appSettings.experimentalFeaturesEnabled = true
+        settings.appSettings.remoteAccessEnabled = true
+        await settings.applyMCPEnabledChange(true)
+        context.choose(first)
+        await service.failAccessUpdate()
+        let dot = try await context.create(name: "Chief", client: "dot", copying: nil)
+
+        #expect(context.profiles.map(\.id) == [first.id, dot.id])
+        #expect(context.selected?.id == first.id)
+        #expect(!settings.canConfigureAgent)
+        context.choose(dot)
+        context.beginDotSetup(for: dot)
+        #expect(settings.selectedTab == .mcp)
+        #expect(context.returningDot?.id == dot.id)
+        #expect(context.activeSetup == nil)
+
+        await settings.toggleServer()
+        context.continueDotSetup()
+        #expect(context.activeSetup?.botID == dot.id)
+        #expect(context.selected?.permissions.isEmpty == true)
+        #expect(context.profiles.map(\.id) == [first.id, dot.id])
+    }
+
+    @Test
     func revocationWinsWhileTheFirstBindIsSuspended() async throws {
         let mock = MockServerService()
         let held = await mock.enableStartHold()

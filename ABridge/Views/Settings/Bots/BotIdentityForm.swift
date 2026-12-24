@@ -93,7 +93,8 @@ struct BotIdentityForm: View {
             bot.name = trimmed
             try await context.save(bot, event: "Agent renamed")
         } else {
-            try await context.create(name: trimmed, client: client, copying: source)
+            let copy = try await context.create(name: trimmed, client: client, copying: source)
+            context.choose(copy)
         }
     }
 }

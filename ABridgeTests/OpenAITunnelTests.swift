@@ -97,6 +97,30 @@ struct OpenAITunnelTests {
     }
 
     @Test
+    func onlyASavedReplacementKeyRequiresANewGuideTest() throws {
+        let bot = try BotStore.newProfile(name: "Chief", client: "dot")
+        let fixture = try TunnelFixture(bot)
+        try fixture.connect(bot, TunnelFixture.firstID)
+        let lastTest = Date(timeIntervalSince1970: 100)
+        fixture.settings.openAITunnels[bot.id]?.verifiedAt = lastTest
+        fixture.settings.openAITunnels[bot.id]?.discovered = true
+        let attempt = try fixture.store.beginSetup(for: bot)
+
+        fixture.vaults.locked = true
+        #expect(throws: TunnelSetupError.keychain) {
+            try fixture.store.saveKey(TunnelFixture.key(), attempt: attempt)
+        }
+        #expect(fixture.store.record(for: bot.id)?.verifiedAt == lastTest)
+
+        fixture.vaults.locked = false
+        try fixture.store.saveKey(TunnelFixture.key(), attempt: attempt)
+        let updated = try #require(fixture.store.record(for: bot.id))
+        #expect(updated.discovered)
+        #expect(updated.verifiedAt == nil)
+        #expect(updated.mode == .prepared)
+    }
+
+    @Test
     func failedDisconnectStaysStoppedAndCanBeRetriedAfterUnlock() async throws {
         let bot = try BotStore.newProfile(name: "Chief", client: "dot")
         let fixture = try TunnelFixture(bot)

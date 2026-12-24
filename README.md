@@ -147,13 +147,18 @@ Tailcat connections use [tailcat-rust](https://crates.io/crates/tailcat-rust) an
 
 ### Connect Dot (experimental)
 
-Dot connects through an OpenAI Tunnel, not a paired device. **Anyone who can use the plugin in your ChatGPT workspace gets this agent’s permissions.**
+Dot uses the OpenAI tunnel client built into ABridge. You need [tunnel access in OpenAI Platform](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) and a ChatGPT workspace that allows [custom MCP plugins](https://developers.openai.com/api/docs/guides/custom-mcp-server). **Anyone allowed to use the plugin gets this agent’s permissions.** Start with all app permissions off.
 
-1. Create or select an agent with no remote connection and just the permissions you want to share. For a new agent, choose **Dot (OpenAI)** as the client. [Turn on remote access](#remote-connections-experimental).
-2. In the agent’s **Connections** tab, choose **Set Up Tunnel…** beside **OpenAI Tunnel (Dot)**. Check that you’re signed in to the intended OpenAI account and ChatGPT workspace. Follow the steps to create a tunnel, add a restricted API key with only **Tunnels: Read and Use**, and add ABridge as a ChatGPT plugin.
-3. Send the setup test. It asks Dot to call only `abridge_get_skill_guide`, without reading personal data.
+1. Choose **Add Agent → Dot (OpenAI) → Create Agent**. For an existing agent, open **Connections**. If it already has a remote connection, resume that setup or use a separate agent.
+2. Follow any links to **macOS Access** to enable **Experimental features**, then to **MCP Server** to start or resume the server and turn on **Allow remote access**. Other agents may reconnect. Choose **Continue setup** if shown. Otherwise, return to **Connections → Set Up Tunnel…**.
+3. In [OpenAI Platform](https://platform.openai.com/settings/organization/tunnels), create a tunnel or use an existing one associated with the intended ChatGPT workspace. Copy its ID and choose **Paste ID** in ABridge. Creating a tunnel requires **Tunnels: Read and Manage**.
+4. Create a restricted API key in the same organization with only **Tunnels: Read and Use**. Choose **Paste key** in ABridge, then **Start tunnel**. The key stays in Keychain. Never paste either key into chat.
+5. Choose **Copy ID & open ChatGPT**. In the intended workspace, open **Plugins → + → Add custom MCP server**, use **Tunnel**, paste the ID and select **No authentication**. The bundled client authenticates to ABridge locally. Review the warning, create the plugin and install it. If there’s already a plugin for this tunnel, use that one.
+6. Once ChatGPT discovers the tools, choose **Copy test & open Dots**. Select the plugin that uses the tunnel ID shown in ABridge, then paste and send the copied test. Renaming an agent doesn’t rename its plugin. ABridge checks for a successful `abridge_get_skill_guide` response. This test doesn’t read personal data.
 
-Use **Pause** to stop this tunnel without affecting other agents. To free the agent for another connection, choose **Disconnect…** in its **Connections** tab. Each ChatGPT workspace needs its own agent and tunnel.
+**Finish later** saves progress in the agent’s **Connections** tab. If OpenAI rejects the key, check its organization and permissions and paste a replacement. If the tunnel isn’t listed, check its workspace association.
+
+**Pause** keeps the setup. **Disconnect…** stops this tunnel and removes its saved key from the Mac, not the OpenAI tunnel or plugin. **Revoke access…** also invalidates the agent’s local token. Use a separate agent and tunnel for each workspace.
 
 ## Privacy and permissions
 
