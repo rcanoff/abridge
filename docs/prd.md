@@ -309,16 +309,15 @@ Its responsibilities include:
 - server status
 - diagnostics and usage logs
 
-### Settings tabs
+### Settings navigation
 
-| Tab | Purpose |
+| Section | Purpose |
 |-----|---------|
-| **Overview** | Live server controls, recent authenticated agents, app access and permission repair. New users can start the server, choose apps, connect an agent and verify a new handshake. |
-| **Permissions** | Per-app tools, read-only or full access during setup, pause and restore, Apple grants, and calendar and reminder list scope |
-| **Experimental** | Opt in to Messages and Notes during setup or later. Upgrading pauses existing access until you opt in. |
+| **Agents** | Add or select an agent. Its **Permissions** tab controls tools, calendars, reminder lists and mail access. **Access token** connects a client, and **Activity** shows that agent’s requests. |
+| **macOS Access** | Review and request access on this Mac. **Experimental features** shows Messages, Notes and remote access settings without granting an agent permission. |
 | **Mail Accounts** | Connect iCloud, Gmail or custom IMAP/SMTP; edit identity, servers and credentials; check sync status; review per-agent access; remove accounts |
-| **Activity** | Recent events, success and failure filters, recovery links, recording, copy and clear |
-| **MCP Server** | Server on/off, pause, port, active endpoint, access key, restart and agent setup |
+| **All Activity** | Recent events across agents, diagnostics, success and failure filters, recording, copy and clear |
+| **MCP Server** | Server on/off, pause, port, endpoint, restart and remote access |
 | **General** | Launch at login, icon mode, update preferences and checks, access key storage and About |
 
 The application is not intended to browse, edit, or manage Apple data or mail directly.
