@@ -1785,6 +1785,7 @@ mod tests {
         &[("typeUTI", uti), ("identifier", "att")],
       )],
       inline_attachments: vec![],
+      attachment_owners: HashMap::new(),
       media: vec![row(3, &[], &[("identifier", "media-1"), ("filename", file_name)])],
       note_data: vec![],
       restricted: false,

@@ -188,8 +188,8 @@ struct BotContext {
         do {
             try await settings.saveBots(remaining)
         } catch let error as ServerOperationError {
-            // The profile is already gone. Report the restart failure instead of offering deletion again.
-            workspace.error = ("Agent deleted, but the server couldn’t restart", error.message)
+            // The profile is already gone. Don't offer to delete it again.
+            workspace.error = ("Agent deleted, but the server couldn’t update access", error.message)
         }
         workspace.selectedID = remaining.indices.contains(index) ? remaining[index].id : remaining.last?.id
         workspace.tab = selected?.client == "dot" ? .connection : .permissions

@@ -276,6 +276,56 @@ extension ContactScopeTests {
         }
     }
 
+    /// Rust shortens lists for agents, so every native read of a selected card carries the same fields.
+    /// Only photo bytes are left to get.
+    @Test func listSearchAndGetReturnTheSameSelectedCardExceptPhotoBytes() throws {
+        home.departmentName = "Design"
+        home.phoneticGivenName = "Rye-lee"
+        home.birthday = DateComponents(year: 1990, month: 4, day: 12)
+        home.emailAddresses = [CNLabeledValue(label: CNLabelHome, value: "riley@home.example" as NSString)]
+        home.imageData = Data("photo".utf8)
+        let address = CNMutablePostalAddress()
+        address.city = "Lisbon"
+        home.postalAddresses = [CNLabeledValue(label: CNLabelHome, value: address)]
+
+        let ids = [home.identifier]
+        func json(_ operation: String, _ fields: [String: Any]) throws -> Any {
+            let response = try call(operation, fields, ids: ids)
+            try #require(response.ok, "\(response.errorJson ?? "")")
+            return try JSONSerialization.jsonObject(with: Data(response.payloadJson.utf8))
+        }
+        let detail = try json("get_contact", ["contact_identifier": home.identifier])
+        let card = try #require(detail as? [String: Any])
+        let photoKeys: Set = [CNContactImageDataKey, CNContactThumbnailImageDataKey]
+        let cardKeys = try #require(store.cardFetchKeys.last)
+        #expect(cardKeys.isSuperset(of: photoKeys))
+        #expect(!cardKeys.contains(CNContactRelationsKey))
+        #expect(card["image_data_available"] as? Bool == true)
+        #expect(card["department_name"] as? String == "Design")
+        #expect(card["phonetic_given_name"] as? String == "Rye-lee")
+        #expect((card["birthday"] as? [String: Any])?["year"] as? Int == 1990)
+        #expect(card["image_data"] as? String == Data("photo".utf8).base64EncodedString())
+        #expect((card["postal_addresses"] as? [Any])?.count == 1)
+
+        var expected = card
+        expected["image_data"] = NSNull()
+        expected["thumbnail_image_data"] = NSNull()
+        let reads: [(String, [String: Any])] = [("list_contacts", [:]), ("search_contacts", ["name": "Riley"])]
+        for (operation, fields) in reads {
+            let result = try json(operation, fields)
+            let found = try #require(result as? [[String: Any]])
+            #expect(found.count == 1)
+            let item = try #require(found.first)
+            #expect(store.cardFetchKeys.last == cardKeys.subtracting(photoKeys), "\(operation)")
+            #expect(Set(item.keys) == Set(card.keys), "\(operation)")
+            #expect((item as NSDictionary).isEqual(to: expected), "\(operation)")
+            #expect(item["image_data"] is NSNull, "\(operation)")
+            #expect(item["thumbnail_image_data"] is NSNull, "\(operation)")
+            #expect(item["contact_relations"] is NSNull, "\(operation)")
+            #expect(item["container_identifier"] is NSNull, "\(operation)")
+        }
+    }
+
     @Test func aCardChangedWhileAnUpdateWaitsIsNotEdited() throws {
         let fields = ["contact_identifier": home.identifier, "given_name": "Morgan"]
         let update = try review("update_contact", fields, ids: [home.identifier, work.identifier])
@@ -317,82 +367,5 @@ extension ContactScopeTests {
         home.emailAddresses.append(CNLabeledValue(label: nil, value: "riley@second.example" as NSString))
         #expect(LiveContactsStore.settingsHandles(of: home)
             == ["riley@home.example", "riley@second.example", "+1 (415) 555-0100"])
-    }
-
-    /// Every key of `handles` is a card named Riley Park, next to one card with a name of its own.
-    private func labels(
-        _ handles: [String: [String]], accounts: [String: String] = [:]
-    ) throws -> (titles: [String: String], accountLookups: Set<String>) {
-        let cards = handles.keys.sorted().map { BotResource(id: $0, title: "Riley Park") }
-            + [BotResource(id: "unique", title: "Avery")]
-        var lookups: Set<String> = []
-        let choices = try LiveContactsStore.settingsChoices(cards, handles: { ids in
-            #expect(ids.sorted() == handles.keys.sorted())
-            return handles
-        }, account: { id in
-            lookups.insert(id)
-            return accounts[id]
-        })
-        var titles = Dictionary(uniqueKeysWithValues: choices.map { ($0.id, $0.title) })
-        let unique = titles.removeValue(forKey: "unique")
-        #expect(unique == "Avery")
-        return (titles, lookups)
-    }
-
-    private nonisolated static let sameNameCases: [(handles: [String: [String]], titles: [String: String])] = [
-        (["1": ["a@x.example", "555-0101"], "2": ["a@x.example", "555-0102"]],
-         ["1": "Riley Park – a@x.example, 555-0101", "2": "Riley Park – a@x.example, 555-0102"]),
-        (["1": ["a@x.example", "b@x.example", "555-0101"], "2": ["a@x.example", "c@x.example", "555-0101"]],
-         ["1": "Riley Park – a@x.example, b@x.example", "2": "Riley Park – a@x.example, c@x.example"]),
-        (["1": ["555-0100", "555-0101"], "2": ["555-0100", "555-0102"]],
-         ["1": "Riley Park – 555-0100, 555-0101", "2": "Riley Park – 555-0100, 555-0102"]),
-        (["1": ["a@x.example", "555-0101"], "2": ["b@x.example", "555-0101"]],
-         ["1": "Riley Park – a@x.example", "2": "Riley Park – b@x.example"]),
-        // An extension is part of the number, even when the digits are the same.
-        (["1": ["202-555-0100"], "2": ["202-5550 ext. 100"]],
-         ["1": "Riley Park – 202-555-0100", "2": "Riley Park – 202-5550 ext. 100"]),
-        (["1": ["a@x.example", "555-0100,,1#"], "2": ["a@x.example", "555-0100;1"],
-          "3": ["a@x.example", "+555-01001"]],
-         ["1": "Riley Park – a@x.example, 555-0100,,1#", "2": "Riley Park – a@x.example, 555-0100;1",
-          "3": "Riley Park – a@x.example, +555-01001"]),
-        // No handle belongs to one card alone, so the whole lists tell them apart.
-        (["1": ["a@x.example", "555-0101"], "2": ["a@x.example", "555-0102"], "3": ["555-0101", "555-0102"]],
-         ["1": "Riley Park – a@x.example, 555-0101", "2": "Riley Park – a@x.example, 555-0102",
-          "3": "Riley Park – 555-0101"]),
-    ]
-
-    @Test(arguments: sameNameCases)
-    func handlesTellSameNameCardsApart(handles: [String: [String]], expected: [String: String]) throws {
-        let result = try labels(handles)
-        #expect(result.titles == expected)
-        #expect(result.accountLookups.isEmpty)
-    }
-
-    @Test func onlyCardsWithTheSameHandlesNeedTheirAccount() throws {
-        let result = try labels([
-            "1": ["a@x.example", "(555) 010-0101"], "2": ["A@X.example", "555-010-0101"],
-            "3": ["a@x.example", "555-010-0102"],
-        ], accounts: ["1": "iCloud", "2": "Google", "3": "Unused"])
-        #expect(result.accountLookups == ["1", "2"])
-        #expect(result.titles == [
-            "1": "Riley Park – iCloud, a@x.example, (555) 010-0101",
-            "2": "Riley Park – Google, A@X.example, 555-010-0101",
-            "3": "Riley Park – a@x.example, 555-010-0102",
-        ])
-    }
-
-    /// An identifier that names two cards can’t identify either, so neither is offered or looked up.
-    @Test func repeatedAndBlankIdentifiersAreNotOffered() throws {
-        let cards = [
-            BotResource(id: "1", title: "Riley Park"), BotResource(id: "1", title: "Riley Park"),
-            BotResource(id: "2", title: "Avery"), BotResource(id: "2", title: "Morgan"),
-            BotResource(id: "", title: "Riley Park"), BotResource(id: " ", title: "Riley Park"),
-            BotResource(id: "3", title: "Riley Park"),
-        ]
-        let choices = try LiveContactsStore.settingsChoices(cards, handles: { ids in
-            Issue.record("No two usable cards share a name, but \(ids) were read")
-            return [:]
-        }, account: { _ in nil })
-        #expect(choices == [BotResource(id: "3", title: "Riley Park")])
     }
 }

@@ -75,6 +75,7 @@ struct ServerControlTests {
             try await context.delete(target)
             #expect(context.selected == survivor)
             #expect(bots.profiles == [survivor])
+            #expect(context.workspace.error?.title == "Agent deleted, but the server couldn’t update access")
             #expect(context.workspace.error?.message == "access update failed")
         }
         #expect(await mock.activeBots.isEmpty)

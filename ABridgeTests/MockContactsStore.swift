@@ -19,6 +19,8 @@ final class MockContactsStore: ContactsStoreing {
     var cards: [CNContact] = []
     var cardError: ContactsProviderError?
     var cardFetches: [[String]] = []
+    /// The keys asked for by each `cardFetches` entry. Mock cards hold every key, so tests check these.
+    var cardFetchKeys: [Set<String>] = []
     /// Returns every card whatever was asked for, as if the framework added linked cards.
     var ignoresCardPredicate = false
 
@@ -300,8 +302,9 @@ final class MockContactsStore: ContactsStoreing {
 }
 
 extension MockContactsStore {
-    func fetchCards(identifiers: [String], keysToFetch _: [CNKeyDescriptor]) throws -> [CNContact] {
+    func fetchCards(identifiers: [String], keysToFetch: [CNKeyDescriptor]) throws -> [CNContact] {
         cardFetches.append(identifiers)
+        cardFetchKeys.append(Set(keysToFetch.compactMap { $0 as? String }))
         if let cardError { throw cardError }
         return ignoresCardPredicate ? cards : cards.filter { identifiers.contains($0.identifier) }
     }

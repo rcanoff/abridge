@@ -31,7 +31,7 @@ pub(crate) fn with_scoped_snapshot<T>(
   with_snapshot_until(path, chat_ids, None, read)
 }
 
-/// Confirmation and settling must not wait on another caller's registry lock beyond their remaining budget.
+/// Bound the entire poll, including the registry lock and the SQL that constructs its private projection.
 pub(super) fn with_snapshot_until<T>(
   path: &Path,
   chat_ids: Option<&[String]>,
@@ -39,10 +39,21 @@ pub(super) fn with_snapshot_until<T>(
   read: impl FnOnce(&Connection) -> Result<T, MessagesError>,
 ) -> Result<T, MessagesError> {
   with_read_transaction(path, chat_ids.is_some(), |conn| {
+    if let Some(end) = deadline {
+      // Confirmation already retries. A busy database must not add another wait on top of that loop.
+      conn.busy_timeout(Duration::ZERO)?;
+      conn.progress_handler(1_000, Some(move || Instant::now() >= end))?;
+    }
     if let Some(ids) = chat_ids {
       scope::apply(path, conn, ids, deadline)?;
     } else {
       scope::observe(path, conn, deadline)?;
+    }
+    if deadline.is_some_and(|end| Instant::now() >= end) {
+      return Err(MessagesError::new(
+        "messages_error",
+        "the Messages store read timed out",
+      ));
     }
     read(conn)
   })

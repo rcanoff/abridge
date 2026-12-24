@@ -32,6 +32,7 @@ use super::error::MessagesError;
 use super::osascript::{self, ScriptOutcome};
 use super::query::{self, ChatSet, chat_by_guid, chat_not_found, resolve_chat};
 use super::rows::{self, MessageRow};
+use super::scope;
 use super::shape::{self, ChatInfo};
 use super::store;
 
@@ -190,7 +191,15 @@ pub(super) fn send_message(
     script_request["expected_service"] = json!(known_service(chat));
   }
   let parts = request.parts();
-  let outcome = verify_selected(path, ctx, &request.target).and_then(|()| osascript::run(&script_request));
+  let outcome = verify_target(path, ctx, &request.target, review.is_some()).and_then(|group| {
+    let result = osascript::run(&script_request);
+    if matches!(result, Ok(ScriptOutcome::ParticipantsChanged { .. }))
+      && let Some(marker) = group
+    {
+      scope::retire_live(path, marker);
+    }
+    result
+  });
   // Only a definitive refusal before dispatch can release these copies. Messages may still be reading
   // them after a timeout, a partial send, or any other uncertain outcome.
   if osascript::refused_before_dispatch(&outcome) {
@@ -249,6 +258,11 @@ pub(super) fn send_message(
     ScriptOutcome::NotStarted { number, .. } => Err(MessagesError::new(
       "send_failed",
       format!("Messages refused the send (error {number}); nothing was sent"),
+    )),
+    ScriptOutcome::ParticipantsChanged { started: false, .. } => Err(Refusal::Changed.into()),
+    ScriptOutcome::ParticipantsChanged { started: true, sent } => Err(MessagesError::new(
+      "send_unconfirmed",
+      format!("Messages stopped after accepting {sent} of {parts} part(s) because the target changed. Check Messages before retrying"),
     )),
     ScriptOutcome::DispatchFailed { number, sent } => Err(MessagesError::new(
       "send_unconfirmed",
@@ -357,10 +371,25 @@ fn direct_chats(conn: &Connection, handle: &str) -> Result<Vec<ChatInfo>, Messag
 }
 
 /// Copying files and waiting for approval take time: a selected chat must still be the same one just before the script.
-fn verify_selected(path: &Path, ctx: &Context<'_>, target: &Target) -> Result<(), MessagesError> {
-  let (Some(_), Target::Chat(expected)) = (ctx.chat_ids, target) else {
-    return Ok(());
+fn verify_target(
+  path: &Path,
+  ctx: &Context<'_>,
+  target: &Target,
+  reviewed: bool,
+) -> Result<Option<String>, MessagesError> {
+  let Target::Chat(expected) = target else {
+    return Ok(None);
   };
+  if (reviewed || ctx.chat_ids.is_some()) && expected.kind() == "group" {
+    let group = scope::group_before_dispatch(path, expected, ctx.chat_ids).map_err(|_| Refusal::Changed)?;
+    if ctx.chat_ids.is_some() && group.is_none() {
+      return Err(Refusal::Changed.into());
+    }
+    return Ok(group);
+  }
+  if ctx.chat_ids.is_none() {
+    return Ok(None);
+  }
   let current = store::with_scoped_snapshot(path, ctx.chat_ids, |conn| chat_by_guid(conn, &expected.guid))
     .map_err(|_| Refusal::Changed)?;
   if current.rowid == expected.rowid
@@ -368,7 +397,7 @@ fn verify_selected(path: &Path, ctx: &Context<'_>, target: &Target) -> Result<()
     && current.service == expected.service
     && current.participants == expected.participants
   {
-    Ok(())
+    Ok(None)
   } else {
     Err(Refusal::Changed.into())
   }
@@ -460,10 +489,7 @@ fn check_file(path: &Path) -> Result<PathBuf, MessagesError> {
   let (file, _) = open_source(path)?;
   let size = file.metadata().map_err(|_| refused_file())?.len();
   if size > MAX_FILE_BYTES {
-    return Err(nothing_sent(format!(
-      "{shown} is larger than {} MiB, the most Messages sends",
-      MAX_FILE_BYTES / 1024 / 1024
-    )));
+    return Err(too_large(path));
   }
   if path
     .file_name()
@@ -474,6 +500,14 @@ fn check_file(path: &Path) -> Result<PathBuf, MessagesError> {
     return Err(nothing_sent(format!("{shown} has no usable file name")));
   }
   Ok(path.to_path_buf())
+}
+
+fn too_large(path: &Path) -> MessagesError {
+  nothing_sent(format!(
+    "{} is larger than {} MiB, the most Messages sends",
+    path.display(),
+    MAX_FILE_BYTES / 1024 / 1024
+  ))
 }
 
 /// Opens a file to send, with its resolved path. Refuses the private stores of Apple apps, also through a symlink or
@@ -613,8 +647,15 @@ fn stage_one(
     }
   } else {
     // Copy from the checked handle: reopening by path would allow a substitution.
-    let (mut input, _) = open_source(file).map_err(|_| staging_failed())?;
-    std::io::copy(&mut input, &mut output).map_err(|_| staging_failed())?;
+    let (input, _) = open_source(file).map_err(|_| staging_failed())?;
+    // The file may have grown since `check_file`, and may still grow during the copy.
+    if input.metadata().map_err(|_| staging_failed())?.len() > MAX_FILE_BYTES {
+      return Err(too_large(file));
+    }
+    let copied = std::io::copy(&mut input.take(MAX_FILE_BYTES + 1), &mut output).map_err(|_| staging_failed())?;
+    if copied > MAX_FILE_BYTES {
+      return Err(too_large(file));
+    }
   }
   destination.into_os_string().into_string().map_err(|_| staging_failed())
 }
@@ -713,7 +754,8 @@ fn confirm(
   };
   // The response checks attachment files only for an agent that may read them.
   let attachment_store = ctx.read_attachments.then_some(path);
-  let deadline = Instant::now() + confirm_budget();
+  let budget = confirm_budget();
+  let deadline = Instant::now() + budget;
   let mut settle_deadline: Option<Instant> = None;
   let mut last_good: Option<Value> = None;
   // A row that appeared may still be pending, so rows seen and parts marked sent are counted apart.
@@ -722,18 +764,23 @@ fn confirm(
   let mut verified = Vec::new();
   loop {
     let file_deadline = settle_deadline.unwrap_or(deadline);
-    let outcome = store::with_snapshot_until(path, ctx.chat_ids, Some(file_deadline), |conn| {
+    // A zero wait requests one immediate snapshot without polling. A timed poll includes all its store work.
+    let read_until = (!budget.is_zero()).then_some(file_deadline);
+    let outcome = store::with_snapshot_until(path, ctx.chat_ids, read_until, |conn| {
       let pinned = matched.len() == parts;
       let mut inconclusive = false;
-      let file_offset = |remaining: &[String], filename: &str, transfer: Option<&str>| {
-        // The staging path is unique to one part, so it is proof without touching a file, and an earlier copy that
-        // cannot be verified must not hide it.
+      let file_offset = |slots: &[Option<i64>], next_copy: Option<usize>, filename: &str, transfer: Option<&str>| {
+        // The staging path is unique to one part, so it is proof without touching a file, in any order. An earlier
+        // part that is missing or cannot be verified must not hide it.
         let recorded = recorded_path(path, filename)?;
-        let exact = remaining.iter().position(|file| Path::new(file) == recorded);
-        if exact.is_some() || !ctx.read_attachments {
-          return exact;
+        if let Some(exact) = request.files.iter().position(|file| Path::new(file) == recorded) {
+          return slots[exact].is_none().then_some(exact);
         }
-        let staged = Path::new(remaining.first()?);
+        if !ctx.read_attachments {
+          return None;
+        }
+        let next = next_copy?;
+        let staged = Path::new(request.files.get(next)?);
         let matched = match file_matches(path, staged, filename, transfer, file_deadline, &mut verified) {
           FileMatch::Same => true,
           FileMatch::Different => false,
@@ -743,7 +790,7 @@ fn confirm(
             pinned
           }
         };
-        matched.then_some(0)
+        matched.then_some(next)
       };
       // Recheck the parts in this same snapshot, without replacing a pinned row with a later send.
       let current = new_rows(conn, file_offset, request, baseline, names, &matched)?;
@@ -777,9 +824,13 @@ fn confirm(
         let status = shape::status(row);
         status == "sending" || (imessage && status == "sent")
       });
-      let settle = *settle_deadline.get_or_insert_with(|| Instant::now() + settle_budget(imessage));
       let shaped = finish(conn, attachment_store, rows, names);
-      if unresolved && Instant::now() < settle {
+      let now = Instant::now();
+      if read_until.is_some_and(|end| now >= end) {
+        return Ok(Poll::Waiting);
+      }
+      let settle = *settle_deadline.get_or_insert_with(|| now + settle_budget(imessage));
+      if unresolved && now < settle {
         Ok(Poll::Settling(shaped))
       } else {
         Ok(Poll::Done(shaped))
@@ -807,6 +858,13 @@ fn confirm(
       Err(error) if error.code == "messages_error" => {}
       Err(error) => return Err(fail(error)),
     }
+    thread::sleep(
+      CONFIRM_STEP.min(
+        settle_deadline
+          .unwrap_or(deadline)
+          .saturating_duration_since(Instant::now()),
+      ),
+    );
     match settle_deadline {
       Some(settle) if Instant::now() >= settle => {
         return last_good.ok_or_else(|| NotConfirmed {
@@ -833,13 +891,6 @@ fn confirm(
       }
       _ => {}
     }
-    thread::sleep(
-      CONFIRM_STEP.min(
-        settle_deadline
-          .unwrap_or(deadline)
-          .saturating_duration_since(Instant::now()),
-      ),
-    );
   }
 }
 
@@ -902,10 +953,13 @@ fn finish(
   Ok(Value::Object(object))
 }
 
-/// Match the script's parts in order, ignoring other clients' outgoing messages (including their failures).
+/// Match each requested part to its own row, ignoring other clients' outgoing messages (including their failures).
+/// Rows are read oldest first and must share one chat; the result is in the requested order. The text and exact
+/// staging paths match in any order. A copied file matches only after the text and every file matched before it.
+/// `file_offset` takes the row of each file so far, the file a copy may match, and the recorded name and title.
 fn new_rows(
   conn: &Connection,
-  mut file_offset: impl FnMut(&[String], &str, Option<&str>) -> Option<usize>,
+  mut file_offset: impl FnMut(&[Option<i64>], Option<usize>, &str, Option<&str>) -> Option<usize>,
   request: &Request,
   baseline: i64,
   names: &Names,
@@ -932,16 +986,21 @@ fn new_rows(
      WHERE j.message_id = ?1 AND COALESCE(a.hide_attachment, 0) = 0 LIMIT 2",
   )?;
   let mut query = stmt.query(params![baseline, chat, service])?;
-  let mut found = Vec::with_capacity(request.parts());
+  let text_parts = usize::from(request.text.is_some());
+  let complete = pinned.len() == request.parts();
+  let mut slots: Vec<Option<i64>> = vec![None; request.parts()];
   let mut matched_chat = chat;
   let mut next_file = 0;
   while let Some(row) = query.next()? {
     let rowid: i64 = row.get(0)?;
-    if pinned.len() == request.parts() && pinned.get(found.len()) != Some(&rowid) {
+    if complete && !pinned.contains(&rowid) {
       continue;
     }
     let chat_id: Option<i64> = row.get(5)?;
-    if found.last() == Some(&rowid) || (matched_chat.is_some() && matched_chat != chat_id) {
+    if (chat_id.is_none() && request.parts() > 1)
+      || slots.contains(&Some(rowid))
+      || (matched_chat.is_some() && matched_chat != chat_id)
+    {
       continue;
     }
     if let Target::To { handle, .. } = &request.target {
@@ -960,35 +1019,35 @@ fn new_rows(
     let body: Option<Vec<u8>> = row.get(2)?;
     let actual = rows::raw_text(text.as_deref(), body.as_deref());
     let mut files = attachments.query([rowid])?;
-    if found.is_empty()
-      && let Some(expected) = &request.text
-    {
-      if actual != expected.as_str() || files.next()?.is_some() {
-        continue;
-      }
-    } else {
+    let attachment = files.next()?;
+    let part = if let Some(attachment) = attachment {
       if !matches!(actual.as_ref(), "" | "\u{fffc}") {
         continue;
       }
-      let Some(attachment) = files.next()? else { continue };
       let filename: Option<String> = attachment.get(0)?;
       let transfer: Option<String> = attachment.get(1)?;
       let Some(filename) = filename else { continue };
       if files.next()?.is_some() {
         continue;
       }
-      let Some(offset) = file_offset(&request.files[next_file..], &filename, transfer.as_deref()) else {
+      let next_copy = slots[..text_parts].iter().all(Option::is_some).then_some(next_file);
+      let Some(file) = file_offset(&slots[text_parts..], next_copy, &filename, transfer.as_deref()) else {
         continue;
       };
-      next_file += offset + 1;
-    }
+      next_file = next_file.max(file + 1);
+      text_parts + file
+    } else if request.text.as_deref() == Some(&*actual) && slots[0].is_none() {
+      0
+    } else {
+      continue;
+    };
     matched_chat = chat_id;
-    found.push(rowid);
-    if found.len() == request.parts() {
+    slots[part] = Some(rowid);
+    if slots.iter().all(Option::is_some) {
       break;
     }
   }
-  Ok(found)
+  Ok(slots.into_iter().flatten().collect())
 }
 
 /// The path Messages recorded for an attachment, with `~/` expanded. Touches no file.

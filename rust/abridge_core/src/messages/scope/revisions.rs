@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use super::super::shape::ChatInfo;
 use super::{Conversation, GROUP_STYLE, MessagesError, conversations, selection_id, store};
 use crate::private_dir::OpenDir;
 
@@ -123,6 +124,51 @@ pub(super) fn current(
   Ok(chats)
 }
 
+/// Capture the specific revision before a checked send. Never hold the lock over a call into Messages:
+/// an old script result must not retire a freshly reselected group.
+pub(in crate::messages) fn group_before_dispatch(
+  path: &Path,
+  expected: &ChatInfo,
+  selected: Option<&[String]>,
+) -> Result<Option<String>, MessagesError> {
+  let root = directory(path).map_err(unavailable)?;
+  let Some(dir) = catalog_dir(&root, false, None).map_err(unavailable)? else {
+    return Ok(None);
+  };
+  let names = dir.markers().map_err(unavailable)?;
+  if names.is_empty() {
+    return Ok(None);
+  }
+  let chats = store::with_read_transaction(path, false, conversations)?;
+  let mut revisions = reconcile(&dir, &chats, names);
+  let Some(chat) = chats.iter().find(|chat| {
+    chat.rowid == expected.rowid
+      && chat.guid == expected.guid
+      && chat.style == GROUP_STYLE
+      && expected.service.as_ref() == Some(&chat.service)
+      && expected.participants.len() == chat.handles.len()
+      && expected.participants.iter().all(|who| chat.handles.contains(who))
+  }) else {
+    return Ok(None);
+  };
+  let Some(marker) = revisions.remove(&chat.id) else {
+    return Ok(None);
+  };
+  if let Some(ids) = selected
+    && !ids.contains(&selection_id(Sha256::new().chain_update(&marker)))
+  {
+    return Ok(None);
+  }
+  Ok(Some(marker))
+}
+
+pub(in crate::messages) fn retire_live(store: &Path, name: String) {
+  // An exact revision is never reused. If another reader holds the catalog lock, the old marker
+  // can still be atomically removed without changing that reader's other selections.
+  let dir = directory(store).and_then(|path| lock(&path, None).or_else(|_| OpenDir::establish(&path)));
+  retire(dir.as_ref().ok(), name);
+}
+
 fn create(dir: &OpenDir, id: &str) -> io::Result<String> {
   let mut nonce = [0; 16];
   getrandom::fill(&mut nonce).map_err(|_| ErrorKind::Other)?;
@@ -135,8 +181,8 @@ fn create(dir: &OpenDir, id: &str) -> io::Result<String> {
 /// A separate marker protects each group, so even this case cannot disable a sibling or a direct chat.
 static PENDING: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
-fn retire(dir: &OpenDir, name: String) {
-  if dir.retire_marker(&name).is_err() {
+fn retire(dir: Option<&OpenDir>, name: String) {
+  if dir.is_none_or(|dir| dir.retire_marker(&name).is_err()) {
     let mut pending = PENDING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     if !pending.contains(&name) {
       pending.push(name);
@@ -176,7 +222,7 @@ fn reconcile(dir: &OpenDir, chats: &[Conversation], names: Vec<String>) -> HashM
   }
   drop(pending);
   for name in stale {
-    retire(dir, name);
+    retire(Some(dir), name);
   }
   revisions.retain(|_, name| !name.is_empty());
   revisions
@@ -187,6 +233,17 @@ mod tests {
   use super::*;
   use crate::messages::{fixture::sample_store, settings_chats};
   use std::os::unix::fs::PermissionsExt;
+
+  #[test]
+  fn an_observed_change_is_durable_even_while_the_catalog_is_locked() {
+    let store = sample_store();
+    settings_chats(&store.path).unwrap();
+    let dir = hold_markers(&store.path);
+    let old = dir.markers().unwrap().pop().unwrap();
+    retire_live(&store.path, old.clone());
+    drop(dir);
+    assert!(!hold_markers(&store.path).markers().unwrap().contains(&old));
+  }
 
   #[test]
   fn marker_loss_changes_only_the_missing_revision() {

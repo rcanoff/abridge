@@ -3,6 +3,8 @@
 function run(argv) {
   var phase = 'not_started';
   var sent = 0;
+  // Set only by this script's own checks, so a Messages error never reads as a verified change.
+  var reason;
   try {
     var request = JSON.parse(readRequest());
     // The name "Messages" can resolve to Messages Assistant Extension instead.
@@ -36,20 +38,31 @@ function run(argv) {
       // Messages can resolve a handle directly even when enumerating participants fails.
       target = account.participants.byName(request.to);
     }
+    function refuse(code) {
+      reason = code;
+      throw new Error(code);
+    }
     // The local chat snapshot can predate staging. Confirm the live target before each part.
     function checkTarget() {
+      if (request.chat_guid && request.expected_handles && target.id() !== request.chat_guid) {
+        refuse('target_changed');
+      }
       // Present only for an agent limited to selected chats. Null matches no live service.
       if (request.expected_service !== undefined) {
         var live = String(target.account().serviceType()).toLowerCase();
-        if (target.id() !== request.chat_guid || live !== String(request.expected_service).toLowerCase()) {
-          throw new Error('target_changed');
+        if (live !== String(request.expected_service).toLowerCase()) {
+          refuse('target_changed');
         }
       }
       if (!request.expected_handles) return;
       var people = request.chat_guid ? target.participants() : [target];
-      var actual = people.map(function(person) { return person.handle(); }).sort();
-      if (JSON.stringify(actual) !== JSON.stringify(request.expected_handles.sort())) {
-        throw new Error('target_changed');
+      if (!Array.isArray(people)) refuse('target_changed');
+      var actual = people.map(function(person) { return person.handle(); });
+      var readable = actual.every(function(handle) { return typeof handle === 'string' && handle.trim() !== ''; });
+      if (!readable) refuse('target_changed');
+      if (JSON.stringify(actual.sort()) !== JSON.stringify(request.expected_handles.sort())) {
+        // Only a chat's own list proves a membership change; a bare recipient is the target itself.
+        refuse(request.chat_guid ? 'participants_changed' : 'target_changed');
       }
     }
     if (request.text) {
@@ -67,7 +80,6 @@ function run(argv) {
     return JSON.stringify({ok: true, sent: sent});
   } catch (error) {
     var number = (error && typeof error.errorNumber === 'number') ? error.errorNumber : 0;
-    var reason = error && error.message === 'target_changed' ? 'target_changed' : undefined;
     return JSON.stringify({ok: false, phase: phase, number: number, sent: sent, reason: reason});
   }
 }

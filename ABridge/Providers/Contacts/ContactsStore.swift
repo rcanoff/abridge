@@ -20,8 +20,9 @@ enum ContactsKeyDescriptors {
         CNContactEmailAddressesKey as CNKeyDescriptor,
     ]
 
-    /// One selected card. Relations name other people, so they are not even fetched.
-    static let card: [CNKeyDescriptor] = list + [
+    /// Selected cards in list and search. Relations name other people, so they are not even fetched, and
+    /// photo bytes are left to `card`.
+    static let selectedList: [CNKeyDescriptor] = list + [
         CNContactTypeKey as CNKeyDescriptor,
         CNContactDepartmentNameKey as CNKeyDescriptor,
         CNContactPhoneticGivenNameKey as CNKeyDescriptor,
@@ -31,13 +32,17 @@ enum ContactsKeyDescriptors {
         CNContactPreviousFamilyNameKey as CNKeyDescriptor,
         CNContactBirthdayKey as CNKeyDescriptor,
         CNContactNonGregorianBirthdayKey as CNKeyDescriptor,
-        CNContactImageDataKey as CNKeyDescriptor,
-        CNContactThumbnailImageDataKey as CNKeyDescriptor,
         CNContactPostalAddressesKey as CNKeyDescriptor,
         CNContactUrlAddressesKey as CNKeyDescriptor,
         CNContactDatesKey as CNKeyDescriptor,
         CNContactInstantMessageAddressesKey as CNKeyDescriptor,
         CNContactSocialProfilesKey as CNKeyDescriptor,
+    ]
+
+    /// One selected card.
+    static let card: [CNKeyDescriptor] = selectedList + [
+        CNContactImageDataKey as CNKeyDescriptor,
+        CNContactThumbnailImageDataKey as CNKeyDescriptor,
     ]
 
     static let detail: [CNKeyDescriptor] = card + [CNContactRelationsKey as CNKeyDescriptor]

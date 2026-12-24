@@ -42,7 +42,7 @@ struct SelectedContactsStore: ContactsStoreing {
 
     func fetchContacts(containerIdentifier: String?) throws -> [CNContact] {
         guard containerIdentifier == nil else { throw ContactsProviderError.allContactsRequired }
-        return try fetchCards(identifiers: Array(identifiers), keysToFetch: ContactsKeyDescriptors.list)
+        return try fetchCards(identifiers: Array(identifiers), keysToFetch: ContactsKeyDescriptors.selectedList)
     }
 
     func fetchContact(identifier: String) throws -> CNContact? {

@@ -20,7 +20,7 @@ use crate::AgentResourceChoice;
 mod revisions;
 #[cfg(test)]
 pub(super) use revisions::hold_markers;
-pub(super) use revisions::observe;
+pub(super) use revisions::{group_before_dispatch, observe, retire_live};
 
 const GROUP_STYLE: i64 = 43;
 const DIRECT_STYLE: i64 = 45;
@@ -79,6 +79,7 @@ PRAGMA query_only=ON;
 /// A chat that can be selected: its whole identity is present and unique.
 struct Conversation {
   rowid: i64,
+  guid: String,
   id: String,
   name: Option<String>,
   style: i64,
@@ -184,18 +185,18 @@ fn conversations(conn: &Connection) -> Result<Vec<Conversation>, MessagesError> 
     let chat = Conversation {
       rowid,
       id: identifier(&guid, style, &service, &handles, &events),
+      guid,
       name: present(row.get(4)?),
       style,
       service,
       handles,
     };
-    found.push((guid, chat));
+    found.push(chat);
   }
   Ok(
     found
       .into_iter()
-      .filter(|(guid, _)| guids.get(guid) == Some(&1))
-      .map(|(_, chat)| chat)
+      .filter(|chat| guids.get(&chat.guid) == Some(&1))
       .collect(),
   )
 }

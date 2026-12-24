@@ -19,7 +19,10 @@ extension ContactsProvider {
     }
 
     func contactsResponse(_ contacts: [CNContact], containerIdentifier: String?) throws -> ProviderResponse {
+        let isSelection = store is SelectedContactsStore
         let objects = contacts.map { contact in
+            // Same fields as get, except the photo bytes, which are not fetched for a list.
+            if isSelection { return contactJSONObject(from: contact, includingPhotos: false) }
             var object = ContactsSerialization.listContactJSONObject(from: contact)
             if let resolved = containerIdentifier ?? store.containerIdentifiers(forContact: contact.identifier).first {
                 object["container_identifier"] = resolved

@@ -13,7 +13,7 @@ use super::super::fixture::{
 use super::super::osascript::{RunnerGuard, ScriptOutcome, parse_outcome, set_runner_for_test};
 use super::super::send_tests::RUN_ON_SETTLE;
 use super::super::{Context, MessagesError, settings_chats, store};
-use super::{chat_by_guid, send_message, set_test_budget};
+use super::{MAX_FILE_BYTES, chat_by_guid, check_file, send_message, set_test_budget, stage_files};
 use crate::approval::tests::with_review;
 
 const JORDAN_SMS: &str = "SMS;-;+15555550101";
@@ -440,6 +440,79 @@ fn an_unreadable_copy_does_not_hide_the_next_staged_file() {
 }
 
 #[test]
+fn a_missing_text_does_not_hide_an_exact_staged_file() {
+  for (delivered, error, code, words) in [
+    (true, 0, "send_unconfirmed", "found 1 of 2"),
+    (true, 0, "send_unconfirmed", "confirmed 1 of 2"),
+    (false, 22, "send_failed", "1 of 2 as not delivered"),
+    (false, 22, "send_failed", "Confirmed sent: 0. Unconfirmed: 1."),
+    (false, 0, "send_unconfirmed", "found 1 of 2"),
+    (false, 0, "send_unconfirmed", "confirmed 0 of 2"),
+  ] {
+    for (selected, read_attachments) in [(true, false), (true, true), (false, false), (false, true)] {
+      let store = sample_store();
+      let path = store.path.clone();
+      let (requests, _guard) = runner(move |request| {
+        let conn = Connection::open(&path).unwrap();
+        let row = insert_message(
+          &conn,
+          &Msg {
+            guid: "FILE-ONLY",
+            chat: 1,
+            minute: 500,
+            text: Some("\u{fffc}"),
+            from_me: true,
+            delivered,
+            error,
+            pending: !delivered && error == 0,
+            ..Msg::default()
+          },
+        );
+        let staged = request["files"][0].as_str().unwrap();
+        insert_attachment(&conn, row, "A-FILE", staged, "card.txt", None);
+        Ok(ScriptOutcome::Accepted { sent: 2 })
+      });
+      let _budget = set_test_budget(Duration::ZERO);
+      let ids = [id_of(&store.path, DIRECT)];
+      let ctx = Context {
+        read_attachments,
+        chat_ids: selected.then_some(&ids),
+        ..Context::store_only()
+      };
+      let arguments = json!({
+        "chat_identifier": DIRECT, "text": "Hello", "file_paths": [home_file(&store, "card.txt")],
+      });
+      let failure = send_message(&store.path, &arguments, &ctx, None).expect_err("the text never appeared");
+      assert_eq!(failure.code, code, "selected {selected}, read {read_attachments}");
+      assert!(failure.message.contains(words), "{words}: {}", failure.message);
+      assert_eq!(requests.lock().unwrap().len(), 1);
+    }
+  }
+}
+
+#[test]
+fn a_file_that_grows_after_validation_is_not_staged() {
+  let store = sample_store();
+  let first = home_file(&store, "first.txt");
+  let grown = home_file(&store, "grown.txt");
+  for file in [&first, &grown] {
+    check_file(file).expect("small enough when checked");
+  }
+  // Sparse: only the length grows.
+  std::fs::OpenOptions::new()
+    .write(true)
+    .open(&grown)
+    .unwrap()
+    .set_len(MAX_FILE_BYTES + 1)
+    .unwrap();
+  let error = stage_files(&store.path, &[first, grown], None).expect_err("too large");
+  assert_eq!(error.code, "invalid_arguments");
+  assert!(error.message.contains("larger than 100 MiB"), "{}", error.message);
+  assert!(error.message.contains("nothing was sent"), "{}", error.message);
+  assert_eq!(staged(&store), 0);
+}
+
+#[test]
 fn refuses_anything_but_an_exact_selected_chat_before_staging() {
   let store = sample_store();
   let (requests, _guard) = delivering(&store);
@@ -584,6 +657,88 @@ fn a_live_mismatch_is_a_generic_change() {
 }
 
 #[test]
+fn a_live_participant_change_retires_only_the_original_group_even_without_a_database_event() {
+  for selected in [true, false] {
+    for (reason, phase, sent, code) in [
+      ("participants_changed", "not_started", 0, "approval_target_changed"),
+      ("participants_changed", "dispatch_started", 1, "send_unconfirmed"),
+      ("target_changed", "not_started", 0, "approval_target_changed"),
+    ] {
+      let store = sample_store();
+      let ids = [id_of(&store.path, GROUP), id_of(&store.path, DIRECT)];
+      let (requests, _guard) =
+        runner(move |_| parse_outcome(&json!({"ok":false, "phase":phase, "sent":sent, "reason":reason}).to_string()));
+      let file = home_file(&store, "report.txt");
+      let args = json!({"chat_identifier": GROUP, "text":"Review", "file_paths":[file]});
+      let result = if selected {
+        send(&store, &ids, &args)
+      } else {
+        with_review(
+          "messages_send_message",
+          &[],
+          |_| true,
+          |review| send_message(&store.path, &args, &Context::store_only(), Some(review)),
+        )
+      };
+      let error = result.unwrap_err();
+      assert_eq!(error.code, code);
+      assert!(!error.message.contains(GROUP));
+      assert_eq!(staged(&store), sent);
+      assert_eq!(requests.lock().unwrap().len(), 1);
+      // The store never saw the intervening membership. The original grant must still be gone.
+      let accessible =
+        |guid| store::with_scoped_snapshot(&store.path, Some(&ids), |conn| chat_by_guid(conn, guid)).is_ok();
+      assert_eq!(accessible(GROUP), reason != "participants_changed");
+      assert!(accessible(DIRECT));
+      assert_eq!(ids[0] == id_of(&store.path, GROUP), reason != "participants_changed");
+    }
+  }
+}
+
+#[test]
+fn a_late_script_result_does_not_revoke_a_fresh_reselection() {
+  let store = sample_store();
+  let ids = [id_of(&store.path, GROUP)];
+  let path = store.path.clone();
+  let replacement = Arc::new(Mutex::new(String::new()));
+  let issued = Arc::clone(&replacement);
+  let (requests, _guard) = runner(move |_| {
+    let conn = Connection::open(&path).unwrap();
+    conn
+      .execute("INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (2, 3)", [])
+      .unwrap();
+    settings_chats(&path).unwrap();
+    conn
+      .execute("DELETE FROM chat_handle_join WHERE chat_id=2 AND handle_id=3", [])
+      .unwrap();
+    *issued.lock().unwrap() = id_of(&path, GROUP);
+    parse_outcome(r#"{"phase":"not_started","reason":"participants_changed","sent":0}"#)
+  });
+  let error = send(&store, &ids, &json!({"chat_identifier": GROUP, "text":"Review"})).unwrap_err();
+  assert_eq!(error.code, "approval_target_changed");
+  let replacement = replacement.lock().unwrap();
+  assert_ne!(ids[0], *replacement);
+  assert_eq!(id_of(&store.path, GROUP), *replacement);
+  assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn an_interrupted_comparison_is_not_a_difference_or_proof_of_equality() {
+  let store = sample_store();
+  let bytes = [7; 40 * 1024];
+  let one = home_file(&store, "one.txt").canonicalize().unwrap();
+  let two = home_file(&store, "two.txt").canonicalize().unwrap();
+  std::fs::write(&one, bytes).unwrap();
+  std::fs::write(&two, bytes).unwrap();
+  let mut checked = Vec::new();
+  let mut compare = || super::same_bytes(&one, &two, std::time::Instant::now(), &mut checked).unwrap();
+  assert!(matches!(compare(), super::FileMatch::Inconclusive));
+  std::fs::write(&two, [8; 40 * 1024]).unwrap();
+  assert!(matches!(compare(), super::FileMatch::Different));
+  assert!(checked.is_empty());
+}
+
+#[test]
 fn confirmation_stays_inside_the_selection() {
   let store = sample_store();
   let path = store.path.clone();
@@ -604,20 +759,45 @@ fn confirmation_stays_inside_the_selection() {
 
 #[test]
 fn a_busy_group_registry_cannot_pin_confirmation_or_settling() {
+  bounded_reads(false);
+}
+
+#[test]
+fn expensive_scope_sql_cannot_pin_confirmation_or_settling() {
+  bounded_reads(true);
+}
+
+fn bounded_reads(expensive_sql: bool) {
   use super::super::scope::hold_markers;
   use crate::private_dir::OpenDir;
 
   thread_local! {
-    static HELD: std::cell::Cell<Option<(OpenDir, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+    static HELD: std::cell::Cell<Option<(Option<OpenDir>, std::time::Instant)>> = const { std::cell::Cell::new(None) };
   }
   fn hold(path: &Path) {
-    HELD.set(Some((hold_markers(path), std::time::Instant::now())));
+    HELD.set(Some((Some(hold_markers(path)), std::time::Instant::now())));
+  }
+  fn slow_projection(path: &Path) {
+    // No locks: the attachment projection itself needs more VM steps than a poll can afford.
+    Connection::open(path)
+      .unwrap()
+      .execute_batch(
+        "DROP TABLE message_attachment_join;
+       CREATE VIEW message_attachment_join AS
+       WITH RECURSIVE seq(i) AS (VALUES(0) UNION ALL SELECT i+1 FROM seq WHERE i<10000000)
+       SELECT max(i) AS message_id, -1 AS attachment_id FROM seq;",
+      )
+      .unwrap();
+    HELD.set(Some((None, std::time::Instant::now())));
   }
 
+  let stall: fn(&Path) = if expensive_sql { slow_projection } else { hold };
   for settling in [false, true] {
     let store = sample_store();
     let ids = [id_of(&store.path, DIRECT)];
     let path = store.path.clone();
+    let release = Arc::new(Mutex::new(None));
+    let release_lock = Arc::clone(&release);
     let (requests, _guard) = runner(move |request| {
       deliver(&path, request)?;
       if settling {
@@ -628,18 +808,28 @@ fn a_busy_group_registry_cannot_pin_confirmation_or_settling() {
             [],
           )
           .unwrap();
-        RUN_ON_SETTLE.set(Some(hold));
+        // Consume part of confirmation before the row can be observed. Settling gets a fresh budget.
+        let held = hold_markers(&path);
+        *release_lock.lock().unwrap() = Some(std::thread::spawn(move || {
+          std::thread::sleep(Duration::from_millis(110));
+          drop(held);
+        }));
+        RUN_ON_SETTLE.set(Some(stall));
       } else {
-        hold(&path);
+        stall(&path);
       }
       Ok(ScriptOutcome::Accepted { sent: 1 })
     });
-    let _budget = set_test_budget(Duration::from_millis(100));
+    // Settling must enter another snapshot before expiry, not just sleep out its first 100 ms.
+    let _budget = set_test_budget(Duration::from_millis(240));
     let result = send(&store, &ids, &json!({ "to": JORDAN, "text": "Hello" }));
-    let (_, start) = HELD.take().expect("lock held through the deadline");
+    if let Some(thread) = release.lock().unwrap().take() {
+      thread.join().unwrap();
+    }
+    let (_, start) = HELD.take().expect("fixture active through the deadline");
     assert!(
-      start.elapsed() < Duration::from_millis(450),
-      "registry wait ignored the 100 ms budget"
+      (Duration::from_millis(170)..Duration::from_millis(475)).contains(&start.elapsed()),
+      "store read ignored the 240 ms budget (expensive_sql={expensive_sql}, settling={settling})"
     );
     if settling {
       assert_eq!(result.unwrap()["messages"][0]["status"], "sending");

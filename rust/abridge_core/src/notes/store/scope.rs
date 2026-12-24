@@ -105,6 +105,7 @@ pub(super) fn load(path: &Path, selected: &[String]) -> Result<Snapshot, NotesEr
         &["note", "parentAttachment"],
         owned.inline_attachments,
       )?,
+      attachment_owners: owned.attachment_owners,
       media: content(conn, "ICMedia", &[], owned.media)?,
       note_data: by_key(conn, BODIES, &["data", "cryptoTag"], owned.bodies)?
         .into_iter()
@@ -212,6 +213,8 @@ struct Owned {
   notes: Vec<i64>,
   attachments: Vec<i64>,
   inline_attachments: Vec<i64>,
+  /// Both kinds of attachment share one table, so their keys never collide.
+  attachment_owners: HashMap<i64, i64>,
   media: Vec<i64>,
   bodies: Vec<i64>,
 }
@@ -308,8 +311,14 @@ fn owned_by(
     for member in members {
       match member {
         Node::Note(pk) => owned.notes.push(pk),
-        Node::Attachment(pk) => owned.attachments.push(pk),
-        Node::Inline(pk) => owned.inline_attachments.push(pk),
+        Node::Attachment(pk) => {
+          owned.attachments.push(pk);
+          owned.attachment_owners.insert(pk, note);
+        }
+        Node::Inline(pk) => {
+          owned.inline_attachments.push(pk);
+          owned.attachment_owners.insert(pk, note);
+        }
         Node::Media(pk) => owned.media.push(pk),
         Node::Body(pk) => owned.bodies.push(pk),
       }

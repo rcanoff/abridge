@@ -46,6 +46,8 @@ pub(crate) struct Snapshot {
   pub notes: Vec<EntityRow>,
   pub attachments: Vec<EntityRow>,
   pub inline_attachments: Vec<EntityRow>,
+  /// Attachment or inline item key to its settled note. Empty unless `restricted`.
+  pub attachment_owners: HashMap<i64, i64>,
   pub media: Vec<EntityRow>,
   pub note_data: Vec<NoteDataRow>,
 }
@@ -97,6 +99,7 @@ pub(crate) fn load(path: &Path) -> Result<Snapshot, NotesError> {
         "ICInlineAttachment",
         &["note", "parentAttachment"],
       )?,
+      attachment_owners: HashMap::new(),
       media: load_entity(conn, ids.get("ICMedia").copied(), "ICMedia", &[])?,
       note_data: load_note_data(conn)?,
     })
@@ -170,20 +173,12 @@ pub(crate) fn row_by_identifier<'a>(rows: &'a [EntityRow], identifier: &str) -> 
 }
 
 /// The note an attachment or inline item belongs to. Under a folder selection a row without a note
-/// of its own, such as a gallery page, belongs to the note of its nearest parent.
+/// of its own, such as a gallery page, belongs to the note its group settled on.
 pub(crate) fn owner_note(snap: &Snapshot, row: &EntityRow) -> Option<i64> {
   if !snap.restricted {
     return foreign_key(row, "note");
   }
-  let mut current = row;
-  // A chain without a loop has at most one step per attachment.
-  for _ in 0..=snap.attachments.len() {
-    if let Some(note) = foreign_key(current, "note") {
-      return Some(note);
-    }
-    current = row_by_pk(&snap.attachments, foreign_key(current, "parentAttachment")?)?;
-  }
-  None
+  snap.attachment_owners.get(&row.pk).copied()
 }
 
 fn open_read_only(path: &Path) -> Result<Connection, NotesError> {

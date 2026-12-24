@@ -585,10 +585,10 @@ fn write_copied_file(path: &Path, request: &Value) {
 type SettleCase = (fn(&Path), Result<&'static str, &'static str>);
 
 #[test]
-fn a_comparison_cut_off_at_the_deadline_is_not_a_difference() {
+fn settling_rechecks_changed_copies_and_detects_a_failed_delivery() {
   let cases: [SettleCase; 4] = [
     (|_| {}, Ok("sending")),
-    // Rewritten with the same bytes: compared again, and the deadline stops it.
+    // Rewritten with the same bytes: the pending result still applies.
     (
       |path| std::fs::write(messages_copy(path), LONG_FILE).expect("rewrite"),
       Ok("sending"),
@@ -615,8 +615,7 @@ fn a_comparison_cut_off_at_the_deadline_is_not_a_difference() {
     let store = sample_store();
     let runner = fake(&store, Fake::Outbox(write_copied_file));
     let file = home_file(&store, "card.txt", &LONG_FILE);
-    // No longer than one confirmation step, so the second read is the one at the settle deadline.
-    let _budget = set_test_budget(Duration::from_millis(100));
+    let _budget = set_test_budget(Duration::from_millis(240));
     RUN_ON_SETTLE.set(Some(change));
     let result = send(&store, json!({"chat_identifier": DIRECT, "file_paths": [file]}));
     let status = match &result {
@@ -714,6 +713,189 @@ fn an_undecided_copy_does_not_hide_the_next_exact_row() {
   // Only the exact row is delivered; the unrelated one is pending.
   assert_eq!(sent["messages"][0]["status"], "delivered");
   assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn parts_that_arrive_out_of_order_return_in_the_requested_order() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      let (first, second) = (&request["files"][0], &request["files"][1]);
+      for (rows, state) in [
+        (json!({"chat_guid": DIRECT, "files": [second]}), RowState::Pending),
+        // Already matched: neither reused for the first file nor counted as a failure.
+        (json!({"chat_guid": DIRECT, "files": [second]}), RowState::Failed),
+        (json!({"chat_guid": DIRECT, "text": "Hello"}), RowState::Pending),
+        (json!({"chat_guid": DIRECT, "files": [first]}), RowState::Pending),
+      ] {
+        write_rows(path, &rows, 1, state);
+      }
+    }),
+  );
+  // Long enough for a second read, which checks the rows already matched.
+  let _budget = set_test_budget(Duration::from_millis(240));
+  let files = [
+    home_file(&store, "first.txt", b"same"),
+    home_file(&store, "second.txt", b"same"),
+  ];
+  let sent = send(
+    &store,
+    json!({"chat_identifier": DIRECT, "text": "Hello", "file_paths": files}),
+  )
+  .expect("every part appeared");
+  let messages = sent["messages"].as_array().expect("messages");
+  assert_eq!(messages.len(), 3);
+  assert_eq!(messages[0]["text"], "Hello");
+  assert_eq!(messages[1]["attachments"][0]["title"], "first.txt");
+  assert_eq!(messages[2]["attachments"][0]["title"], "second.txt");
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn a_repeated_staged_file_confirms_only_its_own_part() {
+  let store = sample_store();
+  let _runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      let rows = json!({"chat_guid": DIRECT, "files": [request["files"][1]]});
+      write_rows(path, &rows, 1, RowState::Delivered);
+      write_rows(path, &rows, 1, RowState::Delivered);
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  // The same name and bytes, so only the staging path tells them apart.
+  let file = home_file(&store, "card.txt", b"same");
+  let error = send(&store, json!({"chat_identifier": DIRECT, "file_paths": [file, file]})).expect_err("one part");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(error.message.contains("confirmed 1 of 2"), "{}", error.message);
+}
+
+#[test]
+fn a_copy_never_confirms_an_earlier_part_out_of_order() {
+  let cases: [(fn(&Path, &Value), Value); 2] = [
+    // The copy appears before the text.
+    (
+      |path, _| {
+        write_rows(
+          path,
+          &json!({"chat_guid": DIRECT, "text": "Hello"}),
+          1,
+          RowState::Delivered,
+        );
+      },
+      json!({"text": "Hello", "file_paths": ["card.txt"]}),
+    ),
+    // The copy of the first file appears after the second file.
+    (|_, _| {}, json!({"file_paths": ["card.txt", "second.txt"]})),
+  ];
+  for (after_copy, mut arguments) in cases {
+    let store = sample_store();
+    let path = store.path.clone();
+    let _runner = set_runner_for_test(move |request| {
+      if request["files"][1].is_string() {
+        let second = json!({"chat_guid": DIRECT, "files": [request["files"][1]]});
+        write_rows(&path, &second, 1, RowState::Delivered);
+      }
+      let copy = messages_copy(&path);
+      std::fs::copy(request["files"][0].as_str().expect("staged"), &copy).expect("Messages copy");
+      let copied = json!({"chat_guid": DIRECT, "files": [copy]});
+      write_rows(&path, &copied, 1, RowState::Delivered);
+      after_copy(&path, request);
+      Ok(ScriptOutcome::Accepted { sent: 2 })
+    });
+    let _budget = set_test_budget(Duration::ZERO);
+    arguments["chat_identifier"] = DIRECT.into();
+    for file in arguments["file_paths"].as_array_mut().expect("files") {
+      *file = json!(home_file(&store, file.as_str().expect("name"), b"right"));
+    }
+    let error = send(&store, arguments).expect_err("the copy is out of order");
+    assert_eq!(error.code, "send_unconfirmed");
+    assert!(error.message.contains("confirmed 1 of 2"), "{}", error.message);
+  }
+}
+
+#[test]
+fn replacing_an_early_staging_path_with_a_copy_does_not_bypass_part_order() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      std::fs::copy(request["files"][0].as_str().unwrap(), messages_copy(path)).unwrap();
+      write_rows(
+        path,
+        &json!({"chat_guid":DIRECT, "files":request["files"]}),
+        1,
+        RowState::Pending,
+      );
+      write_rows(path, &json!({"chat_guid":DIRECT, "text":"Hello"}), 1, RowState::Pending);
+    }),
+  );
+  RUN_ON_SETTLE.set(Some(|path| {
+    Connection::open(path)
+      .unwrap()
+      .execute(
+        "UPDATE attachment SET filename = ?1 WHERE ROWID = (SELECT MAX(ROWID) FROM attachment)",
+        params![messages_copy(path).to_str().unwrap()],
+      )
+      .unwrap();
+  }));
+  let _budget = set_test_budget(Duration::from_millis(240));
+  let file = home_file(&store, "card.txt", b"right");
+  let err = send(
+    &store,
+    json!({"chat_identifier":DIRECT, "text":"Hello", "file_paths":[file]}),
+  )
+  .unwrap_err();
+  assert_eq!(err.code, "send_unconfirmed");
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn an_early_file_keeps_the_later_text_in_the_same_chat() {
+  for joined in [true, false] {
+    let store = sample_store();
+    store
+      .connection()
+      .execute_batch(
+        "INSERT INTO chat (guid, style, service_name, chat_identifier) \
+         VALUES ('iMessage;-;other', 45, 'iMessage', '+15555550101'); \
+       INSERT INTO chat_handle_join (chat_id, handle_id) \
+         SELECT (SELECT ROWID FROM chat WHERE guid = 'iMessage;-;other'), handle_id \
+         FROM chat_handle_join WHERE chat_id = 1;",
+      )
+      .expect("second chat with the same person");
+    let path = store.path.clone();
+    let _runner = set_runner_for_test(move |request| {
+      write_rows(
+        &path,
+        &json!({"chat_guid":DIRECT, "files":request["files"]}),
+        1,
+        RowState::Delivered,
+      );
+      if !joined {
+        Connection::open(&path)
+          .unwrap()
+          .execute_batch(
+            "UPDATE message SET handle_id=1 WHERE ROWID=(SELECT MAX(ROWID) FROM message);
+         DELETE FROM chat_message_join WHERE message_id=(SELECT MAX(ROWID) FROM message);",
+          )
+          .unwrap();
+      }
+      write_rows(
+        &path,
+        &json!({"chat_guid":"iMessage;-;other", "text":"Hello"}),
+        1,
+        RowState::Delivered,
+      );
+      Ok(ScriptOutcome::Accepted { sent: 2 })
+    });
+    let _budget = set_test_budget(Duration::ZERO);
+    let file = home_file(&store, "card.txt", b"right");
+    let error = send(&store, json!({"to": JORDAN, "text": "Hello", "file_paths": [file]})).expect_err("two chats");
+    assert_eq!(error.code, "send_unconfirmed");
+    assert!(error.message.contains("confirmed 1 of 2"), "{}", error.message);
+  }
 }
 
 #[test]
@@ -895,18 +1077,20 @@ fn a_timeout_with_an_unreadable_store_does_not_blame_permissions() {
 
 #[test]
 fn a_timeout_without_a_row_names_the_permission_prompt() {
-  let store = sample_store();
-  let _runner = fake(&store, Fake::TimeoutSilent);
-  let _budget = set_test_budget(Duration::ZERO);
-  let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect_err("unconfirmed");
-  assert_eq!(error.code, "send_unconfirmed");
-  for words in [
-    "permission",
-    "prompt",
-    "may still have been sent",
-    "messages_list_messages",
-  ] {
-    assert!(error.message.contains(words), "{words}: {}", error.message);
+  for budget in [Duration::ZERO, Duration::from_millis(150)] {
+    let store = sample_store();
+    let _runner = fake(&store, Fake::TimeoutSilent);
+    let _budget = set_test_budget(budget);
+    let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect_err("unconfirmed");
+    assert_eq!(error.code, "send_unconfirmed");
+    for words in [
+      "permission",
+      "prompt",
+      "may still have been sent",
+      "messages_list_messages",
+    ] {
+      assert!(error.message.contains(words), "{words}: {}", error.message);
+    }
   }
 }
 

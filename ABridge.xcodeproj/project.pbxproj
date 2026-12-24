@@ -27,6 +27,7 @@
 		09A35F720E2509895B560862 /* VisionProviderDetectFaceLandmarksTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62461E0367B7FA60661B5B21 /* VisionProviderDetectFaceLandmarksTests.swift */; };
 		09CA3637A15C6429047B08EA /* ContactsSearchSupportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9F1D1811EC056096FB7C5CB5 /* ContactsSearchSupportTests.swift */; };
 		0A03B7DDBDAAF2F37EFB724B /* SettingsStoreLaunchAtLoginTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D33CB53073319D9FAF8DC16 /* SettingsStoreLaunchAtLoginTests.swift */; };
+		0A26C41FD0CEED7151A65F62 /* ContactChoiceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 49C34947D4A81F1CEEB44F61 /* ContactChoiceTests.swift */; };
 		0A647D54FA82B6DE44AAE477 /* AppSettingsMapKitTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 766D34A3F464309E835E2608 /* AppSettingsMapKitTests.swift */; };
 		0A83A063E07D667CB28BC585 /* DeveloperSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 15E6EC1935C7207A6305447D /* DeveloperSettingsView.swift */; };
 		0A91A634E3FD112EF20EDF04 /* MapKitProviderReverseGeocodeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3F02B125F62274B5F1BA9288 /* MapKitProviderReverseGeocodeTests.swift */; };
@@ -681,6 +682,7 @@
 		482C2416A0AF2529BF3C2D57 /* AgentArtworkNotices.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = AgentArtworkNotices.txt; sourceTree = "<group>"; };
 		491D03DB2496B973DFA29E96 /* MockContactsStoreUpdateTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockContactsStoreUpdateTests.swift; sourceTree = "<group>"; };
 		499A26C513439DFC0928C544 /* BotPolicyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BotPolicyTests.swift; sourceTree = "<group>"; };
+		49C34947D4A81F1CEEB44F61 /* ContactChoiceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContactChoiceTests.swift; sourceTree = "<group>"; };
 		4A13367DE0C9245E5F64D709 /* EventKitProviderUpdate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventKitProviderUpdate.swift; sourceTree = "<group>"; };
 		4A638D067EC7609BF8068DAD /* EventKitProviderSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EventKitProviderSearch.swift; sourceTree = "<group>"; };
 		4AB13A516D872CE9457E3A9D /* AutomationService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AutomationService.swift; sourceTree = "<group>"; };
@@ -1222,6 +1224,7 @@
 				32305ABCE7213CA6D66D5748 /* BotStoreTests.swift */,
 				D99BF50611C362414DE1FBB9 /* CalendarSharingTests.swift */,
 				5F433AD5DF6AE79C8967235D /* CapabilityCatalogSourceOfTruthTests.swift */,
+				49C34947D4A81F1CEEB44F61 /* ContactChoiceTests.swift */,
 				DF8296647A118A45589EFDA4 /* ContactScopeTests.swift */,
 				50CCB54F2E9D1F54CE837E65 /* ContactsDeserializationTests.swift */,
 				8F69D6AF8C6652FF5C80B5C1 /* ContactsPermissionServiceTests.swift */,
@@ -2263,6 +2266,7 @@
 				4919423955A5783691F3F3ED /* BotStoreTests.swift in Sources */,
 				B317D76F5FB579F43B8AB2E3 /* CalendarSharingTests.swift in Sources */,
 				A1D7BF0E24FA19460560608B /* CapabilityCatalogSourceOfTruthTests.swift in Sources */,
+				0A26C41FD0CEED7151A65F62 /* ContactChoiceTests.swift in Sources */,
 				BA6D884914251A3935AFA75C /* ContactScopeTests.swift in Sources */,
 				9C919FA4DE2926B58C7CE0E9 /* ContactsDeserializationTests.swift in Sources */,
 				31E48664C8BC3E22A6831EB3 /* ContactsPermissionServiceTests.swift in Sources */,

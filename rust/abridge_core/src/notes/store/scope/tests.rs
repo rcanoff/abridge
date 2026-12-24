@@ -1,7 +1,7 @@
 use rusqlite::Connection;
 use std::path::Path;
 
-use super::super::{EntityRow, Snapshot, Source, fail_next_loads, is_busy, load};
+use super::super::{EntityRow, Snapshot, Source, fail_next_loads, foreign_key, is_busy, load, owner_note, row_by_pk};
 use super::settings_folders;
 use crate::notes::attachment_fixture::attachment_store;
 use crate::notes::fixture::{add_recently_deleted, sample_store};
@@ -302,6 +302,67 @@ fn nested_attachments_inherit_the_shared_note() {
   let notes = scoped(&store, &[NOTES]);
   assert_eq!(pks(&notes.attachments), [41]);
   assert_eq!(pks(&notes.inline_attachments), [61]);
+}
+
+#[test]
+fn deeply_nested_items_keep_their_settled_owner_and_raw_links() {
+  let (_dir, store) = attachment_store();
+  // Gallery 43 (note 18) > page 42 > page 48 > inline 62, and hidden attachment 41 (note 19) > page 49.
+  edit(
+    &store,
+    "UPDATE ZICCLOUDSYNCINGOBJECT SET ZNOTE = NULL WHERE Z_PK = 42;
+     INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZPARENTATTACHMENT)
+       VALUES (48, 4, 'att-deep', 42), (49, 4, 'att-hidden', 41), (62, 6, 'inline-deep', 48);
+     UPDATE ZICCLOUDSYNCINGOBJECT SET ZALTTEXT = 'peridotglass' WHERE Z_PK = 62;",
+  );
+  let archive = scoped(&store, &[ARCHIVE]);
+  assert_eq!(pks(&archive.attachments), [40, 42, 43, 44, 45, 46, 47, 48]);
+  assert_eq!(pks(&archive.inline_attachments), [60, 62]);
+  for row in archive.attachments.iter().chain(&archive.inline_attachments) {
+    assert_eq!(owner_note(&archive, row), Some(18), "{}", row.pk);
+  }
+  for (rows, pk, parent) in [
+    (&archive.attachments, 42, 43),
+    (&archive.attachments, 48, 42),
+    (&archive.inline_attachments, 62, 48),
+  ] {
+    let row = row_by_pk(rows, pk).expect("nested row");
+    assert_eq!(foreign_key(row, "note"), None, "{pk}");
+    assert_eq!(foreign_key(row, "parentAttachment"), Some(parent), "{pk}");
+  }
+
+  let notes = scoped(&store, &[NOTES]);
+  assert_eq!(pks(&notes.attachments), [41, 49]);
+  for row in notes.attachments.iter().chain(&notes.inline_attachments) {
+    assert_eq!(owner_note(&notes, row), Some(19), "{}", row.pk);
+    assert_eq!(owner_note(&archive, row), None, "{}", row.pk);
+  }
+
+  let all = load(&store).expect("snapshot");
+  assert!(all.attachment_owners.is_empty());
+  let direct = row_by_pk(&all.attachments, 43).expect("gallery");
+  assert_eq!(owner_note(&all, direct), Some(18));
+  let nested = row_by_pk(&all.attachments, 48).expect("nested page");
+  assert_eq!(owner_note(&all, nested), None);
+
+  let search = |title| {
+    let ids = [folder_id(&store, title)];
+    let source = Source {
+      path: &store,
+      folders: Some(&ids),
+    };
+    crate::notes::search::search_notes(source, &serde_json::json!({"query": "peridotglass"})).unwrap()
+  };
+  let hits = search(ARCHIVE);
+  assert_eq!(hits.as_array().unwrap().len(), 1);
+  assert_eq!(
+    hits[0]["identifier"].as_str(),
+    super::text(row_by_pk(&archive.notes, 18).unwrap(), "identifier")
+  );
+  assert_eq!(search(NOTES), serde_json::json!([]));
+  edit(&store, "UPDATE ZICCLOUDSYNCINGOBJECT SET ZNOTE = 19 WHERE Z_PK = 62");
+  assert_eq!(search(ARCHIVE), serde_json::json!([]));
+  assert_eq!(search(NOTES), serde_json::json!([]));
 }
 
 #[test]
