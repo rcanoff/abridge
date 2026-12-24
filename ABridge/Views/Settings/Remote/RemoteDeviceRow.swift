@@ -6,6 +6,8 @@ struct RemoteDeviceRow: View {
     let device: RemoteDevice
     @State private var status: RemoteStatus = .starting
     @State private var confirming = false
+    /// Captured when renaming starts, so the sheet never follows a later selection or row change.
+    @State private var renaming: RemoteDevice?
     @State private var working = false
 
     private var settings: SettingsStore {
@@ -20,7 +22,15 @@ struct RemoteDeviceRow: View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(device.name).fontWeight(.medium)
+                    HStack(spacing: 6) {
+                        Text(device.name).fontWeight(.medium)
+                        Button { renaming = device } label: {
+                            Image(systemName: "pencil").font(.system(size: 13))
+                                .frame(width: 25, height: 25).contentShape(.rect)
+                        }
+                        .foregroundStyle(.secondary).buttonStyle(.plain).help("Rename device")
+                        .accessibilityLabel("Rename device")
+                    }
                     Text("\(bot.name) · \(fingerprint)")
                         .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
                 }
@@ -63,6 +73,7 @@ struct RemoteDeviceRow: View {
                 .font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
         }
         .task(id: settings.remoteGeneration) { await settings.watchRemoteStatus($status) }
+        .sheet(item: $renaming) { RemoteDeviceRenameSheet(context: context, device: $0) }
     }
 
     private func setPaused(_ paused: Bool) {
@@ -103,5 +114,83 @@ struct RemoteDeviceRow: View {
 
     private func record(_ event: String) {
         context.record(bot, event: event, detail: "Tailcat · This agent only")
+    }
+}
+
+private struct RemoteDeviceRenameSheet: View {
+    let context: BotContext
+    let device: RemoteDevice
+    @State private var name: String
+    @State private var error: String?
+    @FocusState private var enteringName: Bool
+    @Environment(\.dismiss) private var dismiss
+
+    init(context: BotContext, device: RemoteDevice) {
+        self.context = context
+        self.device = device
+        _name = State(initialValue: device.name)
+    }
+
+    /// Looked up from the captured device, never from the current selection.
+    private var bot: BotProfile? {
+        context.profiles.first { $0.id == device.botID }
+    }
+
+    private var trimmedName: String {
+        name.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            Text("Rename device").font(.title2.bold()).accessibilityAddTraits(.isHeader)
+            Grid(alignment: .leading, verticalSpacing: 10) {
+                GridRow {
+                    Text("Device name")
+                    TextField("Device name", text: $name).labelsHidden().focused($enteringName)
+                }
+                if let bot {
+                    GridRow {
+                        Text("Agent")
+                        Text(bot.name).textSelection(.enabled)
+                    }
+                }
+                GridRow {
+                    Text("Fingerprint")
+                    Text(verbatim: String(device.id.prefix(16))).monospaced().textSelection(.enabled)
+                }
+            }
+            if !trimmedName.isEmpty, !RemoteAccess.validName(trimmedName) {
+                Text("Use up to 48 characters on one line.").font(.callout).foregroundStyle(.red)
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle")
+                    .font(.callout).foregroundStyle(.red).textSelection(.enabled)
+            }
+            Divider()
+            HStack {
+                Spacer()
+                Button("Cancel") { dismiss() }.buttonStyle(.bordered).keyboardShortcut(.cancelAction)
+                Button("Save") { Task { await save() } }
+                    .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                    .disabled(!RemoteAccess.validName(trimmedName) || trimmedName == device.name)
+            }
+        }
+        .padding(24)
+        .frame(width: 434)
+        .onAppear { enteringName = true }
+    }
+
+    private func save() async {
+        guard let bot, context.settings.bots.device(for: device.botID)?.id == device.id else {
+            error = "This device is no longer paired with this agent."
+            return
+        }
+        do {
+            try await context.settings.renameRemoteDevice(device, to: trimmedName)
+            context.record(bot, event: "Device renamed", detail: "Tailcat · This agent only")
+            dismiss()
+        } catch {
+            self.error = error.localizedDescription
+        }
     }
 }

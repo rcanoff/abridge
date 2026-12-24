@@ -78,7 +78,7 @@ struct BotContext {
         profiles.first { $0.id == workspace.selectedID } ?? profiles.first
     }
 
-    /// The two opt-ins. Changing the local server state never discards setup progress.
+    /// The two opt-ins, whatever the local server state.
     var remoteAllowed: Bool {
         settings.appSettings.experimentalFeaturesEnabled && settings.appSettings.remoteAccessEnabled
     }
@@ -87,15 +87,16 @@ struct BotContext {
         remoteAllowed && settings.canConfigureAgent
     }
 
-    /// Setup belongs to one agent, and only while that agent can still own a tunnel.
+    /// Setup belongs to one agent and one server generation. A stop or restart ends the form for good;
+    /// the saved tunnel ID and key stay, so reopening setup continues from them.
     var activeSetup: DotSetup? {
-        guard let setup = workspace.tunnelSetup, let bot = selected, bot.id == setup.botID,
-              canOwnTunnel(bot) else { return nil }
+        guard remoteReady, let setup = workspace.tunnelSetup, setup.generation == settings.serverStore.generation,
+              let bot = selected, bot.id == setup.botID, canOwnTunnel(bot) else { return nil }
         return setup
     }
 
     private func canOwnTunnel(_ bot: BotProfile) -> Bool {
-        remoteAllowed && bot.token != nil && settings.bots.device(for: bot.id) == nil
+        bot.token != nil && settings.bots.device(for: bot.id) == nil
             && settings.bots.pairing?.bot.id != bot.id && !settings.tunnels.isRemoving(bot.id)
     }
 
@@ -112,7 +113,7 @@ struct BotContext {
     func setUpTunnel(_ mode: DotSetupMode, for bot: BotProfile) {
         guard selected?.id == bot.id, canSetUpTunnel(mode, for: bot) else { return }
         workspace.tab = .connection
-        workspace.tunnelSetup = DotSetup(botID: bot.id, mode: mode)
+        workspace.tunnelSetup = DotSetup(botID: bot.id, mode: mode, generation: settings.serverStore.generation)
     }
 
     func addBot() {

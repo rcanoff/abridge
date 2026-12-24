@@ -70,18 +70,19 @@ final class BotStore {
     }
 
     /// Only a stale, malformed or duplicate tunnel can survive next to a confirmed computer.
-    /// Retire the obsolete key and never auto-start a sibling by resolving a duplicate ID.
+    /// Pause duplicate IDs even without a paired computer: deleting an obsolete record
+    /// must never make its previously blocked sibling start automatically.
     private func retireConflictingTunnels(in settings: AppSettings) {
-        var tunnels = settings.openAITunnels
-        for device in remote?.devices ?? [] {
-            guard let tunnel = tunnels[device.botID], tunnel.mode != .removing else { continue }
-            let others = tunnels.filter { $0.key != device.botID && $0.value.id == tunnel.id }
-            for (botID, other) in others where other.mode == .active {
+        let saved = settings.openAITunnels
+        var tunnels = saved
+        for (botID, tunnel) in saved {
+            if device(for: botID) != nil {
+                tunnels[botID]?.mode = .removing
+            } else if tunnel.mode == .active, saved.contains(where: { $0.key != botID && $0.value.id == tunnel.id }) {
                 tunnels[botID]?.mode = .paused
             }
-            tunnels[device.botID]?.mode = .removing
         }
-        // One assignment saves the pauses and the removals together.
+        // One assignment saves the pauses and the removals together. Unchanged tunnels are not written.
         settings.openAITunnels = tunnels
     }
 
@@ -104,10 +105,21 @@ final class BotStore {
     }
 
     func setPaused(_ paused: Bool, for device: RemoteDevice) throws {
+        try update(device) { $0.isPaused = paused }
+    }
+
+    /// The name is only a label. Access does not depend on it.
+    func renameDevice(_ device: RemoteDevice, to name: String) throws {
+        guard RemoteAccess.validName(name) else { throw BotStoreError.invalidProfile }
+        try update(device) { $0.name = name }
+    }
+
+    /// Changes the saved computer, not the caller's copy, which may predate a pause or a rename.
+    private func update(_ device: RemoteDevice, _ change: (inout RemoteDevice) -> Void) throws {
         guard var updated = remote, let index = updated.devices.firstIndex(where: {
             $0.id == device.id && $0.botID == device.botID
         }) else { throw BotStoreError.invalidProfile }
-        updated.devices[index].isPaused = paused
+        change(&updated.devices[index])
         try persist(profiles, remote: updated)
     }
 

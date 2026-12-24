@@ -49,17 +49,33 @@ pub(crate) struct RemoteAccess {
   task: JoinHandle<()>,
 }
 
+/// A retired listener whose network endpoint may still be closing.
+pub(crate) struct RemoteShutdown {
+  /// The sender drops once the listener, and any predecessor it waited for, has closed.
+  ready: watch::Receiver<Option<Ready>>,
+  task: JoinHandle<()>,
+}
+
+impl RemoteShutdown {
+  pub fn into_task(self) -> JoinHandle<()> {
+    self.task
+  }
+}
+
 impl RemoteAccess {
+  /// The new listener opens only after `previous` has closed. After an error the caller keeps `previous`.
   pub fn start(
     runtime: &Handle,
     host: Option<RemoteHost>,
     peers: Vec<RemotePeer>,
     sessions: &[Arc<BotSession>],
+    previous: Option<&RemoteShutdown>,
   ) -> Result<Self, CoreError> {
     let grants = map_grants(peers, sessions.iter().map(|session| &session.state))?;
     let saved = host.is_some();
     let host = RemoteHost::restore(host, !grants.is_empty())?;
-    Self::launch(runtime.clone(), host, saved, grants, None)
+    let previous = previous.map(|shutdown| shutdown.ready.clone());
+    Self::launch(runtime.clone(), host, saved, grants, previous)
   }
 
   fn launch(
@@ -155,13 +171,16 @@ impl RemoteAccess {
   }
 
   /// Every grant is retired before this returns. The task then closes the network endpoint.
-  pub fn stop(self) -> JoinHandle<()> {
+  pub fn stop(self) -> RemoteShutdown {
     admission::publish(&self.grants, Grants::new());
     if let Some(pairing) = self.pairing.upgrade() {
       pairing.cancel();
     }
     let _ = self.stop.send(());
-    self.task
+    RemoteShutdown {
+      ready: self.ready,
+      task: self.task,
+    }
   }
 }
 

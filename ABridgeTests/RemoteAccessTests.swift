@@ -242,8 +242,10 @@ struct RemoteAccessTests {
         #expect(await service.activeBots.first?.botId == bot.id)
     }
 
-    @Test(arguments: [false, true])
-    func staleCredentialStorageFailsClosedOnPauseAndRevocation(pausing: Bool) async throws {
+    enum DeviceChange: CaseIterable { case pause, revoke, rename }
+
+    @Test(arguments: DeviceChange.allCases)
+    func staleCredentialStorageFailsClosedOnDeviceChanges(change: DeviceChange) async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, bot) = try await ready()
         let laptop = device("a", bot)
@@ -252,8 +254,10 @@ struct RemoteAccessTests {
         #expect(await service.activeRemote?.devices == [laptop])
         try storage.deleteBearerToken()
         await #expect(throws: BotStoreError.unavailable) {
-            if pausing { try await settings.setRemotePaused(true, for: laptop) } else {
-                try await settings.removeRemoteDevice(laptop)
+            switch change {
+            case .pause: try await settings.setRemotePaused(true, for: laptop)
+            case .revoke: try await settings.removeRemoteDevice(laptop)
+            case .rename: try await settings.renameRemoteDevice(laptop, to: "Desk")
             }
         }
         #expect(await service.activeRemote == nil)

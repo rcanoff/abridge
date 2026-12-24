@@ -4,14 +4,15 @@ import Testing
 
 @MainActor
 struct RemoteMigrationTests {
+    let isolated: IsolatedDefaults
     let settings: AppSettings
     let storage = MockBearerTokenStore()
     let host = RemoteHost(secret: Data(repeating: 3, count: 64), regionId: 7)
     let edit = "contacts_update_contact"
 
     init() throws {
-        let defaults = try #require(UserDefaults(suiteName: "RemoteMigrationTests.\(UUID().uuidString)"))
-        settings = AppSettings(defaults: defaults)
+        isolated = try IsolatedDefaults()
+        settings = AppSettings(defaults: isolated.defaults)
     }
 
     func open() -> BotStore {
@@ -259,7 +260,7 @@ struct RemoteMigrationTests {
     }
 }
 
-/// Failed and stale writes.
+/// Failed and stale writes, and renames.
 extension RemoteMigrationTests {
     @Test
     func aMigrationThatCannotBeSavedPublishesNothing() throws {
@@ -301,6 +302,62 @@ extension RemoteMigrationTests {
         #expect(throws: BotStoreError.unavailable) { try stale.setPaused(false, for: device("a", one)) }
         #expect(stale.remote == nil)
         #expect(open().device(for: one.id)?.isPaused == true)
+    }
+
+    @Test
+    func renamingAPausedComputerChangesOnlyItsName() throws {
+        let store = open()
+        var one = bot("a")
+        one.permissions["contacts"] = BotGrant(enabled: true, tools: [edit], askTools: [edit])
+        let two = bot("b")
+        try store.replace([one, two])
+        let beforePause = device("a", one)
+        try store.addRemoteDevice(beforePause, host: host)
+        try store.addRemoteDevice(device("b", two), host: host)
+        try store.setPaused(true, for: beforePause)
+        try store.renameDevice(beforePause, to: "Desk")
+        let renamed = RemoteDevice(id: beforePause.id, name: "Desk", botID: one.id, isPaused: true)
+        for current in [store, open()] {
+            #expect(current.loadError == nil)
+            #expect(current.profiles == [one, two])
+            #expect(current.remote == RemoteAccess(host: host, devices: [renamed, device("b", two)]))
+        }
+        try store.renameDevice(device("b", two), to: "Desk")
+        #expect(open().remote?.devices.map(\.name) == ["Desk", "Desk"])
+    }
+
+    @Test
+    func aRejectedOrFailedRenameChangesNothing() throws {
+        let (one, two) = (bot("a"), bot("b"))
+        let raw = try record([one, two], devices: [fields(device("a", one))])
+        try storage.saveBearerToken(raw)
+        let store = open()
+        for other in [device("a", two), device("b", one)] {
+            #expect(throws: BotStoreError.invalidProfile) { try store.renameDevice(other, to: "Desk") }
+        }
+        for name in ["", " Desk", "De\nsk", String(repeating: "a", count: 49)] {
+            #expect(throws: BotStoreError.invalidProfile) { try store.renameDevice(device("a", one), to: name) }
+        }
+        #expect(store.remote?.devices == [device("a", one)])
+        #expect(try storage.loadBearerToken() == raw)
+
+        let unwritable = BotStore(settings: settings, calendars: nil, storage: UnwritableStorage(raw: raw))
+        #expect(throws: BotStoreError.saveFailed) { try unwritable.renameDevice(device("a", one), to: "Desk") }
+        #expect(unwritable.device(for: one.id) == device("a", one))
+    }
+
+    @Test
+    func renamingNeitherConfirmsNorBlocksAPendingComputer() throws {
+        let store = open()
+        let (one, two) = (bot("a"), bot("b"))
+        try store.replace([one, two])
+        try store.addRemoteDevice(device("a", one), host: host)
+        try store.addRemoteDevice(device("b", two), host: host, pending: true)
+        #expect(throws: BotStoreError.invalidProfile) { try store.renameDevice(device("b", two), to: "Desk") }
+        try store.renameDevice(device("a", one), to: "Desk")
+        #expect(open().remote?.devices.map(\.name) == ["Desk"])
+        try store.addRemoteDevice(device("b", two), host: host)
+        #expect(open().remote?.devices.map(\.name) == ["Desk", "Laptop"])
     }
 }
 

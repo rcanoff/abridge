@@ -68,6 +68,7 @@ extension RemoteMigrationTests {
             OpenAITunnel(id: id, issued: one.issued, mode: .active),
             OpenAITunnel(id: id, issued: stale, mode: .active),
             OpenAITunnel(id: "tunnel_bad", issued: one.issued, mode: .draft),
+            OpenAITunnel(id: id, issued: one.issued, mode: .removing),
         ] {
             let other = OpenAITunnel(id: own.id, issued: two.issued, mode: .active)
             settings.openAITunnels = [one.id: own, two.id: other]
@@ -82,7 +83,45 @@ extension RemoteMigrationTests {
             }
             #expect(settings.openAITunnels.mapValues(\.id) == [one.id: own.id, two.id: own.id])
             #expect(try storage.loadBearerToken() == raw)
+            try finishRemoval(of: own.id, from: one, keeping: two)
+            #expect(open().device(for: one.id)?.isPaused == paused)
+            #expect(try storage.loadBearerToken() == raw)
         }
+    }
+
+    @Test(arguments: [OpenAITunnel.Mode.removing, .active])
+    func clearingADuplicateWithNoPairedComputersDoesNotEnableItsSibling(mode: OpenAITunnel.Mode) throws {
+        let (one, two) = (bot("a"), bot("b"))
+        let id = TunnelFixture.firstID
+        let issued = mode == .removing ? one.issued : one.issued.addingTimeInterval(-1)
+        settings.experimentalFeaturesEnabled = true
+        settings.remoteAccessEnabled = true
+        settings.openAITunnels = [
+            one.id: OpenAITunnel(id: id, issued: issued, mode: mode),
+            two.id: OpenAITunnel(id: id, issued: two.issued, mode: .active),
+        ]
+        try storage.saveBearerToken(BotRecord(validating: [one, two]).encoded())
+        try finishRemoval(of: id, from: one, keeping: two)
+        #expect(open().profiles == [one, two])
+        #expect(settings.openAITunnels[two.id]?.mode == .paused)
+    }
+
+    /// Deletes the retired key, then checks that the freed tunnel ID did not restart the other agent.
+    private func finishRemoval(of id: String, from one: BotProfile, keeping two: BotProfile) throws {
+        let vaults = TunnelVaults()
+        for bot in [one, two] {
+            try vaults.storage(bot.id, id).saveBearerToken(TunnelFixture.key())
+        }
+        let tunnels = OpenAITunnelStore(
+            settings: settings, bots: open(), server: ServerStore(serverService: TunnelService())
+        ) { vaults.open($0, $1) }
+        tunnels.restore()
+        #expect(tunnels.removalFailed == false)
+        #expect(try vaults.storage(one.id, id).loadBearerToken() == nil)
+        #expect(try vaults.storage(two.id, id).loadBearerToken() != nil)
+        let paused = [two.id: OpenAITunnel(id: id, issued: two.issued, mode: .paused)]
+        #expect(settings.openAITunnels == paused)
+        #expect(AppSettings(defaults: isolated.defaults).openAITunnels == paused)
     }
 
     @Test
@@ -110,5 +149,19 @@ extension RemoteMigrationTests {
         #expect(store.remote == nil)
         #expect(try storage.loadBearerToken() == raw)
         #expect(settings.openAITunnels == [one.id: tunnel])
+    }
+}
+
+/// Each test case owns one suite instance, so its settings go away however the case ends.
+final class IsolatedDefaults {
+    let defaults: UserDefaults
+    private let domain = UUID().uuidString
+
+    init() throws {
+        defaults = try #require(UserDefaults(suiteName: domain))
+    }
+
+    deinit {
+        UserDefaults.standard.removePersistentDomain(forName: domain)
     }
 }

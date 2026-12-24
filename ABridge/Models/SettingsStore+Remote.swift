@@ -123,10 +123,20 @@ extension SettingsStore {
         }
     }
 
+    /// A label edit needs no access refresh, unless the protected record is no longer ours.
+    func renameRemoteDevice(_ device: RemoteDevice, to name: String) async throws {
+        do {
+            try bots.renameDevice(device, to: name)
+        } catch {
+            if bots.loadError != nil { await disableStaleAccess() }
+            throw error
+        }
+    }
+
     /// Pausing stays available while Remote Access is off. Resuming needs it on.
     func setRemotePaused(_ paused: Bool, for device: RemoteDevice) async throws {
         if !paused {
-            guard remoteAllowed, canConfigureAgent, remoteDevices.contains(device),
+            guard remoteAllowed, canConfigureAgent, bots.device(for: device.botID)?.id == device.id,
                   bots.profiles.contains(where: { $0.id == device.botID && $0.token != nil }),
                   tunnels.record(for: device.botID) == nil, !tunnels.isSettingUp(device.botID)
             else { throw RemoteAccessError.unavailable }

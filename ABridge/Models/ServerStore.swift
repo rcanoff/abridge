@@ -32,16 +32,20 @@ final class ServerStore {
 
     func isServing(_ access: BotAccess, accounts: [MailAccount], remote: RemoteAccess?) -> Bool {
         guard let desired, runState == .running, !isStarting, activePort == desired.port,
-              desired.accounts == accounts, desired.remote == remote, desired.bots.contains(access)
+              desired.accounts == accounts, desired.bots.contains(access)
         else {
             return false
         }
-        // A pending Ask must still belong to this credential throughout every queued change.
-        // A different agent pairing or pausing is not a reason to dismiss it.
+        // A label change is not a change of identity. The grant and this agent's binding
+        // must stay valid through every queued update, even if another agent changes.
         let device = remote?.devices.first { $0.botID == access.botId }
-        return accessUpdates.allSatisfy { update in
-            update.previous.bots.contains(access)
-                && update.previous.remote?.devices.first { $0.botID == access.botId } == device
+        func matches(_ launch: ServerLaunchRequest) -> Bool {
+            let other = launch.remote?.devices.first { $0.botID == access.botId }
+            return device?.id == other?.id && device?.isPaused == other?.isPaused
+                && (device == nil || remote?.host == launch.remote?.host)
+        }
+        return matches(desired) && accessUpdates.allSatisfy {
+            $0.previous.bots.contains(access) && matches($0.previous)
         }
     }
 
@@ -97,6 +101,8 @@ final class ServerStore {
             if worker == nil {
                 worker = Task { await drainAccessUpdates() }
             }
+            // Logging has its own live setter. Never replay a queued snapshot over a later toggle.
+            if current.logging != launch.logging { await serverService.setUsageLoggingEnabled(launch.logging) }
             await worker?.value
             return
         }

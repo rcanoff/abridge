@@ -158,8 +158,11 @@ extension RemoteAccessTests {
         await settings.applyRemoteAccessChange(true)
         #expect(settings.bots.device(for: bot.id) == paused)
         await #expect(throws: RemoteAccessError.alreadyPaired) { try await settings.beginRemotePairing(for: bot) }
+        try await settings.renameRemoteDevice(paused, to: "Home")
         try await settings.setRemotePaused(false, for: paused)
-        #expect(settings.bots.device(for: bot.id) == laptop)
+        let renamed = RemoteDevice(id: laptop.id, name: "Home", botID: bot.id)
+        #expect(settings.bots.device(for: bot.id) == renamed)
+        #expect(open().device(for: bot.id) == renamed)
     }
 
     @Test

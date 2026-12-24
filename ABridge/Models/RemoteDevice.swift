@@ -1,7 +1,7 @@
 struct RemoteDevice: Codable, Equatable, Identifiable {
     /// Full Tailcat public key. The short fingerprint is only for human comparison.
     let id: String
-    let name: String
+    var name: String
     let botID: String
     /// A paused computer keeps its pairing and its agent's only remote slot.
     var isPaused = false

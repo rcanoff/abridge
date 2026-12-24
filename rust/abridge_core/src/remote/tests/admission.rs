@@ -141,13 +141,29 @@ fn bot_sessions() -> Vec<Arc<BotSession>> {
     .collect()
 }
 
+/// Test seam for a retired listener whose network shutdown ends only when `closed` does.
+impl RemoteShutdown {
+  pub(crate) fn held(runtime: &Handle, closed: impl Future<Output = ()> + Send + 'static) -> Self {
+    let (publish, ready) = watch::channel(None);
+    let task = runtime.spawn(async move {
+      closed.await;
+      drop(publish);
+    });
+    Self { ready, task }
+  }
+
+  pub(crate) fn is_finished(&self) -> bool {
+    self.task.is_finished()
+  }
+}
+
 // The following tests never await, so the single-threaded runtime never polls the network task.
 #[tokio::test]
 async fn update_pauses_and_restores_only_the_matching_host() {
   let bots = bot_sessions();
   let host = saved_host();
   let red = || vec![peer(7, "red")];
-  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![], &bots).unwrap();
+  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![], &bots, None).unwrap();
   access.update(Some(host.clone()), red(), &bots).unwrap();
   let grant = Arc::clone(&access.grants.borrow()[&key(7)]);
 
@@ -180,7 +196,7 @@ async fn update_pauses_and_restores_only_the_matching_host() {
 #[tokio::test]
 async fn first_confirmation_keeps_the_generated_host() {
   let bots = bot_sessions();
-  let mut access = RemoteAccess::start(&Handle::current(), None, vec![], &bots).unwrap();
+  let mut access = RemoteAccess::start(&Handle::current(), None, vec![], &bots, None).unwrap();
   let generated = access.host.secret.clone();
   access.update(None, vec![], &bots).unwrap();
   assert!(access.host.secret == generated);
@@ -197,7 +213,14 @@ async fn first_confirmation_keeps_the_generated_host() {
 async fn forgotten_host_rotates_only_after_the_invitation_ends() {
   let bots = bot_sessions();
   let host = saved_host();
-  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![peer(7, "red")], &bots).unwrap();
+  let mut access = RemoteAccess::start(
+    &Handle::current(),
+    Some(host.clone()),
+    vec![peer(7, "red")],
+    &bots,
+    None,
+  )
+  .unwrap();
   let pairing = RemotePairing::new();
   access.pairing = Arc::downgrade(&pairing);
   assert!(access.begin_pairing(&Handle::current()).is_err());
@@ -223,7 +246,7 @@ async fn closed_listener_is_unavailable_before_its_task_ends() {
   );
   let mut host = saved_host();
   host.region_id = 1;
-  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![], &[]).unwrap();
+  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![], &[], None).unwrap();
   let (_publish, ready) = watch::channel(Some(Ready {
     host,
     address: Address::parse(&address).unwrap(),
@@ -248,7 +271,7 @@ async fn valid_update_relaunches_a_closed_listener() {
   let bots = bot_sessions();
   let host = saved_host();
   let red = || vec![peer(7, "red")];
-  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), red(), &bots).unwrap();
+  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), red(), &bots, None).unwrap();
   let old = Arc::clone(&access.grants.borrow()[&key(7)]);
   let pairing = RemotePairing::new();
   access.pairing = Arc::downgrade(&pairing);

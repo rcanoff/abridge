@@ -103,6 +103,7 @@ Each agent can have **one** remote connection: a computer paired through Tailcat
 
 - **One agent per computer or account.** For another one, choose **Add Agent**, or **Duplicate Agent…** to start with the same permissions, then connect the new agent separately.
 - **Pause or switch.** A paused connection still occupies the agent’s slot. To set up a different one, first choose **Revoke…** for a paired device or **Disconnect…** for an OpenAI Tunnel. ABridge never replaces a connection for you.
+- **Rename a paired computer.** Click the pencil next to the device name. Check the agent and fingerprint, then save the new label. The pairing and its permissions stay the same.
 - **Check a saved connection.** Once an agent has a connection, its tab shows that connection instead of the setup options. For a paired device, **Listening for this device** means the Mac is ready, not that the device is connected. **Listening for paired devices** appears only before pairing.
 - **Turn everything off.** Turning off **Allow remote access** stops both connection types but keeps each connection and its paused state. Local clients keep working. Turning off **Experimental features** also turns off remote access; re-enable it separately.
 

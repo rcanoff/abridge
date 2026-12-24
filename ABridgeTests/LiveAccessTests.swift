@@ -43,6 +43,42 @@ struct LiveAccessTests {
     }
 
     @Test
+    func renamingADeviceKeepsApprovalsBoundToTheSamePeer() async {
+        let server = ServerStore(serverService: service)
+        let host = RemoteHost(secret: Data(repeating: 3, count: 64), regionId: 7)
+        let peer = RemoteDevice(id: String(repeating: "a", count: 64), name: "Grok", botID: home.botId)
+        let original = RemoteAccess(host: host, devices: [peer])
+        await server.startServer(port: 3020, bots: [home, work], remote: original)
+        let renamed = RemoteDevice(id: peer.id, name: "Personal", botID: home.botId)
+        let updated = RemoteAccess(host: host, devices: [renamed])
+        #expect(server.isServing(home, accounts: [], remote: updated))
+        #expect(server.isServing(work, accounts: [], remote: updated))
+        let other = RemoteDevice(id: String(repeating: "b", count: 64), name: "Personal", botID: home.botId)
+        #expect(!server.isServing(home, accounts: [], remote: RemoteAccess(host: host, devices: [other])))
+        await server.stopServer()
+    }
+
+    @Test
+    func aLiveUpdateAppliesLoggingWithoutReplayingItOverANewerChoice() async {
+        let server = ServerStore(serverService: service)
+        let remote = RemoteAccess()
+        await server.startServer(port: 3020, bots: [home], remote: remote)
+        await server.startServer(port: 3020, bots: [home, work], usageLoggingEnabled: false, remote: remote)
+        #expect(await server.usageLoggingEnabled() == false)
+        let entered = await service.holdAccessUpdate()
+        let change = Task { await server.startServer(port: 3020, bots: [work], remote: remote) }
+        for await _ in entered { break }
+        await server.setUsageLoggingEnabled(false)
+        await service.resumeAccessUpdate()
+        await change.value
+        #expect(await server.usageLoggingEnabled() == false)
+        #expect(await service.activeBots == [work])
+        #expect(await service.startCallCount == 1)
+        #expect(await service.stopCallCount == 0)
+        await server.stopServer()
+    }
+
+    @Test
     func offThenOnCannotSkipTheIntermediateRevocation() async {
         let server = ServerStore(serverService: service)
         await server.startServer(port: 3020, bots: [home], remote: RemoteAccess())

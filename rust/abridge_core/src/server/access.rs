@@ -112,16 +112,24 @@ impl ServerInner {
       remote.update(update.host, update.peers, &next)?;
     } else {
       let runtime = self.runtime.as_ref().ok_or(CoreError::StateUnavailable)?;
-      self.remote = Some(RemoteAccess::start(runtime.handle(), update.host, update.peers, &next)?);
+      let remote = RemoteAccess::start(
+        runtime.handle(),
+        update.host,
+        update.peers,
+        &next,
+        self.remote_shutdown.as_ref(),
+      )?;
+      self.remote = Some(remote);
+      self.remote_shutdown = None;
     }
     *current = next;
     Ok(())
   }
 
-  fn stop_remote(&mut self) {
+  /// Grants and pairing are retired before this returns; the retained task owns network shutdown.
+  pub(super) fn stop_remote(&mut self) {
     if let Some(remote) = self.remote.take() {
-      // stop retires grants synchronously; the task owns network shutdown.
-      remote.stop();
+      self.remote_shutdown = Some(remote.stop());
     }
   }
 }

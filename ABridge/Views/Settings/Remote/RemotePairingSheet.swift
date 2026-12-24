@@ -126,13 +126,7 @@ struct RemotePairingSheet: View {
     }
 
     private func pair() async {
-        let generation = settings.serverStore.generation
-        guard await settings.serverStore.remoteStatus() == .ready, settings.remoteGeneration == generation,
-              !Task.isCancelled
-        else {
-            phase = .failed("Remote access isn’t ready. Check the server status.")
-            return
-        }
+        guard !Task.isCancelled else { return }
         do {
             let enrollment = try await settings.beginRemotePairing(for: bot)
             guard !Task.isCancelled else {

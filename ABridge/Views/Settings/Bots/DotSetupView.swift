@@ -5,6 +5,8 @@ enum DotSetupMode { case connect, replace, test }
 struct DotSetup: Equatable {
     let botID: String
     let mode: DotSetupMode
+    /// The server generation the form opened in. A stop or restart ends its setup attempt.
+    let generation: Int
 }
 
 struct DotSetupView: View {
@@ -86,13 +88,16 @@ struct DotSetupView: View {
     }
 
     private func startTunnel() {
-        guard prepared, context.remoteReady else { return }
+        // A form retired by a restart must not present itself again in the new generation.
+        guard prepared, context.activeSetup != nil else { return }
         tunnels.resume(bot.id)
         guard record?.mode == .active else {
             context.workspace.error = ("Couldn’t start the tunnel", TunnelSetupError.unavailable.localizedDescription)
             return
         }
-        context.workspace.tunnelSetup = DotSetup(botID: bot.id, mode: .connect)
+        context.workspace.tunnelSetup = DotSetup(
+            botID: bot.id, mode: .connect, generation: context.settings.serverStore.generation
+        )
     }
 
     private func beginAttempt() {
@@ -139,17 +144,12 @@ struct DotSetupView: View {
             credentialHint
         } footer: {
             later
-            if !context.settings.canConfigureAgent {
-                Button(context.settings.serverActionTitle + " server") { context.resume() }
-                    .buttonStyle(DotButtonStyle()).disabled(context.settings.serverStore.isStarting)
-            } else {
-                DotNext(title: running ? "Connecting…" : replacing ? "Reconnect" : "Start tunnel",
-                        symbol: replacing || running ? nil : "arrow.right")
-                {
-                    if sharedApps.isEmpty { startTunnel() } else { confirmingAccess = true }
-                }
-                .disabled(!prepared || !context.remoteReady)
+            DotNext(title: running ? "Connecting…" : replacing ? "Reconnect" : "Start tunnel",
+                    symbol: replacing || running ? nil : "arrow.right")
+            {
+                if sharedApps.isEmpty { startTunnel() } else { confirmingAccess = true }
             }
+            .disabled(!prepared)
         }
     }
 

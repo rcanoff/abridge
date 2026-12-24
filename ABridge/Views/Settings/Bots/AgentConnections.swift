@@ -51,6 +51,10 @@ struct AgentConnections: View {
         .sheet(item: $pairingBot) { bot in
             RemotePairingSheet(settings: settings, bot: bot)
         }
+        .onDisappear { [request = settings.bots.pairing] in
+            // Changing the selected agent can tear down the presenter before its sheet dismisses.
+            if let request, request.bot.id == bot.id { settings.cancelRemotePairing(request) }
+        }
     }
 
     @ViewBuilder private var remote: some View {
