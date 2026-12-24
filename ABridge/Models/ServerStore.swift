@@ -241,16 +241,12 @@ final class ServerStore {
         return revision == generation ? status : nil
     }
 
-    func beginRemotePairing() async throws -> any RemotePairingProtocol {
+    func beginRemotePairing(while isCurrent: () -> Bool) async throws -> any RemotePairingProtocol {
         await worker?.value
+        // The user can abandon this sheet and reserve the next invitation while the update drains.
+        guard isCurrent() else { throw RemoteAccessError.interrupted }
         guard runState == .running, desired?.remote != nil else { throw RemoteAccessError.unavailable }
-        let revision = generation
-        let session = try await serverService.beginRemotePairing()
-        guard revision == generation, !Task.isCancelled else {
-            session.cancel()
-            throw RemoteAccessError.interrupted
-        }
-        return session
+        return try await serverService.beginRemotePairing()
     }
 
     func refreshClients() async {

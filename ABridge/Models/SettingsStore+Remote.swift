@@ -24,7 +24,7 @@ extension SettingsStore {
         let request = RemoteEnrollment(bot: bot, generation: serverStore.generation)
         bots.pairing = request
         do {
-            request.session = try await serverStore.beginRemotePairing()
+            request.session = try await serverStore.beginRemotePairing { isCurrent(request) }
             guard isCurrent(request) else { throw RemoteAccessError.interrupted }
             return request
         } catch {

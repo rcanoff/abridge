@@ -23,6 +23,33 @@ extension RemoteAccessTests {
     }
 
     @Test
+    func cancellingDuringAnAccessUpdateLeavesTheInvitationForTheNextAgent() async throws {
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let (settings, bot) = try await ready()
+        let other = try otherBot(in: settings)
+        let third = try BotStore.newProfile(name: "Third", client: "custom")
+        let live = PairingTestSession(peer: device("b", other).id, host: host)
+        await service.queuePairing(live)
+        let entered = await service.holdAccessUpdate()
+        let change = Task { try await settings.saveBots([bot, other, third]) }
+        for await _ in entered { break }
+
+        let first = Task.immediate { try await settings.beginRemotePairing(for: bot) }
+        if let request = settings.bots.pairing { settings.cancelRemotePairing(request) }
+        let second = Task.immediate { try await settings.beginRemotePairing(for: other) }
+        await service.resumeAccessUpdate()
+        try await change.value
+
+        await #expect(throws: RemoteAccessError.interrupted) { try await first.value }
+        let request = try await second.value
+        #expect(request.bot == other)
+        #expect(settings.bots.pairing === request)
+        #expect(live.isCancelled == false)
+        settings.cancelRemotePairing(request)
+        #expect(live.isCancelled)
+    }
+
+    @Test
     func staleInvitationNeverEvictsTheNextEnrollment() async throws {
         defer { defaults.removePersistentDomain(forName: suite) }
         let (settings, bot) = try await ready()

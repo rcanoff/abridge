@@ -139,6 +139,7 @@ actor ServerService: ServerServing {
     }
 
     func beginRemotePairing() throws -> any RemotePairingProtocol {
+        guard !Task.isCancelled else { throw RemoteAccessError.interrupted }
         guard let handle, !remoteSetupFailed else { throw RemoteAccessError.unavailable }
         do {
             return try handle.beginRemotePairing()
