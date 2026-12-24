@@ -51,14 +51,8 @@ impl Session {
       let _ = server.close().await;
     }
     if let Some(done) = done {
-      self.complete(done);
+      let _ = done.send(());
     }
-  }
-
-  /// Release the invitation's slot before waking `finish`.
-  pub(super) fn complete(&self, done: Completion) {
-    let _ = self.publish(Phase::Complete);
-    let _ = done.send(());
   }
 
   /// `closed` resolves once the permanent listener stops admitting peers. Its address is then

@@ -44,9 +44,8 @@ enum Phase {
     peer_key: String,
     approve: Option<Request<Saved>>,
   },
-  /// `None` while `finish` waits for the acknowledgement to be sent.
+  /// `finish` takes the sender once. The owner still needs this host until it applies the binding.
   Saved(Option<Request<()>>),
-  Complete,
   Failed,
 }
 
@@ -87,9 +86,9 @@ impl RemotePairing {
     pairing
   }
 
-  /// Whether this invitation still holds the exclusive slot, including while `finish` waits.
+  /// Keep the slot through acknowledgement and activation, until explicit cleanup or drop.
   pub(super) fn is_active(&self) -> bool {
-    !matches!(*self.session.phase(), Phase::Failed | Phase::Complete)
+    !matches!(*self.session.phase(), Phase::Failed)
   }
 }
 

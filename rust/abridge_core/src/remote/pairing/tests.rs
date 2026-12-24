@@ -2,10 +2,12 @@ use std::{sync::Arc, time::Duration};
 
 use tokio::{
   io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex},
+  runtime::Handle,
   time::timeout,
 };
 
 use super::{Phase, RemoteHost, RemotePairing};
+use crate::remote::RemoteAccess;
 
 const PEER: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
 const LIMIT: Duration = Duration::from_secs(2);
@@ -31,7 +33,7 @@ fn invite_until(
     };
     let exchange = session.exchange(stream, PEER.to_owned(), host, "permanent");
     if let Some(done) = session.supervise(lifetime, closed, exchange).await {
-      session.complete(done);
+      let _ = done.send(());
     }
   });
   (pairing, BufReader::new(client))
@@ -99,9 +101,33 @@ async fn approval_and_confirmation_are_separate_and_single_use() {
     assert!(pairing.is_active());
   });
   finished.unwrap();
-  assert!(!pairing.is_active());
   assert_eq!(remaining(client).await, b"PAIRED\n");
   assert!(pairing.finish().await.is_err());
+}
+
+#[tokio::test]
+async fn acknowledged_pairing_keeps_the_host_until_activation() {
+  let (pairing, mut client) = claim().await;
+  let (host, ()) = tokio::join!(pairing.approve(PEER.to_owned()), async {
+    address(&mut client).await;
+    client.write_all(b"SAVED\n").await.unwrap();
+  });
+  let host = host.unwrap();
+  pairing.finish().await.unwrap();
+  assert_eq!(remaining(client).await, b"PAIRED\n");
+
+  // An older removal reaches the listener after the acknowledgement but before the new save.
+  // No await below: the single-threaded runtime never polls the network task.
+  let mut access = RemoteAccess::start(&Handle::current(), Some(host.clone()), vec![], &[], None).unwrap();
+  access.pairing = Arc::downgrade(&pairing);
+  access.update(None, vec![], &[]).unwrap();
+  assert!(access.host.secret == host.secret);
+  access.update(Some(host.clone()), vec![], &[]).unwrap();
+
+  pairing.cancel();
+  access.update(None, vec![], &[]).unwrap();
+  assert!(access.host.secret != host.secret);
+  drop(access.stop());
 }
 
 #[tokio::test]
