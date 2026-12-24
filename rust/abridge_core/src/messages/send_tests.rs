@@ -344,7 +344,7 @@ thread_local! {
   static CHANGE_ON_SETTLE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
   /// Runs once, after the first read that shows the rows still pending.
   pub(super) static RUN_ON_SETTLE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
-  /// Runs after the first snapshot that cannot yet verify every requested part.
+  /// Runs after the first incomplete or unreadable confirmation snapshot.
   pub(super) static RUN_ON_INCOMPLETE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
@@ -818,39 +818,53 @@ fn a_copy_never_confirms_an_earlier_part_out_of_order() {
 }
 
 #[test]
-fn replacing_an_early_staging_path_with_a_copy_does_not_bypass_part_order() {
-  let store = sample_store();
-  let runner = fake(
-    &store,
-    Fake::Outbox(|path, request| {
-      std::fs::copy(request["files"][0].as_str().unwrap(), messages_copy(path)).unwrap();
-      write_rows(
-        path,
-        &json!({"chat_guid":DIRECT, "files":request["files"]}),
-        1,
-        RowState::Pending,
-      );
-      write_rows(path, &json!({"chat_guid":DIRECT, "text":"Hello"}), 1, RowState::Pending);
-    }),
-  );
-  RUN_ON_SETTLE.set(Some(|path| {
-    Connection::open(path)
-      .unwrap()
-      .execute(
-        "UPDATE attachment SET filename = ?1 WHERE ROWID = (SELECT MAX(ROWID) FROM attachment)",
-        params![messages_copy(path).to_str().unwrap()],
-      )
-      .unwrap();
-  }));
-  let _budget = set_test_budget(Duration::from_millis(240));
-  let file = home_file(&store, "card.txt", b"right");
-  let err = send(
-    &store,
-    json!({"chat_identifier":DIRECT, "text":"Hello", "file_paths":[file]}),
-  )
-  .unwrap_err();
-  assert_eq!(err.code, "send_unconfirmed");
-  assert_eq!(runner.calls(), 1);
+fn replacing_an_out_of_order_staging_path_with_a_copy_does_not_confirm_it() {
+  for with_text in [true, false] {
+    let store = sample_store();
+    let runner = fake(
+      &store,
+      Fake::Outbox(|path, request| {
+        std::fs::copy(request["files"][0].as_str().unwrap(), messages_copy(path)).unwrap();
+        if request["files"][1].is_string() {
+          write_rows(
+            path,
+            &json!({"chat_guid":DIRECT, "files":[request["files"][1]]}),
+            1,
+            RowState::Pending,
+          );
+        }
+        write_rows(
+          path,
+          &json!({"chat_guid":DIRECT, "files":request["files"]}),
+          1,
+          RowState::Pending,
+        );
+        if request["text"].is_string() {
+          write_rows(path, &json!({"chat_guid":DIRECT, "text":"Hello"}), 1, RowState::Pending);
+        }
+      }),
+    );
+    RUN_ON_SETTLE.set(Some(|path| {
+      Connection::open(path)
+        .unwrap()
+        .execute(
+          "UPDATE attachment SET filename = ?1 WHERE ROWID = (SELECT MAX(ROWID) FROM attachment)",
+          params![messages_copy(path).to_str().unwrap()],
+        )
+        .unwrap();
+    }));
+    let _budget = set_test_budget(Duration::from_millis(240));
+    let file = home_file(&store, "card.txt", b"right");
+    let args = if with_text {
+      json!({"chat_identifier":DIRECT, "text":"Hello", "file_paths":[file]})
+    } else {
+      let second = home_file(&store, "second.txt", b"second");
+      json!({"chat_identifier":DIRECT, "file_paths":[file, second]})
+    };
+    let err = send(&store, args).unwrap_err();
+    assert_eq!(err.code, "send_unconfirmed");
+    assert_eq!(runner.calls(), 1);
+  }
 }
 
 /// Marks the newest row failed, and records a copy that is not there for the attachment `back` rows before the newest.
@@ -947,6 +961,82 @@ fn a_copy_changed_during_settling_cannot_report_its_own_failure_or_hide_another(
     }
     assert_eq!(runner.calls(), 1);
   }
+}
+
+#[test]
+fn a_surviving_copy_can_report_failure_after_a_preceding_copy_disappears() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      let copies = ["first.txt", "second.txt"].map(|name| path.with_file_name("Attachments").join(name));
+      for (index, copy) in copies.iter().enumerate() {
+        std::fs::copy(request["files"][index].as_str().expect("staged"), copy).expect("copy");
+      }
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "files": copies}),
+        2,
+        RowState::Pending,
+      );
+    }),
+  );
+  let _budget = set_test_budget(Duration::from_secs(2));
+  let files = [
+    home_file(&store, "first.txt", b"one"),
+    home_file(&store, "second.txt", b"two"),
+  ];
+  RUN_ON_SETTLE.set(Some(|path| {
+    std::fs::remove_file(path.with_file_name("Attachments").join("first.txt")).expect("first copy disappeared");
+    Connection::open(path)
+      .unwrap()
+      .execute(
+        "UPDATE message SET error = 22 WHERE ROWID = (SELECT MAX(ROWID) FROM message)",
+        [],
+      )
+      .unwrap();
+  }));
+  let error = send(&store, json!({"chat_identifier": DIRECT, "file_paths": files})).expect_err("failed second copy");
+  assert_eq!(error.code, "send_failed", "{}", error.message);
+  assert!(error.message.contains("Confirmed sent: 0. Unconfirmed: 1."));
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn a_failed_detail_read_cannot_release_an_already_matched_row() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::Pending);
+  let _budget = set_test_budget(Duration::from_secs(2));
+  let file = home_file(&store, "card.txt", b"right");
+  RUN_ON_SETTLE.set(Some(|path| {
+    // The text no longer matches. The file row still matches, but cannot be decoded in page_messages.
+    Connection::open(path)
+      .unwrap()
+      .execute_batch(
+        "UPDATE message SET text = 'changed' WHERE guid LIKE 'SENT-%' AND text = 'Hello';
+       UPDATE message SET date_read = X'00' WHERE ROWID = (SELECT MAX(ROWID) FROM message);",
+      )
+      .unwrap();
+  }));
+  RUN_ON_INCOMPLETE.set(Some(|path| {
+    // A different send adds the same text while the file's metadata recovers.
+    Connection::open(path).unwrap().execute(
+      "UPDATE message SET date_read = 0, is_sent = 1, is_delivered = 1 WHERE ROWID = (SELECT MAX(ROWID) FROM message)", []
+    ).unwrap();
+    write_rows(path, &json!({"chat_guid": DIRECT, "text": "Hello"}), 1, RowState::Delivered);
+  }));
+  let error = send(
+    &store,
+    json!({"chat_identifier": DIRECT, "text": "Hello", "file_paths": [file]}),
+  )
+  .expect_err("the later text is not ours");
+  assert!(
+    RUN_ON_INCOMPLETE.take().is_none(),
+    "the unreadable snapshot was not exercised"
+  );
+  assert_eq!(error.code, "send_unconfirmed", "{}", error.message);
+  assert!(error.message.contains("changed during confirmation"));
+  assert_eq!(runner.calls(), 1);
 }
 
 #[test]
@@ -1064,21 +1154,26 @@ fn several_parts_need_a_verified_direct_chat() {
 
 #[test]
 fn a_single_part_may_carry_the_recipient_itself() {
-  let store = sample_store();
-  let path = store.path.clone();
-  let _runner = set_runner_for_test(move |request| {
-    write_parts_with_own_handle(&path, request, NO_PARTICIPANTS, true);
-    Ok(ScriptOutcome::Accepted { sent: 1 })
-  });
-  let _budget = set_test_budget(Duration::ZERO);
-  let file = home_file(&store, "card.txt", b"right");
-  for arguments in [
-    json!({"to": JORDAN, "text": "Hello"}),
-    json!({"to": JORDAN, "file_paths": [file]}),
+  for change in [
+    NO_PARTICIPANTS,
+    "UPDATE chat_handle_join SET handle_id = 999 WHERE chat_id = 1",
   ] {
-    let sent = send(&store, arguments).expect("the row names the recipient");
-    assert_eq!(sent["messages"].as_array().map(Vec::len), Some(1));
-    assert_eq!(sent["messages"][0]["status"], "delivered");
+    let store = sample_store();
+    let path = store.path.clone();
+    let _runner = set_runner_for_test(move |request| {
+      write_parts_with_own_handle(&path, request, change, true);
+      Ok(ScriptOutcome::Accepted { sent: 1 })
+    });
+    let _budget = set_test_budget(Duration::ZERO);
+    let file = home_file(&store, "card.txt", b"right");
+    for arguments in [
+      json!({"to": JORDAN, "text": "Hello"}),
+      json!({"to": JORDAN, "file_paths": [file]}),
+    ] {
+      let sent = send(&store, arguments).expect("the row names the recipient");
+      assert_eq!(sent["messages"].as_array().map(Vec::len), Some(1));
+      assert_eq!(sent["messages"][0]["status"], "delivered");
+    }
   }
 }
 

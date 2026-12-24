@@ -804,9 +804,16 @@ fn confirm(
       // Recheck the parts in this same snapshot, without replacing a pinned row with a later send.
       let current = new_rows(conn, file_offset, request, baseline, names, &matched)?;
       let changed = pinned && current != matched;
-      matched = current;
-      found = found.max(matched.len());
-      let mut rows = rows::page_messages(conn, &matched, ctx)?;
+      // Never replace a complete pin with a partial one, even if reading the survivors fails and we retry.
+      let candidates = if changed {
+        last_good = None;
+        &current
+      } else {
+        matched = current;
+        &matched
+      };
+      found = found.max(candidates.len());
+      let mut rows = rows::page_messages(conn, candidates, ctx)?;
       if !inconclusive.is_empty() {
         rows.retain(|row| !inconclusive.contains(&row.rowid));
       }
@@ -860,6 +867,12 @@ fn confirm(
       error: after_dispatch(error, answer),
       read,
     };
+    #[cfg(test)]
+    if matches!(&outcome, Ok(Poll::Waiting) | Err(_))
+      && let Some(run) = super::send_tests::RUN_ON_INCOMPLETE.take()
+    {
+      run(path);
+    }
     match outcome {
       Ok(Poll::Done(result)) => return result.map_err(fail),
       Ok(Poll::Settling(Ok(shaped))) => {
@@ -867,14 +880,7 @@ fn confirm(
         #[cfg(test)]
         super::send_tests::after_pending_read(path);
       }
-      Ok(Poll::Waiting) =>
-      {
-        #[cfg(test)]
-        if let Some(run) = super::send_tests::RUN_ON_INCOMPLETE.take() {
-          run(path);
-        }
-      }
-      Ok(Poll::Settling(Err(_))) => {}
+      Ok(Poll::Waiting | Poll::Settling(Err(_))) => {}
       Err(error) if error.code == "messages_error" => {}
       Err(error) => return Err(fail(error)),
     }
@@ -991,8 +997,8 @@ fn new_rows(
   };
   let mut stmt = conn.prepare(
     "SELECT m.ROWID, m.text, m.attributedBody, h.id, c.style, c.ROWID, \
-       (SELECT group_concat(COALESCE(ph.id, ''), char(31)) FROM chat_handle_join chj \
-        LEFT JOIN handle ph ON ph.ROWID = chj.handle_id WHERE chj.chat_id = c.ROWID) \
+       (SELECT group_concat(COALESCE(ph.id, CASE WHEN ?4 THEN '' END), char(31)) FROM chat_handle_join chj \
+        LEFT JOIN handle ph ON ph.ROWID = chj.handle_id WHERE chj.chat_id = j.chat_id) \
      FROM message m LEFT JOIN handle h ON h.ROWID = m.handle_id \
      LEFT JOIN chat_message_join j ON j.message_id = m.ROWID LEFT JOIN chat c ON c.ROWID = j.chat_id \
      WHERE m.ROWID > ?1 AND m.is_from_me = 1 AND COALESCE(m.associated_message_type, 0) = 0 \
@@ -1013,12 +1019,16 @@ fn new_rows(
   let complete = pinned.len() == request.parts();
   let mut slots: Vec<Option<i64>> = vec![None; request.parts()];
   let mut matched_chat = chat;
-  let mut next_file = 0;
   while let Some(row) = query.next()? {
     let rowid: i64 = row.get(0)?;
-    if complete && !pinned.contains(&rowid) {
-      continue;
-    }
+    let pinned_part = if complete {
+      let Some(part) = pinned.iter().position(|&id| id == rowid) else {
+        continue;
+      };
+      Some(part)
+    } else {
+      None
+    };
     let chat_id: Option<i64> = row.get(5)?;
     if (chat_id.is_none() && multipart)
       || slots.contains(&Some(rowid))
@@ -1057,11 +1067,20 @@ fn new_rows(
       if files.next()?.is_some() {
         continue;
       }
-      let next_copy = slots[..text_parts].iter().all(Option::is_some).then_some(next_file);
+      // Copies must arrive in request order. Recheck a pinned copy against the original row order
+      // even when a sibling disappears. On the first pass, never fill a gap behind a later part.
+      let next_copy = match pinned_part {
+        Some(part) => (pinned[..part].iter().all(|&id| id < rowid) && pinned[part + 1..].iter().all(|&id| id > rowid))
+          .then_some(part),
+        None => slots
+          .iter()
+          .position(Option::is_none)
+          .filter(|&part| slots[part + 1..].iter().all(Option::is_none)),
+      }
+      .and_then(|part| part.checked_sub(text_parts));
       let Some(file) = file_offset(rowid, &slots[text_parts..], next_copy, &filename, transfer.as_deref()) else {
         continue;
       };
-      next_file = next_file.max(file + 1);
       text_parts + file
     } else if request.text.as_deref() == Some(&*actual) && slots[0].is_none() {
       0
@@ -1069,7 +1088,7 @@ fn new_rows(
       continue;
     };
     // A surviving row can still establish a failure, but only for the part it originally proved.
-    if complete && pinned[part] != rowid {
+    if pinned_part.is_some_and(|original| original != part) {
       continue;
     }
     matched_chat = chat_id;
