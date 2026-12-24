@@ -131,7 +131,7 @@ struct BotAvatar: View {
     let size: CGFloat
 
     var body: some View {
-        if let agent = AgentHarness(rawValue: bot.client) {
+        if let agent = bot.isGrokBot ? AgentHarness.grok : AgentHarness(rawValue: bot.client) {
             AgentLogo(agent: agent, size: size)
         } else {
             ZStack {

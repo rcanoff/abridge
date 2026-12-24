@@ -1006,7 +1006,10 @@ public protocol ServerHandleProtocol: AnyObject, Sendable {
     
     func recordApiKeyRotation(success: Bool) 
     
-    func remoteStatus()  -> RemoteStatus?
+    /**
+     * `GuideSent` records a completed write for this peer's current grant, not remote receipt.
+     */
+    func remoteStatus(peer: RemotePeer?)  -> RemoteStatus?
     
     func setUsageLoggingEnabled(enabled: Bool) 
     
@@ -1149,10 +1152,14 @@ open func recordApiKeyRotation(success: Bool)  {try! rustCall() {
 }
 }
     
-open func remoteStatus() -> RemoteStatus?  {
+    /**
+     * `GuideSent` records a completed write for this peer's current grant, not remote receipt.
+     */
+open func remoteStatus(peer: RemotePeer?) -> RemoteStatus?  {
     return try!  FfiConverterOptionTypeRemoteStatus.lift(try! rustCall() {
     uniffi_abridge_core_fn_method_serverhandle_remote_status(
-            self.uniffiCloneHandle(),$0
+            self.uniffiCloneHandle(),
+        FfiConverterOptionTypeRemotePeer.lower(peer),$0
     )
 })
 }
@@ -3248,6 +3255,10 @@ public enum RemoteStatus: Equatable, Hashable {
     case starting
     case ready
     case unavailable
+    /**
+     * Ready, and the Mac wrote a full general guide on this grant. Not a receipt from the peer.
+     */
+    case guideSent
 
 
 
@@ -3275,6 +3286,8 @@ public struct FfiConverterTypeRemoteStatus: FfiConverterRustBuffer {
         
         case 3: return .unavailable
         
+        case 4: return .guideSent
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -3293,6 +3306,10 @@ public struct FfiConverterTypeRemoteStatus: FfiConverterRustBuffer {
         
         case .unavailable:
             writeInt(&buf, Int32(3))
+        
+        
+        case .guideSent:
+            writeInt(&buf, Int32(4))
         
         }
     }
@@ -3716,6 +3733,30 @@ fileprivate struct FfiConverterOptionTypeRemoteHost: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterTypeRemoteHost.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeRemotePeer: FfiConverterRustBuffer {
+    typealias SwiftType = RemotePeer?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRemotePeer.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRemotePeer.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -4487,7 +4528,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_abridge_core_checksum_method_serverhandle_record_api_key_rotation() != 1243) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_abridge_core_checksum_method_serverhandle_remote_status() != 32720) {
+    if (uniffi_abridge_core_checksum_method_serverhandle_remote_status() != 56323) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_set_usage_logging_enabled() != 25292) {

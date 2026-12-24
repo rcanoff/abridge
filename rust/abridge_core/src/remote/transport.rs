@@ -1,14 +1,17 @@
 use std::{
   collections::VecDeque,
   io,
-  sync::{Arc, Weak},
+  sync::{
+    Arc, Weak,
+    atomic::{AtomicBool, Ordering},
+  },
   time::Duration,
 };
 
 use abridge_remote::{MAX_REQUEST, MAX_RESPONSE, continue_line, write_line};
 use axum::{
   Json,
-  body::{Body, Bytes, to_bytes},
+  body::{Bytes, to_bytes},
   response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -22,7 +25,7 @@ use tokio::{
 
 use super::admission::Admission;
 use crate::approval::{Deadline, Refusal, Registry};
-use crate::mcp::{self, McpState};
+use crate::mcp::{self, GuideReply, McpState};
 
 /// One connection's approvals. Every way a serving task can end, even before its first poll,
 /// drops this and permanently closes them.
@@ -153,13 +156,15 @@ impl Pipeline {
 
 #[cfg(test)]
 pub(super) async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, state: Arc<McpState>) -> io::Result<()> {
-  serve_scoped(stream, state, StreamScope::default()).await
+  serve_scoped(stream, state, StreamScope::default(), Arc::default()).await
 }
 
+/// `guide_written` turns true once a general guide reply has been written in full to this stream.
 pub(super) async fn serve_scoped(
   stream: impl AsyncRead + AsyncWrite + Unpin,
   state: Arc<McpState>,
   scope: StreamScope,
+  guide_written: Arc<AtomicBool>,
 ) -> io::Result<()> {
   let (reader, mut writer) = tokio::io::split(stream);
   let mut stream = BufReader::new(reader);
@@ -190,7 +195,7 @@ pub(super) async fn serve_scoped(
       if response.status() == http::StatusCode::NO_CONTENT {
         None
       } else {
-        Some(response_bytes(response.into_body(), &request, MAX_RESPONSE).await)
+        Some(response_bytes(response, &request, MAX_RESPONSE).await)
       }
     };
     tokio::pin!(dispatch);
@@ -203,11 +208,11 @@ pub(super) async fn serve_scoped(
     while pending || reply.is_some() || (pipeline.queued.is_empty() && !pipeline.busy.is_empty()) {
       let frame = reply
         .take()
-        .or_else(|| (!pipeline.busy.is_empty()).then(|| Bytes::from(std::mem::take(&mut pipeline.busy))));
-      let write = timeout(
-        Duration::from_secs(180),
-        write_line(&mut writer, frame.as_deref().unwrap_or_default()),
-      );
+        .or_else(|| (!pipeline.busy.is_empty()).then(|| (Bytes::from(std::mem::take(&mut pipeline.busy)), false)));
+      let (line, is_guide) = frame
+        .as_ref()
+        .map_or((&[][..], false), |(bytes, guide)| (&bytes[..], *guide));
+      let write = timeout(Duration::from_secs(180), write_line(&mut writer, line));
       tokio::pin!(write);
       loop {
         // Only a peer that also stopped draining capacity errors can fill this *output* budget.
@@ -218,7 +223,13 @@ pub(super) async fn serve_scoped(
         }
         tokio::select! {
           biased;
-          result = &mut write, if frame.is_some() => { result??; break; }
+          result = &mut write, if frame.is_some() => {
+            result??;
+            if is_guide {
+              guide_written.store(true, Ordering::Relaxed);
+            }
+            break;
+          }
           result = &mut dispatch, if pending => { reply = result; pending = false; }
           result = pipeline.receive(&mut stream, approvals, true), if state.has_approvals() && !pipeline.closed && !stalled => result?,
         }
@@ -254,19 +265,22 @@ fn refused_response(request: &[u8]) -> Response {
   .into_response()
 }
 
-pub(super) async fn response_bytes(body: Body, request: &[u8], limit: usize) -> Bytes {
-  match to_bytes(body, limit).await {
-    Ok(bytes) => bytes,
+/// The reply's bytes, and whether they are a complete general guide.
+pub(super) async fn response_bytes(response: Response, request: &[u8], limit: usize) -> (Bytes, bool) {
+  let is_guide = response.extensions().get::<GuideReply>().is_some();
+  match to_bytes(response.into_body(), limit).await {
+    Ok(bytes) => (bytes, is_guide),
     Err(_) => {
       // Re-read the ID only on this exceptional path. Closing without a response could prompt a duplicate send.
       let id = serde_json::from_slice::<Value>(request)
         .ok()
         .and_then(|mut rpc| rpc.get_mut("id").map(Value::take));
-      json!({
+      let error = json!({
         "jsonrpc": "2.0",
         "id": id,
         "error": { "code": -32001, "message": "Response too large. The operation may have completed; check before retrying." }
-      }).to_string().into()
+      });
+      (error.to_string().into(), false)
     }
   }
 }

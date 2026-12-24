@@ -3,6 +3,8 @@ import SwiftUI
 struct AddBotView: View {
     let context: BotContext
     @State private var name: String
+    /// The last name this form filled in. Any other text in the field belongs to the user.
+    @State private var suggestion: String
     @State private var client = "dot"
     @State private var saving = false
     @FocusState private var focused: Bool
@@ -10,14 +12,21 @@ struct AddBotView: View {
 
     init(context: BotContext) {
         self.context = context
-        let names = Set(context.profiles.map { $0.name.lowercased() })
-        var suggestion = "Chief"
+        let suggestion = Self.suggestedName(for: "dot", avoiding: context.profiles.map(\.name))
+        _name = State(initialValue: suggestion)
+        _suggestion = State(initialValue: suggestion)
+    }
+
+    static func suggestedName(for client: String, avoiding existing: [String]) -> String {
+        let names = Set(existing.map { $0.lowercased() })
+        let base = client == "grok-bot" ? "Grok Bot" : "Chief"
+        var suggestion = base
         var suffix = 2
         while names.contains(suggestion.lowercased()) {
-            suggestion = "Chief \(suffix)"
+            suggestion = "\(base) \(suffix)"
             suffix += 1
         }
-        _name = State(initialValue: suggestion)
+        return suggestion
     }
 
     private var style: BotStyle {
@@ -28,15 +37,23 @@ struct AddBotView: View {
         client == "dot"
     }
 
+    private var isGrokBot: Bool {
+        client == "grok-bot"
+    }
+
     /// Leaving or cancelling this form must not let a late save redirect the window.
     private var active: Bool {
         saving && context.workspace.adding && context.settings.selectedTab == .overview
     }
 
     private var subtitle: String {
-        guard isDot else { return "Create a separate profile with its own access token and permissions." }
+        guard isDot || isGrokBot else {
+            return "Create a separate profile with its own access token and permissions."
+        }
         if context.remoteReady {
-            return "Set up a private connection through OpenAI. Your Mac stays off the public internet."
+            return isDot
+                ? "Set up a private connection through OpenAI. Your Mac stays off the public internet."
+                : "Grok Bot installs a verified connector from GitHub. You approve its computer on this Mac."
         }
         if !context.settings.appSettings.experimentalFeaturesEnabled {
             return "Next, turn on Experimental features in macOS Access, then Allow remote access in MCP Server."
@@ -54,11 +71,21 @@ struct AddBotView: View {
         context.profiles.contains { $0.name.caseInsensitiveCompare(trimmed) == .orderedSame }
     }
 
+    private var title: String {
+        if isDot { return "Connect a Dot to this Mac" }
+        return isGrokBot ? "Connect Grok Bot to this Mac" : "Add Agent"
+    }
+
+    private var connectionLabel: String {
+        if isDot { return "Private connection through OpenAI." }
+        return isGrokBot ? "Encrypted connection to Grok Bot’s computer." : "Local connection with an access token."
+    }
+
     var body: some View {
         DotJourney(
             step: isDot ? .bot : nil,
             bot: BotProfile(id: "", name: trimmed, client: client, token: nil),
-            title: isDot ? "Connect a Dot to this Mac" : "Add Agent",
+            title: title,
             subtitle: subtitle
         ) {
             DotCard(outlined: true) {
@@ -87,15 +114,25 @@ struct AddBotView: View {
                 **You’ll need** access to OpenAI Platform and a ChatGPT workspace that allows custom MCP plugins.
                 """, icon: "info.circle")
             }
+            if isGrokBot {
+                DotNote(text: """
+                **All Grok Bots on the account you pair share one computer** and this agent’s current and future \
+                permissions. For another Grok account, create a separate agent and pair it separately.
+                """, icon: "info.circle")
+            }
         } footer: {
-            Label(isDot ? "Private connection through OpenAI." : "Local connection with an access token.",
-                  systemImage: "lock")
+            Label(connectionLabel, systemImage: "lock")
                 .font(.system(size: 12.3)).foregroundStyle(style.secondary)
             Spacer()
-            DotNext(title: "Create Agent", symbol: isDot ? "arrow.right" : nil, action: create)
+            DotNext(title: "Create Agent", symbol: isDot || isGrokBot ? "arrow.right" : nil, action: create)
                 .disabled(trimmed.isEmpty || duplicate || saving || context.settings.serverStore.isStarting)
         }
         .disabled(saving)
+        .onChange(of: client) { _, client in
+            guard name == suggestion else { return }
+            suggestion = Self.suggestedName(for: client, avoiding: context.profiles.map(\.name))
+            name = suggestion
+        }
         .onExitCommand { if !saving { context.workspace.adding = false } }
         .onDisappear { saving = false }
     }
@@ -113,7 +150,7 @@ struct AddBotView: View {
     }
 
     private var picker: some View {
-        let label = isDot ? "Dot (OpenAI)" : AgentHarness(rawValue: client)?.label ?? client.capitalized
+        let label = BotClientChoices.label(for: client)
         return Menu {
             Picker("Client", selection: $client) { BotClientChoices() }.pickerStyle(.inline)
         } label: {
@@ -138,7 +175,7 @@ struct AddBotView: View {
                 let bot = try await context.create(name: trimmed, client: client, copying: nil)
                 guard active else { return }
                 context.choose(bot)
-                if bot.client == "dot" { context.beginDotSetup(for: bot) }
+                if bot.prefersConnection { context.beginRemoteSetup(for: bot) }
             } catch {
                 guard active else { return }
                 context.workspace.error = ("Couldn’t create agent", error.localizedDescription)
@@ -148,10 +185,18 @@ struct AddBotView: View {
 }
 
 struct BotClientChoices: View {
+    /// Grok Bot is a remote client; the `grok` harness is the local CLI.
+    static func label(for client: String) -> String {
+        switch client {
+        case "dot": "Dot (OpenAI)"
+        case "grok-bot": "Grok Bot"
+        case "grok": "Grok CLI"
+        default: AgentHarness(rawValue: client)?.label ?? client.capitalized
+        }
+    }
+
     var body: some View {
-        Text("Custom").tag("custom")
-        ForEach([AgentHarness.grok, .omp]) { Text($0.label).tag($0.rawValue) }
-        Text("Dot (OpenAI)").tag("dot")
+        ForEach(["custom", "grok", "omp", "dot", "grok-bot"], id: \.self) { Text(Self.label(for: $0)).tag($0) }
         ForEach(AgentHarness.allCases.filter { $0 != .grok && $0 != .omp }) { agent in
             Text(agent.label).tag(agent.rawValue)
         }

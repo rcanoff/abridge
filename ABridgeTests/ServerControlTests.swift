@@ -81,8 +81,8 @@ struct ServerControlTests {
         #expect(await mock.activeBots.isEmpty)
     }
 
-    @Test
-    func aSavedDotCanRecoverFromAServerFailureWithoutCreatingAnotherAgent() async throws {
+    @Test(arguments: ["dot", "grok-bot"])
+    func savedRemoteAgentCanRecoverFromAServerFailureWithoutCreatingAnotherAgent(client: String) async throws {
         let domain = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: domain))
         defer { defaults.removePersistentDomain(forName: domain) }
@@ -101,22 +101,24 @@ struct ServerControlTests {
         await settings.applyMCPEnabledChange(true)
         context.choose(first)
         await service.failAccessUpdate()
-        let dot = try await context.create(name: "Chief", client: "dot", copying: nil)
+        let agent = try await context.create(name: "Chief", client: client, copying: nil)
 
-        #expect(context.profiles.map(\.id) == [first.id, dot.id])
+        #expect(context.profiles.map(\.id) == [first.id, agent.id])
         #expect(context.selected?.id == first.id)
         #expect(!settings.canConfigureAgent)
-        context.choose(dot)
-        context.beginDotSetup(for: dot)
+        context.choose(agent)
+        context.beginRemoteSetup(for: agent)
         #expect(settings.selectedTab == .mcp)
-        #expect(context.returningDot?.id == dot.id)
+        #expect(context.returningAgent?.id == agent.id)
         #expect(context.activeSetup == nil)
 
         await settings.toggleServer()
-        context.continueDotSetup()
-        #expect(context.activeSetup?.botID == dot.id)
+        context.continueRemoteSetup()
+        #expect(context.settings.selectedTab == .overview)
+        #expect(context.workspace.tab == .connection)
+        #expect(context.activeSetup?.botID == (client == "dot" ? agent.id : nil))
         #expect(context.selected?.permissions.isEmpty == true)
-        #expect(context.profiles.map(\.id) == [first.id, dot.id])
+        #expect(context.profiles.map(\.id) == [first.id, agent.id])
     }
 
     @Test

@@ -19,7 +19,7 @@ struct BotMacAccess: View {
                 }
                 .scrollBounceBehavior(.basedOnSize)
                 .onAppear {
-                    if context.returningDot != nil { reader.scrollTo(BotAccessGate.experimental, anchor: .bottom) }
+                    if context.returningAgent != nil { reader.scrollTo(BotAccessGate.experimental, anchor: .bottom) }
                 }
                 .onChange(of: context.settings.appSettings.experimentalFeaturesEnabled) { _, enabled in
                     if enabled { reader.scrollTo(BotAccessGate.experimental, anchor: .bottom) }

@@ -3,60 +3,65 @@ import SwiftUI
 struct RemoteListenerRow: View {
     let settings: SettingsStore
     let bot: BotProfile
-    let pair: () -> Void
+    let pair: (Bool) -> Void
     @State private var status: RemoteStatus = .starting
 
     var body: some View {
         let available = settings.remoteGeneration != nil
-        let busy = settings.bots.pairing != nil
+        let canPair = available && status == .ready && bot.token != nil && settings.bots.pairing == nil
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("Tailcat (Grok Bot or another computer)").font(.headline)
-                    Text("Pair one computer with \(bot.name).").font(.callout).foregroundStyle(.secondary)
-                    if let blocker = settings.remoteBlocker {
-                        Text(blocker).textSelection(.enabled)
-                    } else {
-                        switch status {
-                        case .starting:
-                            Text("Starting remote access…")
-                        case .ready:
-                            Label("Listening for paired devices", systemImage: "lock.shield")
-                        case .unavailable:
-                            RemoteUnavailableLabel()
-                        }
+            if bot.isGrokBot {
+                if !canPair { listenerStatus }
+                grok.disabled(!canPair)
+            } else {
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Tailcat (Grok Bot or another computer)").font(.headline)
+                        Text("Pair one computer with \(bot.name).").font(.callout).foregroundStyle(.secondary)
+                        listenerStatus
                     }
-                    if bot.token == nil {
-                        Text("Issue a new access token for this agent before pairing.")
-                            .font(.callout).foregroundStyle(.secondary)
-                    } else if busy {
-                        Text("Another pairing is in progress. Finish or cancel it first.")
-                            .font(.callout).foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Pair Device…") { pair(false) }.disabled(!canPair)
+                }
+                Divider()
+                DisclosureGroup("Set up Grok Bot") { grok.disabled(!canPair).padding(.top, 8) }
+                DisclosureGroup("Set up another client") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("On the Mac or Linux machine running your client, install Rust, then run this "
+                            + "from the ABridge source directory:")
+                        Text("cargo install --locked --path rust/abridge_remote")
+                            .monospaced().textSelection(.enabled)
+                        Text("Choose Pair Device and run `abridge-connect pair` on that machine.")
+                        Text("""
+                        Use a separate profile name for each simultaneous connection: \
+                        `abridge-connect pair work`, then `abridge-connect stdio work`.
+                        """)
+                        .textSelection(.enabled)
                     }
+                    .font(.callout)
                 }
-                Spacer()
-                Button("Pair Device…", action: pair)
-                    .disabled(!available || status != .ready || bot.token == nil || busy)
-            }
-            Divider()
-            GrokBotSetup(bot: bot).disabled(!available || bot.token == nil)
-            DisclosureGroup("Set up another client") {
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("On the Mac or Linux machine running your client, install Rust, then run this "
-                        + "from the ABridge source directory:")
-                    Text("cargo install --locked --path rust/abridge_remote")
-                        .monospaced().textSelection(.enabled)
-                    Text("Choose Pair Device and run `abridge-connect pair` on that machine.")
-                    Text("""
-                    Use a separate profile name for each simultaneous connection: \
-                    `abridge-connect pair work`, then `abridge-connect stdio work`.
-                    """)
-                    .textSelection(.enabled)
-                }
-                .font(.callout)
             }
         }
         .task(id: settings.remoteGeneration) { await settings.watchRemoteStatus($status) }
+    }
+
+    private var grok: some View {
+        GrokBotSetup(bot: bot, pair: { pair(true) })
+    }
+
+    @ViewBuilder private var listenerStatus: some View {
+        if let blocker = settings.remoteBlocker {
+            Text(blocker).textSelection(.enabled)
+        } else {
+            switch status {
+            case .starting:
+                Text("Starting remote access…")
+            case .ready, .guideSent:
+                Label("Listening for paired devices", systemImage: "lock.shield")
+            case .unavailable:
+                RemoteUnavailableLabel()
+            }
+        }
     }
 }
 
@@ -88,13 +93,14 @@ extension SettingsStore {
     }
 
     /// Run from `.task(id: remoteGeneration)`, so a restart or a switch starts a fresh watch.
-    func watchRemoteStatus(_ status: Binding<RemoteStatus>) async {
+    func watchRemoteStatus(_ status: Binding<RemoteStatus>, for device: RemoteDevice? = nil) async {
         status.wrappedValue = .starting
         while remoteGeneration != nil, !Task.isCancelled {
-            let latest = await serverStore.remoteStatus() ?? .unavailable
+            let latest = await serverStore.remoteStatus(for: device) ?? .unavailable
             guard !Task.isCancelled else { return }
             if status.wrappedValue != latest { status.wrappedValue = latest }
-            do { try await Task.sleep(for: .seconds(latest == .starting ? 1 : 5)) } catch { return }
+            let waiting = latest == .starting || (device != nil && latest == .ready)
+            do { try await Task.sleep(for: .seconds(waiting ? 1 : 5)) } catch { return }
         }
     }
 }

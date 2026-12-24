@@ -30,6 +30,8 @@ pub enum RemoteStatus {
   Starting,
   Ready,
   Unavailable,
+  /// Ready, and the Mac wrote a full general guide on this grant. Not a receipt from the peer.
+  GuideSent,
 }
 
 struct Ready {
@@ -149,11 +151,16 @@ impl RemoteAccess {
     self.grants.is_closed()
   }
 
-  pub fn status(&self) -> RemoteStatus {
+  /// Without a peer, only the listener's own state.
+  pub fn status(&self, peer: Option<&RemotePeer>) -> RemoteStatus {
     if self.is_closed() {
       RemoteStatus::Unavailable
     } else if self.ready.borrow().is_some() {
-      RemoteStatus::Ready
+      if peer.is_some_and(|peer| admission::guide_sent(&self.grants.borrow(), peer)) {
+        RemoteStatus::GuideSent
+      } else {
+        RemoteStatus::Ready
+      }
     } else {
       RemoteStatus::Starting
     }

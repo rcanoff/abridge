@@ -81,8 +81,7 @@ struct BotIdentityForm: View {
     }
 
     private var clientPicker: some View {
-        let label = AgentHarness(rawValue: client)?.label ?? client.capitalized
-        return BotPicker(title: "Client", value: label, selection: $client) {
+        BotPicker(title: "Client", value: BotClientChoices.label(for: client), selection: $client) {
             BotClientChoices()
         }
     }

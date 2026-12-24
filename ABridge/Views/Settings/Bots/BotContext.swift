@@ -28,7 +28,7 @@ final class BotWorkspace {
     var tab = BotTab.permissions
     var adding = false
     var tunnelSetup: DotSetup?
-    var dotReturn: (id: String, issued: Date)?
+    var remoteReturn: (id: String, issued: Date)?
     var dialog: BotDialog?
     var error: (title: String, message: String)?
     var showingDiagnostics = false
@@ -132,49 +132,56 @@ struct BotContext {
     }
 
     /// Keep only the agent identity across settings changes, never a credential or a live form.
-    var returningDot: BotProfile? {
-        guard let target = workspace.dotReturn, let bot = selected,
-              bot.id == target.id, bot.issued == target.issued, canOwnTunnel(bot) else { return nil }
+    var returningAgent: BotProfile? {
+        guard let target = workspace.remoteReturn, let bot = selected,
+              bot.id == target.id, bot.issued == target.issued, canBeginRemoteSetup(bot) else { return nil }
         return bot
     }
 
-    func beginDotSetup(for bot: BotProfile) {
+    func canBeginRemoteSetup(_ bot: BotProfile) -> Bool {
+        guard canOwnTunnel(bot) else { return false }
+        if !bot.isGrokBot { return true }
+        return settings.tunnels.record(for: bot.id) == nil && !settings.tunnels.isSettingUp(bot.id)
+    }
+
+    func beginRemoteSetup(for bot: BotProfile) {
         guard let current = selected, current.id == bot.id, current.issued == bot.issued,
-              canOwnTunnel(current) else { return }
+              canBeginRemoteSetup(current) else { return }
         guard remoteReady else {
             workspace.tunnelSetup = nil
-            workspace.dotReturn = (current.id, current.issued)
+            workspace.remoteReturn = (current.id, current.issued)
             settings.selectedTab = settings.appSettings.experimentalFeaturesEnabled ? .mcp : .permissions
             return
         }
 
         choose(current, tab: .connection)
+        guard !current.isGrokBot else { return }
         // A paused, verified or failed connection has its own actions in Connections.
         let state = DotConnectionState(context: self, bot: current)
         if state == .setup || state == .ready { setUpTunnel(.connect, for: current) }
     }
 
-    func continueDotSetup() {
-        guard let bot = returningDot else {
-            workspace.dotReturn = nil
+    func continueRemoteSetup() {
+        guard let bot = returningAgent else {
+            workspace.remoteReturn = nil
             return
         }
-        beginDotSetup(for: bot)
+        beginRemoteSetup(for: bot)
     }
 
     func addBot() {
         workspace.adding = true
-        workspace.dotReturn = nil
+        workspace.remoteReturn = nil
         workspace.tunnelSetup = nil
         settings.selectedTab = .overview
     }
 
     func choose(_ bot: BotProfile, tab: BotTab? = nil) {
         workspace.adding = false
-        workspace.dotReturn = nil
+        workspace.remoteReturn = nil
         workspace.tunnelSetup = nil
         workspace.selectedID = bot.id
-        workspace.tab = tab ?? (bot.client == "dot" ? .connection : .permissions)
+        workspace.tab = tab ?? (bot.prefersConnection ? .connection : .permissions)
         settings.selectedTab = .overview
     }
 
@@ -202,8 +209,8 @@ struct BotContext {
         do {
             try await settings.saveBots(profiles + [bot])
         } catch let error as ServerOperationError {
-            // The profile was saved. Dot setup continues to MCP Server, which shows the error and retry action.
-            guard source == nil, client == "dot" else { throw error }
+            // The profile is saved. Remote setup continues in MCP Server, which offers a retry.
+            guard source == nil, bot.prefersConnection else { throw error }
         }
         record(bot, event: source == nil ? "Agent created" : "Permissions copied", detail: "")
         return bot
@@ -229,7 +236,7 @@ struct BotContext {
             workspace.error = ("Agent deleted, but the server couldn’t update access", error.message)
         }
         workspace.selectedID = remaining.indices.contains(index) ? remaining[index].id : remaining.last?.id
-        workspace.tab = selected?.client == "dot" ? .connection : .permissions
+        workspace.tab = selected?.prefersConnection == true ? .connection : .permissions
         record(bot, event: "Agent deleted", detail: "")
     }
 

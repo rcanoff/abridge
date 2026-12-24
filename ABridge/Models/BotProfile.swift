@@ -24,6 +24,14 @@ struct BotProfile: Codable, Equatable, Identifiable {
         self.permissions = permissions
     }
 
+    var isGrokBot: Bool {
+        client == "grok-bot"
+    }
+
+    var prefersConnection: Bool {
+        client == "dot" || isGrokBot
+    }
+
     var mailTools: [String: Set<String>] {
         grant(for: .mail).mailAccountTools ?? [:]
     }

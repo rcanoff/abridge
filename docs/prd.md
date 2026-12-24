@@ -366,8 +366,10 @@ Remote access is experimental and opt-in:
 
 - Each agent has at most one remote connection: a computer paired through Tailcat, or an OpenAI Tunnel for Dot. A paused connection still counts. The user disconnects it before setting up another.
 - Each computer or account needs its own agent and pairing. Grok Bots on one account share a computer, so they share one agent’s permissions. Duplicating an agent copies permissions, never its token or connection.
+- **Grok Bot** is its own client in **Add Agent**, separate from the local **Grok CLI**. The user reviews and sends a setup prompt, pastes a one-use invitation into Grok’s masked form and approves the pairing on the Mac, without using a terminal. A new agent starts with no app access.
+- **Guide sent** appears after the Mac sends the general guide on this device’s connection. It does not confirm receipt or a live connection. The user checks the result in Grok Bot before choosing permissions and can repeat the test. Upgrading the connector keeps the pairing.
 - **Allow remote access** controls both connection types. Turning it off keeps each connection and its paused state, and does not affect local clients.
-- The user confirms the intended account and compares the fingerprint for each Tailcat pairing. ABridge never replaces a connection automatically.
+- The user confirms the intended account and enters the fingerprint shown on the other computer for each Tailcat pairing. ABridge allows approval only when it matches, and never replaces a connection automatically.
 - If an agent has several connections from an earlier version, the upgrade keeps its valid Dot tunnel, or otherwise the first paired device, and removes the rest.
 
 The mail provider also connects out, to the IMAP and SMTP servers of each configured account, over TLS with certificate validation. Those connections do not make the MCP endpoint reachable from the network.

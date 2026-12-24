@@ -318,41 +318,41 @@ extension OpenAITunnelGateTests {
         await context.settings.applyRemoteAccessChange(false)
         fixture.settings.experimentalFeaturesEnabled = false
         context.choose(other)
-        context.beginDotSetup(for: other)
+        context.beginRemoteSetup(for: other)
 
         #expect(context.settings.selectedTab == .permissions)
         #expect(!fixture.settings.experimentalFeaturesEnabled)
         fixture.settings.experimentalFeaturesEnabled = true
-        context.continueDotSetup()
+        context.continueRemoteSetup()
         #expect(context.settings.selectedTab == .mcp)
         #expect(!fixture.settings.remoteAccessEnabled)
 
         await context.settings.applyRemoteAccessChange(true)
         #expect(context.activeSetup == nil)
-        context.continueDotSetup()
+        context.continueRemoteSetup()
         #expect(context.settings.selectedTab == .overview)
         #expect(context.activeSetup?.botID == other.id)
         #expect(context.selected?.permissions == other.permissions)
-        #expect(context.returningDot == nil)
+        #expect(context.returningAgent == nil)
     }
 
     @Test
     func aPausedServerKeepsTheDraftButDoesNotReopenTheOldForm() async throws {
         let context = await setupContext()
         context.choose(other)
-        context.beginDotSetup(for: other)
+        context.beginRemoteSetup(for: other)
         let initial = try #require(context.activeSetup)
         let tunnels = context.settings.tunnels
         let attempt = try tunnels.beginSetup(for: other)
         try tunnels.saveID(TunnelFixture.firstID, attempt: attempt)
         await context.settings.toggleServer()
-        context.beginDotSetup(for: other)
+        context.beginRemoteSetup(for: other)
         #expect(context.settings.selectedTab == .mcp)
         #expect(context.settings.isPaused)
         #expect(context.activeSetup == nil)
 
         await context.settings.toggleServer()
-        context.continueDotSetup()
+        context.continueRemoteSetup()
         #expect(context.activeSetup?.botID == other.id)
         #expect(context.activeSetup?.generation != initial.generation)
         #expect(tunnels.record(for: other.id)?.id == TunnelFixture.firstID)
@@ -363,14 +363,14 @@ extension OpenAITunnelGateTests {
     func aSettingsReturnCannotFollowAnUnavailableAgent(drift: Drift) async throws {
         let context = await setupContext()
         fixture.settings.remoteAccessEnabled = false
-        context.beginDotSetup(for: bot)
-        #expect(context.returningDot?.id == bot.id)
+        context.beginRemoteSetup(for: bot)
+        #expect(context.returningAgent?.id == bot.id)
         try apply(drift)
         fixture.settings.remoteAccessEnabled = true
-        context.continueDotSetup()
+        context.continueRemoteSetup()
         fixture.bots.pairing = nil
-        #expect(context.returningDot == nil)
-        context.continueDotSetup()
+        #expect(context.returningAgent == nil)
+        context.continueRemoteSetup()
         #expect(context.settings.selectedTab == .mcp)
         #expect(context.activeSetup == nil)
     }
@@ -380,10 +380,10 @@ extension OpenAITunnelGateTests {
         let context = await setupContext()
         context.choose(other)
         await context.settings.applyRemoteAccessChange(false)
-        context.beginDotSetup(for: other)
+        context.beginRemoteSetup(for: other)
         context.choose(bot)
         await context.settings.applyRemoteAccessChange(true)
-        context.continueDotSetup()
+        context.continueRemoteSetup()
         #expect(context.selected?.id == bot.id)
         #expect(context.workspace.tab == .permissions)
         #expect(context.activeSetup == nil)
@@ -392,7 +392,7 @@ extension OpenAITunnelGateTests {
             id: TunnelFixture.firstID, issued: other.issued, mode: .paused
         )
         context.choose(other)
-        context.beginDotSetup(for: other)
+        context.beginRemoteSetup(for: other)
         #expect(context.workspace.tab == .connection)
         #expect(context.activeSetup == nil)
         #expect(context.settings.tunnels.record(for: other.id)?.mode == .paused)

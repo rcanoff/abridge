@@ -70,6 +70,9 @@ actor MockServerService: ServerServing {
     private(set) var setUsageLoggingEnabledCallCount = 0
     private(set) var usageAuditEntriesResult: [UsageAuditEntry] = []
     private var pairings: [(session: PairingTestSession, onBegin: PairingTestSession.Step)] = []
+    private var statusEntered: AsyncStream<Void>.Continuation?
+    private var allowStatus: CheckedContinuation<Void, Never>?
+    private var heldPeer: RemotePeer?
 
     func refreshStatus() async -> ServerRunState {
         refreshResult
@@ -147,8 +150,26 @@ actor MockServerService: ServerServing {
         throw TunnelSetupError.unavailable
     }
 
-    func remoteStatus() -> RemoteStatus? {
-        activeRemote == nil ? nil : .ready
+    func holdStatus(for peer: RemotePeer?) -> AsyncStream<Void> {
+        heldPeer = peer
+        return AsyncStream { statusEntered = $0 }
+    }
+
+    func releaseStatus() {
+        allowStatus?.resume()
+        allowStatus = nil
+    }
+
+    func remoteStatus(peer: RemotePeer?) async -> RemoteStatus? {
+        guard activeRemote != nil else { return nil }
+        guard peer == heldPeer else { return .ready }
+        if let statusEntered {
+            statusEntered.yield(())
+            statusEntered.finish()
+            self.statusEntered = nil
+            await withCheckedContinuation { allowStatus = $0 }
+        }
+        return peer == nil ? .ready : .guideSent
     }
 
     func beginRemotePairing() async throws -> any RemotePairingProtocol {

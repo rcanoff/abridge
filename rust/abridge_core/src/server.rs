@@ -551,9 +551,10 @@ impl ServerHandle {
     Ok(())
   }
 
-  pub fn remote_status(&self) -> Option<RemoteStatus> {
+  /// `GuideSent` records a completed write for this peer's current grant, not remote receipt.
+  pub fn remote_status(&self, peer: Option<RemotePeer>) -> Option<RemoteStatus> {
     let inner = self.inner.lock().ok()?;
-    inner.remote.as_ref().map(RemoteAccess::status)
+    inner.remote.as_ref().map(|remote| remote.status(peer.as_ref()))
   }
 
   pub fn begin_remote_pairing(&self) -> Result<Arc<RemotePairing>, CoreError> {

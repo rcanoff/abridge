@@ -134,8 +134,8 @@ actor ServerService: ServerServing {
         return try handle.openTunnel(botId: botID)
     }
 
-    func remoteStatus() -> RemoteStatus? {
-        remoteSetupFailed ? .unavailable : handle?.remoteStatus()
+    func remoteStatus(peer: RemotePeer?) -> RemoteStatus? {
+        remoteSetupFailed ? .unavailable : handle?.remoteStatus(peer: peer)
     }
 
     func beginRemotePairing() throws -> any RemotePairingProtocol {
