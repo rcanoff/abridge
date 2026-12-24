@@ -227,6 +227,62 @@ async fn full_paired_queue_still_reads_cancel_and_fin_and_rejects_only_excess_ca
 }
 
 #[tokio::test]
+async fn continuously_refilled_busy_replies_never_starve_an_already_accepted_call() {
+  let (tx, mut prompts) = mpsc::unbounded_channel();
+  let owner = Arc::new(Owner {
+    prompts: tx,
+    mutations: AtomicUsize::new(0),
+  });
+  let (client, server) = duplex(16);
+  let mut client = BufReader::new(client);
+  let serving = tokio::spawn(transport::serve(server, paired(owner.clone())));
+  let ping = |id| format!(r#"{{"jsonrpc":"2.0","method":"ping","id":{id}}}"#);
+  timeout(Duration::from_secs(5), async {
+    // Block a long response so the 32 accepted frames and a backlog of errors coexist.
+    write_line(client.get_mut(), br#"{"jsonrpc":"2.0","method":"tools/list","id":1}"#)
+      .await
+      .unwrap();
+    write_line(client.get_mut(), request(2).as_bytes()).await.unwrap();
+    for id in 3..=39 {
+      write_line(client.get_mut(), ping(id).as_bytes()).await.unwrap();
+    }
+    let mut bytes = Vec::new();
+    assert!(read_line(&mut client, &mut bytes, MAX_RESPONSE).await.unwrap());
+    assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap()["id"], 1);
+    // The following prompt must arrive even before the first busy reply fits in the socket.
+    let ticket = prompts.recv().await.unwrap();
+    let mut seen = std::collections::BTreeSet::new();
+    for id in 40..=45 {
+      write_line(client.get_mut(), ping(id).as_bytes()).await.unwrap();
+      assert!(read_line(&mut client, &mut bytes, MAX_RESPONSE).await.unwrap());
+      let rpc: Value = serde_json::from_slice(&bytes).unwrap();
+      assert_eq!(rpc["error"]["code"], -32003);
+      assert!(seen.insert(rpc["id"].as_u64().unwrap()));
+    }
+    assert!(ticket.is_pending());
+    ticket.decide(false);
+    while seen.len() < 44 {
+      assert!(read_line(&mut client, &mut bytes, MAX_RESPONSE).await.unwrap());
+      let rpc: Value = serde_json::from_slice(&bytes).unwrap();
+      let id = rpc["id"].as_u64().unwrap();
+      assert!(seen.insert(id));
+      match id {
+        2 => assert!(rpc.to_string().contains("approval_denied")),
+        3..=33 => assert!(rpc["result"].is_object()),
+        34..=45 => assert!(rpc["result"].is_object() || rpc["error"]["code"] == -32003),
+        _ => panic!("unexpected reply"),
+      }
+    }
+    assert_eq!(seen, (2..=45).collect());
+    drop(client);
+    serving.await.unwrap().unwrap();
+  })
+  .await
+  .unwrap();
+  assert_eq!(owner.mutations.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
 async fn stalled_capacity_reply_cannot_mask_cancellation_or_corrupt_the_next_response() {
   let (tx, mut prompts) = mpsc::unbounded_channel();
   let owner = Arc::new(Owner {

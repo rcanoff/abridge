@@ -138,7 +138,9 @@ pub(super) async fn serve(stream: impl AsyncRead + AsyncWrite + Unpin, state: Ar
     let mut reply = None;
     // A capacity error can be sent while the Mac owner is deciding. Pin each complete write
     // across incoming frames so a short write can never corrupt or duplicate a reply.
-    while pending || reply.is_some() || !pipeline.busy.is_empty() {
+    // Carry excess replies into the next dispatch. Waiting for the busy backlog to empty
+    // would let a continuously refilling client starve calls we have already accepted.
+    while pending || reply.is_some() || (pipeline.queued.is_empty() && !pipeline.busy.is_empty()) {
       let frame = reply
         .take()
         .or_else(|| (!pipeline.busy.is_empty()).then(|| Bytes::from(std::mem::take(&mut pipeline.busy))));
