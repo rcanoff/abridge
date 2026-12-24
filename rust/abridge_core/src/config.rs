@@ -101,7 +101,7 @@ pub fn validate_config(config: &ServerConfig) -> Result<(), CoreError> {
   for bot in &config.bots {
     if bot.bot_id.trim().is_empty() || !ids.insert(&bot.bot_id) {
       return Err(CoreError::InvalidConfig {
-        message: "bot identifiers must be nonempty and unique".into(),
+        message: "agent identifiers must be nonempty and unique".into(),
       });
     }
     if bot.bearer_token.trim().is_empty() {
@@ -111,7 +111,7 @@ pub fn validate_config(config: &ServerConfig) -> Result<(), CoreError> {
     }
     if bot.bearer_token.chars().any(char::is_whitespace) || !tokens.insert(&bot.bearer_token) {
       return Err(CoreError::InvalidConfig {
-        message: "bot bearer tokens must be unique and contain no whitespace".into(),
+        message: "agent bearer tokens must be unique and contain no whitespace".into(),
       });
     }
   }

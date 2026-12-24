@@ -38,7 +38,7 @@ struct BotPermissions: View {
                 }
             }
             .background(style.card).clipShape(.rect(cornerRadius: 14, style: .circular))
-            Text("Select an app to choose its tools. Turning it off keeps this bot’s choices.")
+            Text("Select an app to choose its tools. Turning it off keeps this agent’s choices.")
                 .font(.system(size: 12.3)).tracking(-0.06).foregroundStyle(style.secondary)
                 .padding(.horizontal, 9).padding(.top, 10)
         }
@@ -60,13 +60,13 @@ struct BotPermissions: View {
         HStack(spacing: 10) {
             if bot.token == nil {
                 Image(systemName: "nosign")
-                Text("Access revoked. Your choices are saved, but this bot can’t connect.")
+                Text("Access revoked. Your choices are saved, but this agent can’t connect.")
                 Spacer()
                 Button("Issue token…") { context.workspace.dialog = .confirm(.issue) }
             } else {
                 Image(systemName: "server.rack")
                 Text(server.lastError ?? (context.settings.isPaused
-                        ? "The server is paused for all bots." : "Start the server to connect your bots."))
+                        ? "The server is paused for all agents." : "Start the server to connect your agents."))
                 Spacer()
                 Button(context.settings.serverActionTitle) { context.resume() }.disabled(server.isStarting)
             }

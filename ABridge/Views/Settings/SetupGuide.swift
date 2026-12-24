@@ -40,11 +40,11 @@ struct SetupGuide: View {
                     .scrollBounceBehavior(.basedOnSize)
                 } else {
                     ContentUnavailableView {
-                        Label("Add your first bot", systemImage: "person.badge.key")
+                        Label("Add your first agent", systemImage: "person.badge.key")
                     } description: {
-                        Text(settings.bots.loadError ?? "Choose a name, then select the apps this bot can use.")
+                        Text(settings.bots.loadError ?? "Choose a name, then select the apps this agent can use.")
                     } actions: {
-                        Button("Add bot", action: context.addBot)
+                        Button("Add Agent", action: context.addBot)
                             .buttonStyle(BotButtonStyle(primary: true)).disabled(settings.bots.loadError != nil)
                     }
                 }
@@ -105,7 +105,7 @@ struct SetupGuide: View {
                 )
                 Divider()
                 Label(
-                    context.selected == nil ? "No apps are shared yet." : "Review your bot’s access next.",
+                    context.selected == nil ? "No apps are shared yet." : "Review your agent’s access next.",
                     systemImage: "lock.shield"
                 )
             }

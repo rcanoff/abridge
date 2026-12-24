@@ -9,7 +9,7 @@ struct MailAccountFailure: Error, Equatable {
         title: "Couldn't save to the Keychain.", detail: "Check that your login Keychain is unlocked."
     )
     static let botAccess = MailAccountFailure(
-        title: "Couldn't clear bot access. The account is unchanged and the MCP server is off."
+        title: "Couldn't clear agent access. The account is unchanged and the MCP server is off."
     )
 
     init(title: String, detail: String? = nil) {

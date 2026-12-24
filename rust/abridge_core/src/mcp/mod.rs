@@ -287,7 +287,7 @@ fn handle_tools_call(
     return tool_error_response(
       id,
       "capability_disabled",
-      "tool not enabled for this bot; nothing was changed or sent",
+      "tool not enabled for this agent; nothing was changed or sent",
     );
   }
 
@@ -309,7 +309,7 @@ fn handle_tools_call(
     return tool_error_response(
       id,
       "capability_disabled",
-      "these arguments require additional bot access; nothing was changed or sent",
+      "these arguments require additional agent access; nothing was changed or sent",
     );
   }
 

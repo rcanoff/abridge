@@ -100,7 +100,7 @@ struct MailAccountForm: View {
                 .font(.system(size: 12)).foregroundStyle(style.secondary).lineSpacing(2).tint(style.link)
                 .frame(minHeight: 17).help(draft.preset.passwordHelp).accessibilityHint(draft.preset.passwordHelp)
             if changesConnection {
-                Text("Enter a fresh password. Saving these connection changes removes this account from every bot.")
+                Text("Enter a fresh password. Saving these connection changes removes this account from every agent.")
                     .font(.system(size: 12)).foregroundStyle(style.orange)
             }
         }

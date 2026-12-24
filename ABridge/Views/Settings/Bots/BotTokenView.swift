@@ -25,19 +25,19 @@ struct BotTokenView: View {
                 if let token = bot.token {
                     VStack(alignment: .leading, spacing: 3) {
                         Text(bot.name).fontWeight(.semibold)
-                        Text("Issued \(BotTime.ago(bot.issued).lowercased()) · Only this bot can use this token.")
+                        Text("Issued \(BotTime.ago(bot.issued).lowercased())")
                             .font(.system(size: 12.6)).foregroundStyle(style.secondary)
                         tokenLine(token).padding(.top, 11).padding(.bottom, 5)
-                        Text("Treat this token like a password. It grants the permissions you selected for this bot.")
+                        Text("Keep this token private. Clients using it share this agent’s permissions.")
                             .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                     }
                     .padding(17)
                     row("Regenerate token", "Disconnect clients using this token.", "Regenerate…", .regenerate)
-                    row("Revoke access", "Disconnect this bot without affecting other bots.", "Revoke…", .revoke)
+                    row("Revoke access", "Disconnect this agent without affecting other agents.", "Revoke…", .revoke)
                 } else {
                     VStack(alignment: .leading, spacing: 4) {
                         Text("Access revoked").fontWeight(.semibold).foregroundStyle(style.red)
-                        Text("The previous token is invalid. The bot’s permissions are saved.")
+                        Text("The previous token is invalid. The agent’s permissions are saved.")
                             .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                     }
                     .padding(17)

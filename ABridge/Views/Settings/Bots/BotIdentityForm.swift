@@ -36,7 +36,7 @@ struct BotIdentityForm: View {
             HStack(spacing: 10) {
                 BotAvatar(bot: source, size: 41)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(rename ? "Rename bot" : "Duplicate bot")
+                    Text(rename ? "Rename agent" : "Duplicate agent")
                         .font(.system(size: 17, weight: .semibold))
                     Text(rename ? "Changing the name keeps the same token." : "Copy choices, not credentials.")
                         .font(.system(size: 12.5)).foregroundStyle(style.secondary)
@@ -45,10 +45,10 @@ struct BotIdentityForm: View {
             .padding(.horizontal, 23).padding(.top, 21).padding(.bottom, 17)
             VStack(alignment: .leading, spacing: 14) {
                 VStack(alignment: .leading, spacing: 6) {
-                    Text("Bot name").font(.system(size: 12.7, weight: .semibold))
+                    Text("Agent name").font(.system(size: 12.7, weight: .semibold))
                     TextField("e.g. Work assistant", text: $name)
                         .textFieldStyle(.plain).focused($enteringName).font(.system(size: 14))
-                        .accessibilityLabel("Bot name")
+                        .accessibilityLabel("Agent name")
                         .padding(.horizontal, 12).frame(height: 37)
                         .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(style.border) }
                         .overlay {
@@ -60,7 +60,7 @@ struct BotIdentityForm: View {
                         .onChange(of: name) { _, value in if value.count > 48 { name = String(value.prefix(48)) } }
                 }
                 if !rename { clientPicker }
-                if duplicate { Text("There’s already a bot with that name.").foregroundStyle(style.red) }
+                if duplicate { Text("There’s already an agent with that name.").foregroundStyle(style.red) }
                 if !rename {
                     HStack(alignment: .top, spacing: 10) {
                         Image(systemName: "info.circle").font(.system(size: 15))
@@ -91,7 +91,7 @@ struct BotIdentityForm: View {
         if rename {
             var bot = source
             bot.name = trimmed
-            try await context.save(bot, event: "Bot renamed")
+            try await context.save(bot, event: "Agent renamed")
         } else {
             try await context.create(name: trimmed, client: client, copying: source)
         }
@@ -115,15 +115,15 @@ struct BotConfirmation: View {
         case .clear:
             Labels(
                 title: "Clear permissions for",
-                message: "This removes every app, tool and data selection from this bot. Its token stays active.",
+                message: "This removes every app, tool and data selection from this agent. Its token stays active.",
                 button: "Clear permissions",
                 event: "All permissions cleared"
             )
         case .regenerate:
             Labels(
                 title: "Regenerate token for",
-                message: "The old token will stop working immediately. Update the bot with its new token. "
-                    + "Other bots won’t be affected.",
+                message: "The old token will stop working immediately. Update your client with the new token. "
+                    + "Other agents won’t be affected.",
                 button: "Regenerate",
                 event: "Token regenerated"
             )
@@ -131,15 +131,15 @@ struct BotConfirmation: View {
             Labels(
                 title: "Revoke access for",
                 message: "This token will stop working immediately. Permissions and history will be saved. "
-                    + "Other bots won’t be affected.",
+                    + "Other agents won’t be affected.",
                 button: "Revoke access",
                 event: "Access revoked"
             )
         case .issue:
             Labels(
                 title: "Restore access for",
-                message: "A new token will restore this bot’s saved permissions. The old token will stay invalid. "
-                    + "Other bots won’t be affected.",
+                message: "A new token will restore this agent’s saved permissions. The old token will stay invalid. "
+                    + "Other agents won’t be affected.",
                 button: "Issue token",
                 event: "New token issued"
             )
@@ -150,7 +150,7 @@ struct BotConfirmation: View {
         guard action == .regenerate || action == .revoke else { return labels.message }
         var message = labels.message
         if context.settings.remoteDevices.contains(where: { $0.botID == bot.id }) {
-            message += " Remote devices paired to this bot will need to pair again."
+            message += " Remote devices paired to this agent will need to pair again."
         }
         if context.settings.tunnels.record(for: bot.id) != nil {
             message += " Its OpenAI tunnel will disconnect and the saved OpenAI key will be removed."

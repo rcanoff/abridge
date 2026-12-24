@@ -216,7 +216,7 @@ It is a native IMAP and SMTP client. It does not use the Mail app, and it needs 
 - Connections to mail servers use TLS with certificate validation. There is no plaintext option.
 - Remote content in a message is not fetched. The one exception is opt-in per call: a PDF export may load the message's `https` images.
 - Message content is untrusted: every mail tool says so, and it is never treated as instructions.
-- A new account starts private. Each bot can have different tools on each account, including separate choices for creating drafts and sending mail.
+- A new account starts private. Each agent can have different tools on each account, including separate choices for creating drafts and sending mail.
 - Reading never marks mail read.
 - Removing an account erases its cache and its Keychain items and leaves the server untouched.
 
@@ -316,7 +316,7 @@ Its responsibilities include:
 | **Overview** | Live server controls, recent authenticated agents, app access and permission repair. New users can start the server, choose apps, connect an agent and verify a new handshake. |
 | **Permissions** | Per-app tools, read-only or full access during setup, pause and restore, Apple grants, and calendar and reminder list scope |
 | **Experimental** | Opt in to Messages and Notes during setup or later. Upgrading pauses existing access until you opt in. |
-| **Mail Accounts** | Connect iCloud, Gmail or custom IMAP/SMTP; edit identity, servers and credentials; check sync status; review per-bot access; remove accounts |
+| **Mail Accounts** | Connect iCloud, Gmail or custom IMAP/SMTP; edit identity, servers and credentials; check sync status; review per-agent access; remove accounts |
 | **Activity** | Recent events, success and failure filters, recovery links, recording, copy and clear |
 | **MCP Server** | Server on/off, pause, port, active endpoint, access key, restart and agent setup |
 | **General** | Launch at login, icon mode, update preferences and checks, access key storage and About |

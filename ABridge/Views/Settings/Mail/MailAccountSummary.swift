@@ -46,11 +46,11 @@ struct MailAccountSummary: View {
 
     private var access: String {
         if review.changesConnection {
-            return "Changing server or sign-in settings removes this account from every bot. "
-                + "Grant access again inside each bot."
+            return "Changing server or sign-in settings removes this account from every agent. "
+                + "Grant access again in each agent’s Permissions → Mail."
         }
-        if editing { return "These changes keep this account’s existing bot permissions." }
-        return "No bot will have access until you choose this address in its Mail permissions."
+        if editing { return "These changes keep this account’s existing agent permissions." }
+        return "No agent will have access until you choose this address in its Mail permissions."
     }
 
     private func heading(_ title: String) -> some View {

@@ -63,7 +63,8 @@ struct MCPSettingsView: View {
                         .disabled(!setupAvailable)
                 }
             } footer: {
-                Text("Set up local agents from each bot’s Access token tab. Restarting keeps bot access and activity.")
+                Text("Set up local connections in each agent’s Access token tab. "
+                    + "Restarting keeps agent access and activity.")
             }
             if settingsStore.appSettings.experimentalFeaturesEnabled {
                 RemoteAccessSection(settings: settingsStore)

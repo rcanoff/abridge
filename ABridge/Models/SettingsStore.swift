@@ -14,7 +14,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     }
 
     var title: String {
-        rawValue
+        self == .overview ? String(localized: "Agents") : rawValue
     }
 }
 
@@ -124,7 +124,7 @@ final class SettingsStore {
         do {
             try BearerTokenMigrator.migrate(from: source, to: destination)
         } catch {
-            tokenStorageError = "Couldn’t move the saved bots. Check credential storage and try again."
+            tokenStorageError = "Couldn’t move the saved agents. Check credential storage and try again."
             return
         }
         appSettings.useKeychainForAPIKey = useKeychain

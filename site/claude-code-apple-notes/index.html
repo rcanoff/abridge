@@ -28,20 +28,20 @@
     <p>ABridge lets Claude Code find notes and read them as Markdown, including tables, checklists, and links to attachments. Start with reading and search so your notes stay unchanged.</p>
 
     <h2>1. Enable the local MCP server</h2>
-    <p>On an Apple silicon Mac running macOS 27 or later, <a href="../#setup">install ABridge</a>. Choose <b>Start server</b>, then <b>Add bot</b>. Name the bot, choose Claude Code, and leave ABridge running.</p>
+    <p>On an Apple silicon Mac running macOS 27 or later, <a href="../#setup">install ABridge</a>. Choose <b>Start server</b>, then <b>Add Agent</b>. Name the agent, choose Claude Code, and leave ABridge running.</p>
     <h2>2. Allow reading, not editing</h2>
-    <p>In <b>macOS Access</b>, turn on <b>Experimental features</b>. Grant ABridge Full Disk Access in System Settings and reopen it if prompted. This is a broad macOS permission, not access to a single folder. It doesn’t grant any bot access to Notes.</p>
+    <p>In <b>macOS Access</b>, turn on <b>Experimental features</b>. Click <b>Choose…</b> next to <b>Notes folder</b> and confirm the folder. This lets ABridge read Notes, but doesn’t give any agent access.</p>
     <picture data-title="macOS Access">
       <source media="(prefers-color-scheme: dark)" srcset="../assets/mac-access-dark.webp">
-      <img src="../assets/mac-access.webp" loading="lazy" width="1568" height="1259" alt="macOS Access lists Full Disk Access and Notes Automation as separate permissions for ABridge">
+      <img src="../assets/mac-access.webp" loading="lazy" width="964" height="774" alt="macOS Access lists the Notes folder and Notes Automation as separate permissions for ABridge">
     </picture>
-    <p>Select your Claude Code bot and open <b>Permissions → Notes</b>. Choose <b>Read-only</b> and save. You don’t need Automation unless you want this bot to change notes.</p>
+    <p>Select your Claude Code agent and open <b>Permissions → Notes</b>. Choose <b>Read-only</b> and save. You don’t need Automation unless you want this agent to change notes.</p>
     <h2>3. Add ABridge to Claude Code</h2>
-    <p>Under the bot’s <b>Access token</b> tab, choose <b>Connect agent… → Claude Code</b>. Copy the command and run it in Terminal. It adds <code>abridge</code> for all projects and includes this bot’s private token. Don’t paste it into chat or a shared file.</p>
+    <p>Under the agent’s <b>Access token</b> tab, choose <b>Connect agent… → Claude Code</b>. Copy the command and run it in Terminal. It adds <code>abridge</code> for all projects and includes this agent’s private token. Don’t paste it into chat or a shared file.</p>
     <p>In Claude Code, run <code>/mcp</code> to check that ABridge is connected. Try a topic you know is in Notes:</p>
     <blockquote>Find my notes about the kitchen renovation. Which countertop sizes did I write down? Include the note titles.</blockquote>
     <h2>What about scans and attachments?</h2>
-    <p>Search includes text saved with attachments. If a scan has no saved text, give the same bot <b>Vision → Recognize text</b> and ask Claude Code to read the scan. Make sure the note and its files have downloaded to the Mac.</p>
+    <p>Search includes text saved with attachments. If a scan has no saved text, give the same agent <b>Vision → Recognize text</b> and ask Claude Code to read the scan. Make sure the note and its files have downloaded to the Mac.</p>
     <p>The connection to ABridge is local. Claude Code may send the notes it reads to its model provider. <a href="../#faq">See how permissions work</a>.</p>
   </main>
 </body>

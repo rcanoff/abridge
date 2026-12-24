@@ -5,14 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>ABridge — Apple MCP server for macOS | Claude Code &amp; Codex</title>
-  <meta name="description" content="Connect Claude Code, Codex and other agents to Apple apps with a local MCP server. Give each bot its own token, tools, calendars, reminder lists and mail accounts.">
+  <meta name="description" content="Connect Claude Code, Codex and other agents to Apple apps with a local MCP server. Give each agent its own token, tools, calendars, reminder lists and mail accounts.">
   <meta name="google-site-verification" content="NJXvpuVpmWaTDbka51msgRPQGi_gmP-KipvgF6bsCfQ" />
   <link rel="canonical" href="https://rcanoff.github.io/abridge/">
   <link rel="sitemap" type="application/xml" href="sitemap.xml">
   <link rel="icon" href="assets/app-icon.png">
   <meta property="og:type" content="website">
   <meta property="og:title" content="ABridge — Your Mac, one prompt away.">
-  <meta property="og:description" content="One local MCP server for your Apple apps. Give each bot its own token and choose exactly what it can read or change.">
+  <meta property="og:description" content="One local MCP server for your Apple apps. Give each agent its own token and choose exactly what it can read or change.">
   <meta property="og:url" content="https://rcanoff.github.io/abridge/">
   <meta property="og:image" content="https://rcanoff.github.io/abridge/assets/share.jpg">
   <meta property="og:image:alt" content="ABridge, an Apple MCP server for macOS, above an illustration of the Golden Gate Bridge.">
@@ -29,7 +29,7 @@
     "name": "ABridge",
     "url": "https://rcanoff.github.io/abridge/",
     "image": "https://rcanoff.github.io/abridge/assets/app-icon.png",
-    "description": "A local MCP server for Apple apps and email with separate access tokens and permissions for each bot.",
+    "description": "A local MCP server for Apple apps and email with separate access tokens and permissions for each agent.",
     "operatingSystem": "macOS 27 or later",
     "processorRequirements": "Apple silicon",
     "applicationCategory": "UtilitiesApplication",
@@ -60,7 +60,7 @@
       <nav id="navigation" aria-label="Main">
         <a href="#examples">Examples</a>
         <a href="#apps">Apps</a>
-        <a href="#privacy">Bots</a>
+        <a href="#privacy">Agents</a>
         <a href="#setup">Setup</a>
         <a href="#faq">FAQ</a>
       </nav>
@@ -104,7 +104,7 @@
     <section class="wrap split" id="examples" aria-labelledby="examples-title">
       <div>
         <h2 id="examples-title">One question, <em>several apps.</em></h2>
-        <p>Your agent can search across the apps you’ve shared with its bot in a single call, then open the matches it needs.</p>
+        <p>Your agent can search across the apps you’ve shared with it in a single call, then open the matches it needs.</p>
         <fieldset class="scenarios">
           <legend class="sr-only">Choose an example</legend>
           <label>
@@ -156,7 +156,7 @@
     </section>
     <section class="wrap agents" aria-labelledby="agents-title">
       <h2 id="agents-title">Connect <em>your agents.</em></h2>
-      <p>Create a bot for each connection. Pick a built-in setup or <a class="text-link" href="https://github.com/rcanoff/abridge#any-other-client">use another local HTTP MCP client ↗</a></p>
+      <p>Give each client its own agent profile. Pick a built-in setup or <a class="text-link" href="https://github.com/rcanoff/abridge#any-other-client">use another local HTTP MCP client ↗</a></p>
       <ul>
         <li><img src="assets/agents/ClaudeCode.webp" alt="">Claude Code</li>
         <li><img src="assets/agents/Codex.webp" alt="">Codex</li>
@@ -196,12 +196,12 @@
         <div>
           <img src="assets/calendar.webp" alt="">
           <h3>Calendar</h3>
-          <p>Share just your work calendar with one bot and let another schedule family events.</p>
+          <p>Share just your work calendar with one agent and let another schedule family events.</p>
         </div>
         <div>
           <img src="assets/mail.webp" alt="">
           <h3>Mail</h3>
-          <p>Connect iCloud, Gmail, or another IMAP account once. Let one bot search work email and another draft replies without sending.</p>
+          <p>Connect iCloud, Gmail, or another IMAP account once. Let one agent search work email and another draft replies without sending.</p>
         </div>
         <div>
           <img src="assets/app-icon.png" alt="">
@@ -212,10 +212,10 @@
     </section>
 
     <section class="wrap privacy" id="privacy" aria-labelledby="privacy-title">
-      <h2 id="privacy-title">Each bot, <em>its own permissions.</em></h2>
+      <h2 id="privacy-title">Each agent, <em>its own permissions.</em></h2>
       <p>Give each agent its own token. Grok Bot can add items to the Shopping list, but it can’t read them. OMP can read work email, but it can’t send it.</p>
-      <p>Try <b>Test access</b>, or switch bots and change a permission. This demo uses sample data and never connects to your Mac or email provider.</p>
-      <iframe id="settings-demo" title="Try ABridge bot permissions with sample data" src="demo.html" sandbox="allow-scripts" loading="lazy"></iframe>
+      <p>Try <b>Test access</b>, or switch agents and change a permission. This demo uses sample data and never connects to your Mac or email provider.</p>
+      <iframe id="settings-demo" title="Try ABridge agent permissions with sample data" src="demo.html" sandbox="allow-scripts" loading="lazy"></iframe>
       <noscript>Enable JavaScript for the interactive demo, or <a class="text-link" href="#setup">browse the settings screenshots</a>.</noscript>
     </section>
 
@@ -232,48 +232,48 @@
             <span role="status"></span>
           </div>
           <ol class="steps">
-            <li><h3>Set up ABridge</h3>Choose <b>Start server</b>. In <b>macOS Access</b>, allow the apps you want to use. Add email addresses in <b>Mail Accounts</b>. Neither step gives a bot access.</li>
-            <li><h3>Create a bot</h3>Choose <b>Add bot</b>, name it, and select a client. Under <b>Permissions</b>, choose tools, lists, and calendars. Open <b>Mail</b> to set access per address. Check your choices with <b>Test access</b>.</li>
-            <li><h3>Connect your agent</h3>Open <b>Access token → Connect agent…</b> and follow the instructions for your client. Keep the token private. Reconnect your agent and check the bot’s <b>Activity</b> tab.</li>
+            <li><h3>Set up ABridge</h3>Choose <b>Start server</b>. In <b>macOS Access</b>, allow the apps you want to use. Add email addresses in <b>Mail Accounts</b>. Neither step gives an agent access.</li>
+            <li><h3>Create an agent</h3>Choose <b>Add Agent</b>, name it, and select a client. Under <b>Permissions</b>, choose tools, lists, and calendars. Open <b>Mail</b> to set access per address. Check your choices with <b>Test access</b>.</li>
+            <li><h3>Connect your client</h3>Open <b>Access token → Connect agent…</b> and follow the instructions for your client. Keep the token private. Reconnect your client and check the agent’s <b>Activity</b> tab.</li>
           </ol>
         </div>
         <fieldset class="screens">
           <legend class="sr-only">Preview ABridge settings</legend>
           <div class="switch">
-            <label><input type="radio" name="settings" checked aria-controls="bots-screen">Bots</label>
+            <label><input type="radio" name="settings" checked aria-controls="bots-screen">Agents</label>
             <label><input type="radio" name="settings" aria-controls="token-screen">Token</label>
             <label><input type="radio" name="settings" aria-controls="accounts-screen">Accounts</label>
             <label><input type="radio" name="settings" aria-controls="servers-screen">Servers</label>
             <label><input type="radio" name="settings" aria-controls="tools-screen">Mail tools</label>
           </div>
           <a href="assets/bots.webp" id="bots-screen">
-            <picture data-title="Bot permissions">
+            <picture data-title="Agent permissions">
               <source media="(prefers-color-scheme: dark)" srcset="assets/bots-dark.webp">
-              <img loading="lazy" src="assets/bots.webp" width="1568" height="1259" alt="Grok Bot can create reminders only on the Shopping list">
+              <img loading="lazy" src="assets/bots.webp" width="964" height="774" alt="Grok Bot can create reminders only on the Shopping list">
             </picture>
           </a>
           <a href="assets/token.webp" id="token-screen">
             <picture data-title="Access token">
               <source media="(prefers-color-scheme: dark)" srcset="assets/token-dark.webp">
-              <img loading="lazy" src="assets/token.webp" width="1568" height="1259" alt="Connect an agent, regenerate its token, or revoke only Grok Bot’s access">
+              <img loading="lazy" src="assets/token.webp" width="964" height="774" alt="Connect an agent, regenerate its token, or revoke only Grok Bot’s access">
             </picture>
           </a>
           <a href="assets/mail-accounts.webp" id="accounts-screen">
             <picture data-title="Mail Accounts">
               <source media="(prefers-color-scheme: dark)" srcset="assets/mail-accounts-dark.webp">
-              <img loading="lazy" src="assets/mail-accounts.webp" width="1568" height="1259" alt="Mail Accounts shows Work shared with OMP and Personal not shared with any bot">
+              <img loading="lazy" src="assets/mail-accounts.webp" width="964" height="774" alt="Mail Accounts shows Work shared with OMP and Personal not shared with any agent">
             </picture>
           </a>
           <a href="assets/mail-config.webp" id="servers-screen">
             <picture data-title="Mail setup">
               <source media="(prefers-color-scheme: dark)" srcset="assets/mail-config-dark.webp">
-              <img loading="lazy" src="assets/mail-config.webp" width="1568" height="1259" alt="Mail setup with sender identity, aliases, IMAP and SMTP hosts, ports, and security options">
+              <img loading="lazy" src="assets/mail-config.webp" width="964" height="774" alt="Mail setup with sender identity, aliases, IMAP and SMTP hosts, ports, and security options">
             </picture>
           </a>
           <a href="assets/mail-tools.webp" id="tools-screen">
             <picture data-title="Mail permissions">
               <source media="(prefers-color-scheme: dark)" srcset="assets/mail-tools-dark.webp">
-              <img loading="lazy" src="assets/mail-tools.webp" width="1568" height="1259" alt="OMP’s Mail permissions allow reading Work mail but block sending and all Personal mail">
+              <img loading="lazy" src="assets/mail-tools.webp" width="964" height="774" alt="OMP’s Mail permissions allow reading Work mail but block sending and all Personal mail">
             </picture>
           </a>
         </fieldset>
@@ -293,23 +293,23 @@
         </details>
         <details>
           <summary>Can I disconnect just one agent?</summary>
-          <p>Yes. Give each agent its own bot. Under <b>Access token</b>, choose <b>Revoke access</b> to disconnect that bot or <b>Regenerate token</b> to replace its key. Renaming a bot keeps its key. Duplicating it copies permissions but creates a different key.</p>
-          <p>To remove the bot and its permissions permanently, choose <b>Bot actions (…)</b> → <b>Delete bot…</b>. All clients using that bot’s token lose access immediately.</p>
-          <p>Upgrading from a shared key? Your existing clients use the <b>Default</b> bot until you reconnect them with separate tokens.</p>
+          <p>Yes. Give each client its own agent profile. Under <b>Access token</b>, choose <b>Revoke access</b> to disconnect that agent or <b>Regenerate token</b> to replace its key. Renaming an agent keeps its key. Duplicating it copies permissions but creates a different key.</p>
+          <p>To remove the agent and its permissions permanently, choose <b>Agent actions (…)</b> → <b>Delete agent…</b>. All clients using that agent’s token lose access immediately.</p>
+          <p>Upgrading from a shared key? Your existing clients use the <b>Default</b> agent until you reconnect them with separate tokens.</p>
         </details>
         <details>
-          <summary>Does adding a mailbox give every bot access?</summary>
-          <p>No. In <b>Mail Accounts</b>, choose iCloud or Gmail with an app password, or enter your IMAP and SMTP settings. ABridge checks both servers without sending mail. Review the settings and save. No bot can use that address until you share it.</p>
-          <p>Open a bot’s <b>Permissions → Mail</b> and choose <b>No access</b>, <b>Read-only</b>, <b>Full access</b>, or <b>Custom</b> for each address. Changing servers or sign-in settings clears that mailbox’s grants.</p>
+          <summary>Does adding a mailbox give every agent access?</summary>
+          <p>No. In <b>Mail Accounts</b>, choose iCloud or Gmail with an app password, or enter your IMAP and SMTP settings. ABridge checks both servers without sending mail. Review the settings and save. No agent can use that address until you share it.</p>
+          <p>Open an agent’s <b>Permissions → Mail</b> and choose <b>No access</b>, <b>Read-only</b>, <b>Full access</b>, or <b>Custom</b> for each address. Changing servers or sign-in settings clears that mailbox’s grants.</p>
         </details>
         <details>
           <summary>Do I have to grant Full Disk Access?</summary>
-          <p>Only to read Apple Notes or Messages. Turn on <b>Experimental features</b> in <b>macOS Access</b> first. Editing notes or sending messages also requires Automation for the respective app. macOS grants access to ABridge, not to your bots. You still choose each bot’s tools.</p>
+          <p>No. To read Apple Notes or Messages, turn on <b>Experimental features</b> in <b>macOS Access</b> and choose the folders you need. Editing notes or sending messages also requires Automation for the respective app. macOS grants access to ABridge, not to your agents. You still choose each agent’s tools.</p>
           <p><a class="text-link" href="demo.html#experimental">Try these permissions with sample data</a>.</p>
         </details>
         <details>
           <summary>Can my agent send messages or email?</summary>
-          <p>Only if you allow it. For Messages, select <b>Send messages</b> separately in that bot’s permissions. For email, you can allow <b>Create drafts</b> without <b>Send drafts</b> or <b>Send messages</b>. Sending is real and immediate. Review the recipient and contents before asking an agent to send.</p>
+          <p>Only if you allow it. For Messages, select <b>Send messages</b> separately in that agent’s permissions. For email, you can allow <b>Create drafts</b> without <b>Send drafts</b> or <b>Send messages</b>. Sending is real and immediate. Review the recipient and contents before asking an agent to send.</p>
         </details>
         <details>
           <summary>Which other agents can I connect?</summary>

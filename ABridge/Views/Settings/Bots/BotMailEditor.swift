@@ -41,8 +41,8 @@ struct BotMailEditor: View {
             VStack(spacing: 5) {
                 Text(empty ? "No mail accounts yet" : "No mail accounts available").fontWeight(.semibold)
                 Text(empty
-                    ? "First add an address in Mail Accounts. Then come back here to choose what this bot can do."
-                    : "Check your accounts in Mail Accounts, then come back here to choose what this bot can do.")
+                    ? "First add an address in Mail Accounts. Then come back here to choose what this agent can do."
+                    : "Check your accounts in Mail Accounts, then come back here to choose what this agent can do.")
                     .foregroundStyle(style.secondary)
                     .font(.system(size: 12.5))
                     .lineSpacing(3)
@@ -105,7 +105,7 @@ struct BotMailEditor: View {
         VStack(alignment: .leading, spacing: 3) {
             Text("New accounts start with no access.")
             if !Set(bot.mailTools.keys).isSubset(of: accounts.map(\.id)) {
-                Text("Unavailable accounts will be removed from this bot’s permissions on save.")
+                Text("Unavailable accounts will be removed from this agent’s permissions on save.")
                     .foregroundStyle(style.orange)
             }
         }

@@ -37,7 +37,7 @@ pub struct RemotePeer {
 
 fn invalid() -> CoreError {
   CoreError::InvalidConfig {
-    message: "invalid Remote Access credentials or bot assignment".into(),
+    message: "invalid Remote Access credentials or agent assignment".into(),
   }
 }
 

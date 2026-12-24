@@ -118,12 +118,12 @@ const mac = {
   calendar: [
     'Calendars',
     'calendar',
-    'To read or change events, ABridge needs Full Access to Calendars. You choose the calendars each bot can use.',
+    'To read or change events, ABridge needs Full Access to Calendars. You choose the calendars each agent can use.',
   ],
   reminders: [
     'Reminders',
     'reminders',
-    'To read or create reminders, ABridge needs Full Access to Reminders. You choose the lists each bot can use.',
+    'To read or create reminders, ABridge needs Full Access to Reminders. You choose the lists each agent can use.',
   ],
   contacts: ['Contacts', 'contacts', 'To look up or edit people and groups, ABridge needs access to Contacts.'],
   location: [
@@ -132,9 +132,9 @@ const mac = {
     'To get your current location, ABridge needs Location Services. Searching a place by name doesn’t require it.',
   ],
   disk: [
-    'Full Disk Access',
+    'App folders',
     'shield',
-    'To read Notes or Messages, ABridge needs Full Disk Access in Privacy & Security. This is a broad macOS permission. It does not give a bot general file access.',
+    'The demo groups folder access into one switch. On your Mac, choose the folders for Notes, Messages and attachments separately. You still decide which tools each agent can use.',
   ],
   messages: [
     'Messages Automation',
@@ -149,7 +149,7 @@ const mac = {
   experimental: [
     'Experimental features',
     'shield',
-    'Notes and Messages need Full Disk Access. Sending messages or editing notes also needs Automation.',
+    'Choose folders to read Notes or Messages. Sending messages or editing notes also needs Automation.',
   ],
 };
 const ids = Object.keys(apps);
@@ -264,7 +264,7 @@ function menuItems() {
       ? btn('revoke', icon('change', 15) + 'Revoke access…', 'danger')
       : btn('issue', icon('key', 15) + 'Issue new token…', '')) +
     '<hr>' +
-    btn('deleteBot', icon('bin', 15) + 'Delete bot…', 'danger')
+    btn('deleteBot', icon('bin', 15) + 'Delete agent…', 'danger')
   );
 }
 function navigation() {
@@ -273,8 +273,8 @@ function navigation() {
   side.innerHTML = `<div class="traffic" aria-hidden="true"><i></i><i></i><i></i></div>
  <div class="brand">${image('bridge', 39)}<div><strong>ABridge</strong><small>Settings</small></div></div>
  <nav aria-label="Settings">${btn('mac', icon('shield', 20) + 'macOS Access', 'navitem', active(page === 'mac'))}${btn('mail', icon('envelope', 20) + 'Mail Accounts', 'navitem', active(page === 'mail'))}${btn('logs', icon('activity', 20) + 'All Activity', 'navitem', active(page === 'logs'))}</nav>
- <hr><div class="navlabel">Bots</div>
- <nav class="nav-scroll" aria-label="Bots">${state.bots
+ <hr><div class="navlabel">Agents</div>
+ <nav class="nav-scroll" aria-label="Agents">${state.bots
    .map(b => {
      const blocked = visibleApps().some(k => b.permissions[k]?.on && missing(k, b.permissions[k].tools).length);
      return btn(
@@ -284,22 +284,22 @@ function navigation() {
        `${active(b === current && page === 'bot')} data-id="${b.id}"`
      );
    })
-   .join('')}${btn('add', icon('add', 19) + 'Add bot', 'navitem add')}</nav>
+   .join('')}${btn('add', icon('add', 19) + 'Add Agent', 'navitem add')}</nav>
  <div class="server between"><div><div class="flex tight"><i class="point ${state.paused ? 'amber' : ''}"></i><strong>Server ${state.paused ? 'paused' : 'running'}</strong></div><small>127.0.0.1:3020</small></div>${ib('pause', state.paused ? 'play' : 'pause', state.paused ? 'Resume server' : 'Pause server', 'round', 15)}</div>`;
   side.querySelector('.nav-scroll').scrollTop = old;
 }
-const navBtn = ib('showNav', 'sidebar', 'Show bots and settings', 'mobile navToggle', 19);
+const navBtn = ib('showNav', 'sidebar', 'Show agents and settings', 'mobile navToggle', 19);
 function barTitle() {
   if (page === 'mail')
-    return `<div class="top">${navBtn}${image('mail', 46)}<div class="identity"><h1>Mail Accounts</h1><p class="sub">Add an account once, then choose its permissions separately for each bot.</p></div></div>`;
+    return `<div class="top">${navBtn}${image('mail', 46)}<div class="identity"><h1>Mail Accounts</h1><p class="sub">Add an account once, then choose its permissions separately for each agent.</p></div></div>`;
   if (page !== 'bot')
-    return `<div class="top">${navBtn}${tile(page === 'mac' ? 'shield' : 'activity', 46)}<div class="identity"><h1>${page === 'mac' ? 'macOS Access' : 'All Activity'}</h1><p class="sub">${page === 'mac' ? 'Give ABridge access on this Mac. Choose tools separately for each bot.' : 'Requests and access changes across all bots.'}</p></div></div>`;
+    return `<div class="top">${navBtn}${tile(page === 'mac' ? 'shield' : 'activity', 46)}<div class="identity"><h1>${page === 'mac' ? 'macOS Access' : 'All Activity'}</h1><p class="sub">${page === 'mac' ? 'Give ABridge access on this Mac. Choose tools separately for each agent.' : 'Requests and access changes across all agents.'}</p></div></div>`;
   const b = current;
   const status = !b.token ? 'Revoked' : state.paused ? 'Paused' : 'Active';
-  return `<header class="top">${navBtn}${avatar(b, 49)}<div class="identity"><div class="flex"><h1 class="ell" title="${esc(b.name)}">${esc(b.name)}</h1>${ib('rename', 'edit', 'Rename bot', 'tinybtn', 14)}</div>
+  return `<header class="top">${navBtn}${avatar(b, 49)}<div class="identity"><div class="flex"><h1 class="ell" title="${esc(b.name)}">${esc(b.name)}</h1>${ib('rename', 'edit', 'Rename agent', 'tinybtn', 14)}</div>
  <div class="flex sub"><i class="point ${!b.token ? 'red' : state.paused ? 'amber' : ''}"></i>${status}<span>·</span><span>${b.last ? 'Last used ' + ago(b.last).toLowerCase() : 'Never used'}</span></div></div>
- <div class="buttons">${btn('test', icon('play', 14) + '<span>Test access</span>', 'lightbtn testBtn', 'aria-label="Test access" title="Test access"')}<div class="actions">${btn('menu', icon('more', 20), 'lightbtn round', 'aria-label="Bot actions" aria-expanded="false" aria-controls="menu"')}<div class="menu" id="menu" hidden>${menuItems()}</div></div></div></header>
- <div class="segbox"><div class="segmented" role="group" aria-label="Bot settings">${tabs.map(t => btn('tab', t, '', `data-tab="${t}" aria-pressed="${tab === t}"`)).join('')}</div></div>`;
+ <div class="buttons">${btn('test', icon('play', 14) + '<span>Test access</span>', 'lightbtn testBtn', 'aria-label="Test access" title="Test access"')}<div class="actions">${btn('menu', icon('more', 20), 'lightbtn round', 'aria-label="Agent actions" aria-expanded="false" aria-controls="menu"')}<div class="menu" id="menu" hidden>${menuItems()}</div></div></div></header>
+ <div class="segbox"><div class="segmented" role="group" aria-label="Agent settings">${tabs.map(t => btn('tab', t, '', `data-tab="${t}" aria-pressed="${tab === t}"`)).join('')}</div></div>`;
 }
 function toolSummary(a, tools) {
   const n = tools.length;
@@ -339,9 +339,9 @@ function appList() {
     enabled = visible.filter(k => b.permissions[k]?.on);
   let notice = '';
   if (!b.token)
-    notice = `<div class="note attention notice">${icon('change')}<div class="grow">Access revoked. Your choices are saved, but this bot can’t connect.</div>${btn('issue', 'Issue token…', 'link')}</div>`;
+    notice = `<div class="note attention notice">${icon('change')}<div class="grow">Access revoked. Your choices are saved, but this agent can’t connect.</div>${btn('issue', 'Issue token…', 'link')}</div>`;
   else if (state.paused)
-    notice = `<div class="note attention notice">${icon('pause')}<div class="grow">The server is paused for all bots.</div>${btn('pause', 'Resume', 'link')}</div>`;
+    notice = `<div class="note attention notice">${icon('pause')}<div class="grow">The server is paused for all agents.</div>${btn('pause', 'Resume', 'link')}</div>`;
   return `${notice}<div class="grouphead"><h2>Apps <span class="muted">· ${enabled.length} enabled</span></h2><div class="buttons">${btn('read', icon('shield', 15) + 'Read-only…')}${btn('full', icon('full', 15) + 'Full access…')}</div></div>
  <div class="group">${visible
    .map(k => {
@@ -358,18 +358,18 @@ function appList() {
    })
    .join(
      ''
-   )}</div><p class="hint">Select an app to choose its tools. Turning it off keeps this bot’s choices.</p>`;
+   )}</div><p class="hint">Select an app to choose its tools. Turning it off keeps this agent’s choices.</p>`;
 }
 function tokenTab() {
   const b = current;
   return `<div class="grouphead"><h2>Access token</h2><span class="pillbadge">Preview only</span></div>
  <div class="group"><div class="keyarea">${
    b.token
-     ? `<strong class="break">${esc(b.name)}</strong><small>Issued ${ago(b.issued).toLowerCase()} · Only this bot can use this token.</small>
+     ? `<strong class="break">${esc(b.name)}</strong><small>Issued ${ago(b.issued).toLowerCase()} · Clients using this token share this agent’s permissions.</small>
  <div class="flex tokenline"><code class="grow" id="tokenValue">${reveal ? b.token : 'demo_••••••••••••••••••••' + b.token.slice(-5)}</code>${ib('reveal', reveal ? 'hide' : 'eye', reveal ? 'Hide token' : 'Reveal token')}</div><p class="sub">This demo token can’t connect to a real ABridge server.</p>`
-     : `<strong class="bad">Access revoked</strong><p class="sub">The previous token is invalid. The bot’s permissions are saved.</p>`
+     : `<strong class="bad">Access revoked</strong><p class="sub">The previous token is invalid. The agent’s permissions are saved.</p>`
  }</div>
- ${b.token ? `<div class="row"><div class="grow"><strong>Regenerate token</strong><small>The old token stops working immediately.</small></div>${btn('rotate', 'Regenerate…')}</div><div class="row"><div class="grow"><strong>Revoke access</strong><small>Disconnect this bot without affecting other bots.</small></div>${btn('revoke', 'Revoke…', 'button bad')}</div>` : `<div class="row"><div class="grow"><strong>Restore access</strong><small>Reconnect using a new token.</small></div>${btn('issue', 'Issue new token…', 'button primary')}</div>`}</div>`;
+ ${b.token ? `<div class="row"><div class="grow"><strong>Regenerate token</strong><small>The old token stops working immediately.</small></div>${btn('rotate', 'Regenerate…')}</div><div class="row"><div class="grow"><strong>Revoke access</strong><small>Disconnect this agent without affecting other agents.</small></div>${btn('revoke', 'Revoke…', 'button bad')}</div>` : `<div class="row"><div class="grow"><strong>Restore access</strong><small>Reconnect using a new token.</small></div>${btn('issue', 'Issue new token…', 'button primary')}</div>`}</div>`;
 }
 function logs(bots) {
   const items = bots.flatMap(b => b.log.map(e => ({ ...e, b }))).sort((a, b) => b.time - a.time);
@@ -389,7 +389,7 @@ function macPage() {
     const action = allowed ? icon('check', 15) + 'Allowed' + icon('chevron', 12) : 'Request…';
     return `<div class="row osRow">${glyph(glyphName, 30)}<div class="grow"><strong>${label}</strong><small>${description}</small></div>${btn('os', action, allowed ? 'grant' : 'button', `data-grant="${key}" aria-label="${allowed ? 'Manage' : 'Request'} ${label}"`)}</div>`;
   };
-  return `<div class="note blue">${icon('info', 18)}<div>macOS grants access to ABridge, not individual bots. Allowing a permission here doesn’t add tools to any bot.</div></div>
+  return `<div class="note blue">${icon('info', 18)}<div>macOS grants access to ABridge, not individual agents. Allowing a permission here doesn’t add tools to any agent.</div></div>
  <div class="grouphead"><h2>Privacy &amp; Security <span class="muted">· ${granted} of ${privacy.length} allowed</span></h2></div><div class="group">${privacy.map(row).join('')}</div>
  <p class="hint">Connect email addresses in ${btn('mail', 'Mail Accounts', 'link')}. Maps and Vision don’t need a macOS permission.</p>
  <section id="experimental" class="group" aria-label="Experimental features">${row('experimental')}${experimental.map(row).join('')}</section>`;
@@ -401,9 +401,9 @@ function render(keep = false) {
   navigation();
   if (page === 'bot' && !current) {
     main.innerHTML = `<div class="top mobile">${navBtn}</div>
-      <div class="vstack emptyBots">${tile('add', 46)}<h1>Add your first bot</h1>
-      <p class="muted">Each bot gets its own token. Nothing is shared until you choose its tools.</p>
-      ${btn('add', 'Add bot', 'button primary')}</div>`;
+      <div class="vstack emptyBots">${tile('add', 46)}<h1>Add your first agent</h1>
+      <p class="muted">Each agent gets its own token. Nothing is shared until you choose its tools.</p>
+      ${btn('add', 'Add Agent', 'button primary')}</div>`;
     return;
   }
   main.innerHTML =
@@ -471,8 +471,8 @@ function requestOS(k, after) {
     .map(b => b.name);
   osReturn = after;
   promptBox.innerHTML = `<div class="sheetTop flex">${image('bridge', 43)}<div class="grow"><small>Simulated macOS request</small><h2 id="permissionTitle">${name}</h2></div></div>
- <div class="sheetBody vstack"><p>${desc}</p><p class="sub">${already ? 'Removing this permission blocks the affected tools for every bot. Their saved choices stay in place.' : 'Allowing this gives ABridge access on the Mac. It does not select tools for any bot.'}</p>
- ${affected.length ? `<div class="note attention break">${already ? 'Affected bots' : 'Previously configured tools will resume for'}: ${affected.map(esc).join(', ')}</div>` : ''}</div>
+ <div class="sheetBody vstack"><p>${desc}</p><p class="sub">${already ? 'Removing this permission blocks the affected tools for every agent. Their saved choices stay in place.' : 'Allowing this gives ABridge access on the Mac. It does not select tools for any agent.'}</p>
+ ${affected.length ? `<div class="note attention break">${already ? 'Affected agents' : 'Previously configured tools will resume for'}: ${affected.map(esc).join(', ')}</div>` : ''}</div>
  <div class="foot"><div class="grow"></div>${btn('osCancel', already ? 'Cancel' : 'Don’t allow')}${btn('osConfirm', already ? 'Remove access' : 'Allow', `button ${already ? 'destructive' : 'primary'}`, `data-grant="${k}"`)}</div>`;
   promptBox.showModal();
 }
@@ -615,7 +615,7 @@ function preset(full) {
     `<p>${full ? 'Allow all tools in the apps you select, including deleting and sending mail.' : 'Allow only read and search tools in the apps you select.'}${showSending ? ' Sending in Messages is a separate choice.' : ''} Unchecked apps are cleared.</p>
  <div class="grouphead"><h3>Apps</h3><div class="buttons">${btn('allApps', 'Select all', 'link')}${btn('noApps', 'Clear', 'link')}</div></div>
  <div class="choices">${visible.map(k => `<label class="choice"><input type="checkbox" class="pApp" value="${k}" ${check(b.permissions[k]?.on)}>${image(k, 21)}${apps[k].name}</label>`).join('')}</div>
- <section id="presetMail" hidden><div class="grouphead"><h3>Mail accounts for this bot</h3></div><div class="scope mailChips">${state.accounts.map(a => `<label class="choice"><input type="checkbox" class="pMail" value="${a.id}" ${check(b.permissions.mail?.accounts[a.id])}>${esc(a.address)}</label>`).join('') || btn('mail', 'Open Mail Accounts…', 'link')}</div></section>
+ <section id="presetMail" hidden><div class="grouphead"><h3>Mail accounts for this agent</h3></div><div class="scope mailChips">${state.accounts.map(a => `<label class="choice"><input type="checkbox" class="pMail" value="${a.id}" ${check(b.permissions.mail?.accounts[a.id])}>${esc(a.address)}</label>`).join('') || btn('mail', 'Open Mail Accounts…', 'link')}</div></section>
  ${showSending ? `<label class="choice" id="sendChoice" hidden><input type="checkbox" id="allowSend" ${check(b.permissions.messages?.on && b.permissions.messages.tools.includes('Send messages'))}>Allow Send messages</label>` : ''}
  <p class="hint">Only checked mail accounts are shared. Existing list and calendar selections stay restricted. New list and calendar grants include all items.</p><div id="required" class="reqs"></div>`,
     'Apply',
@@ -679,29 +679,29 @@ function botForm(mode) {
     name = rename ? b.name : dup ? `${b.name.slice(0, 27)} copy` : '',
     client = rename || dup ? b.client : 'Custom';
   dialog(
-    rename ? 'Rename bot' : dup ? 'Duplicate bot' : 'Add bot',
+    rename ? 'Rename agent' : dup ? 'Duplicate agent' : 'Add Agent',
     rename
       ? 'Changing the name keeps the same token.'
       : dup
         ? 'Copy permissions with a separate token.'
-        : 'Each bot gets its own access token.',
+        : 'Each agent gets its own access token.',
     rename || dup ? avatar(b, 41) : tile('add'),
-    `<div class="vstack"><label class="field">Bot name<input type="text" id="botName" autocomplete="off" placeholder="e.g. Work assistant" maxlength="32" value="${esc(name)}"></label>
+    `<div class="vstack"><label class="field">Agent name<input type="text" id="botName" autocomplete="off" placeholder="e.g. Work assistant" maxlength="32" value="${esc(name)}"></label>
  ${rename ? '' : `<label class="field">Client<select id="client">${options(Object.entries(clients), client)}</select></label>`}
- <div id="nameHint" class="small-error" hidden></div>${rename ? '' : `<div class="note">${icon('info')}<div>${dup ? 'The copy starts with the same permissions and its own new token. Future changes won’t be shared.' : 'New bots start without access to any apps. Choose exactly what this bot can do after you create it.'}</div></div>`}</div>`,
-    rename ? 'Save' : dup ? 'Duplicate' : 'Create bot',
+ <div id="nameHint" class="small-error" hidden></div>${rename ? '' : `<div class="note">${icon('info')}<div>${dup ? 'The copy starts with the same permissions and its own new token. Future changes won’t be shared.' : 'New agents start without access to any apps. Choose exactly what this agent can do after you create it.'}</div></div>`}</div>`,
+    rename ? 'Save' : dup ? 'Duplicate' : 'Create Agent',
     () => {
       const next = $('#botName').value.trim();
       if (rename) {
-        record(b, 'Bot renamed', `Previously ${b.name}`, 'edit');
+        record(b, 'Agent renamed', `Previously ${b.name}`, 'edit');
         b.name = next;
-        done('Bot renamed');
+        done('Agent renamed');
         return;
       }
       const fresh = makeBot(next, $('#client').value, dup ? structuredClone(b.permissions) : {});
       record(
         fresh,
-        dup ? `Permissions copied from ${b.name}` : 'Bot created',
+        dup ? `Permissions copied from ${b.name}` : 'Agent created',
         dup ? 'Independent token issued' : 'No access granted',
         'key'
       );
@@ -715,7 +715,7 @@ function botForm(mode) {
   function update() {
     const val = input.value.trim(),
       error = state.bots.some(bot => (!rename || bot !== b) && bot.name.toLowerCase() === val.toLowerCase())
-        ? 'There’s already a bot with that name.'
+        ? 'There’s already an agent with that name.'
         : '';
     $('#apply').disabled = !!error || !val || (rename && val === b.name);
     $('#nameHint').textContent = error;
@@ -736,11 +736,11 @@ function credential(action) {
   const message = revoke
     ? 'This token will stop working immediately. Permissions and history will be saved.'
     : issue
-      ? 'A new token will restore this bot’s saved permissions. The old token will stay invalid.'
-      : 'The old token will stop working immediately. You’ll need to update the bot with the new token.';
+      ? 'A new token will restore this agent’s saved permissions. The old token will stay invalid.'
+      : 'The old token will stop working immediately. You’ll need to update the client with the new token.';
   confirmAction(
     `${revoke ? 'Revoke access for' : issue ? 'Restore access for' : 'Regenerate token for'} ${b.name}?`,
-    message + ' Other bots won’t be affected.',
+    message + ' Other agents won’t be affected.',
     revoke ? 'Revoke access' : issue ? 'Issue token' : 'Regenerate',
     () => {
       b.token = revoke ? null : genToken();
@@ -758,9 +758,9 @@ function deleteBot() {
   const bot = current;
   main.querySelector('[data-do=menu]').focus();
   confirmAction(
-    `Delete bot “${bot.name}”?`,
-    'This permanently deletes the bot and its permissions. Any client using its token will lose access immediately.',
-    'Delete bot',
+    `Delete agent “${bot.name}”?`,
+    'This permanently deletes the agent and its permissions. Any client using its token will lose access immediately.',
+    'Delete agent',
     () => {
       const index = state.bots.indexOf(bot);
       bot.token = null;
@@ -768,15 +768,15 @@ function deleteBot() {
       sheet.close();
       go(state.bots[index] ?? state.bots.at(-1));
       main.querySelector('[data-do=menu], [data-do=add]').focus({ preventScroll: true });
-      toast('Bot deleted');
+      toast('Agent deleted');
     }
   );
 }
 
 // Test access checks the selected bot, not the bot currently visible behind the sheet.
 function assess(b, k, tool, resource) {
-  if (!b.token) return 'This bot’s token has been revoked.';
-  if (state.paused) return 'The server is paused for every bot.';
+  if (!b.token) return 'This agent’s token has been revoked.';
+  if (state.paused) return 'The server is paused for every agent.';
   const a = apps[k],
     p = b.permissions[k];
   if (!p?.on) return `${a.name} is off for ${b.name}.`;
@@ -803,7 +803,7 @@ function tryAccess() {
     'Simulate a request without reading or changing any data.',
     tile('play'),
     `<div class="vstack">
- <label class="field">Bot<select id="tryBot">${options(
+ <label class="field">Agent<select id="tryBot">${options(
    state.bots.map(b => [b.id, b.name]),
    b.id
  )}</select></label>
@@ -881,7 +881,7 @@ const actions = {
   reset: () =>
     confirmAction(
       'Reset demo?',
-      'Restore the three sample bots, demo tokens and simulated Mac permissions. Changes in this tab will be lost.',
+      'Restore the three sample agents, demo tokens and simulated Mac permissions. Changes in this tab will be lost.',
       'Reset demo',
       () => {
         sheet.close();
@@ -893,7 +893,7 @@ const actions = {
   pause: () => {
     state.paused = !state.paused;
     render(true);
-    toast(state.paused ? 'Server paused for all bots' : 'Server resumed');
+    toast(state.paused ? 'Server paused for all agents' : 'Server resumed');
   },
   app: el => editApp(el.dataset.app),
   switch: el => toggleApp(el.dataset.app),
@@ -902,7 +902,7 @@ const actions = {
   clear: () =>
     confirmAction(
       `Clear permissions for ${current.name}?`,
-      'This removes every app, tool and data selection from this bot. Its token stays active.',
+      'This removes every app, tool and data selection from this agent. Its token stays active.',
       'Clear permissions',
       () => {
         current.permissions = {};

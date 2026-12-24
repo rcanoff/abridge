@@ -28,7 +28,7 @@ struct MailSettingsView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(SettingsTab.mail.title).font(.system(size: 23, weight: .bold)).tracking(-0.75)
                         .accessibilityAddTraits(.isHeader)
-                    Text("Add an account once, then choose its permissions separately for each bot.")
+                    Text("Add an account once, then choose its permissions separately for each agent.")
                         .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                 }
             }
@@ -38,7 +38,7 @@ struct MailSettingsView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     HStack(spacing: 10) {
                         Image(systemName: "lock").font(.system(size: 13)).frame(width: 17).accessibilityHidden(true)
-                        Text("New accounts are private. Adding an address doesn’t give any bot access.")
+                        Text("New accounts are private. Adding an address doesn’t give any agent access.")
                             .font(.system(size: 12.7))
                     }
                     .padding(.horizontal, 14).padding(.vertical, 12)
@@ -100,13 +100,13 @@ struct MailSettingsView: View {
 
     private var accessByBot: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("Access by bot").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text("Access by agent").font(.system(size: 14, weight: .semibold)).accessibilityAddTraits(.isHeader)
                 .frame(minHeight: 26).padding(.horizontal, 9).padding(.top, 18).padding(.bottom, 8)
             VStack(spacing: 0) {
                 if let error = context.settings.bots.loadError {
                     empty(error)
                 } else if context.profiles.isEmpty {
-                    empty("Add a bot to choose which accounts it can use.")
+                    empty("Add an agent to choose which accounts it can use.")
                 }
                 ForEach(context.profiles) { bot in
                     MailBotRow(context: context, bot: bot)
@@ -115,7 +115,7 @@ struct MailSettingsView: View {
             }
             .background(style.card).clipShape(.rect(cornerRadius: 14))
             if !context.profiles.isEmpty {
-                hint("Select a bot to open Permissions → Mail. Only that bot’s access will change.")
+                hint("Select an agent to open Permissions → Mail. Only that agent’s access will change.")
             }
         }
     }

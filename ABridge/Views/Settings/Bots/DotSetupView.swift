@@ -97,7 +97,7 @@ struct DotSetupView: View {
             }
             DotNote(text: """
             The OpenAI key stays in Keychain. Anyone who can use the plugin in this ChatGPT workspace \
-            gets this bot’s permissions.
+            gets this agent’s permissions.
             """, icon: "lock")
             credentialHint
         } footer: {
@@ -186,7 +186,7 @@ struct DotSetupView: View {
             """)
             DotNote(text: """
             The plugin belongs to your ChatGPT workspace, not just one Dot. Anyone allowed to use it gets \
-            this bot’s permissions.
+            this agent’s permissions.
             """, icon: "info.circle", highlighted: true)
         } footer: {
             later

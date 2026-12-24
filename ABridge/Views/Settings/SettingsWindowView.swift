@@ -129,10 +129,10 @@ struct SettingsWindowView: View {
     @ViewBuilder private func modal(_ dialog: BotDialog) -> some View {
         if case let .deleteBot(bot) = dialog {
             SettingsConfirmation(
-                context: context, title: "Delete bot “\(bot.name)”?",
-                message: "This permanently deletes the bot and its permissions. "
+                context: context, title: "Delete agent “\(bot.name)”?",
+                message: "This permanently deletes the agent and its permissions. "
                     + "Any client using its token will lose access immediately.",
-                button: "Delete bot"
+                button: "Delete agent"
             ) {
                 try await context.delete(bot)
             }
@@ -155,7 +155,7 @@ struct SettingsWindowView: View {
                                  button: "Disconnect tunnel")
             {
                 try settingsStore.tunnels.disconnect(bot.id)
-                context.record(bot, event: "Tunnel disconnected", detail: "OpenAI · This bot only")
+                context.record(bot, event: "Tunnel disconnected", detail: "OpenAI · This agent only")
             }
         case .rename: BotIdentityForm(context: context, source: bot, rename: true)
         case .duplicate: BotIdentityForm(context: context, source: bot)
@@ -183,7 +183,7 @@ struct SettingsWindowView: View {
         switch settingsStore.selectedTab {
         case .overview:
             if let message = settingsStore.bots.loadError {
-                ContentUnavailableView("Couldn’t open bots", systemImage: "lock.trianglebadge.exclamationmark",
+                ContentUnavailableView("Couldn’t open agents", systemImage: "lock.trianglebadge.exclamationmark",
                                        description: Text(message))
             } else if workspace.adding {
                 AddBotView(context: context)
@@ -195,11 +195,11 @@ struct SettingsWindowView: View {
                 BotDetail(context: context, bot: bot).id(bot.id)
             } else {
                 ContentUnavailableView {
-                    Label("Add your first bot", systemImage: "person.badge.key")
+                    Label("Add your first agent", systemImage: "person.badge.key")
                 } description: {
-                    Text("Each bot gets its own token. Nothing is shared until you choose its tools.")
+                    Text("Each agent gets its own token. Nothing is shared until you choose its tools.")
                 } actions: {
-                    Button("Add bot", action: context.addBot).buttonStyle(BotButtonStyle(primary: true))
+                    Button("Add Agent", action: context.addBot).buttonStyle(BotButtonStyle(primary: true))
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -212,7 +212,7 @@ struct SettingsWindowView: View {
                         BotSymbol(name: "waveform.path.ecg", size: 46)
                         VStack(alignment: .leading, spacing: 4) {
                             Text("All Activity").font(.system(size: 23, weight: .bold))
-                            Text("Requests and access changes across all bots.")
+                            Text("Requests and access changes across all agents.")
                                 .font(.system(size: 12.5)).foregroundStyle(style.secondary)
                         }
                     }

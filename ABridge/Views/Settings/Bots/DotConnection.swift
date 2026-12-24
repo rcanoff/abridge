@@ -139,11 +139,11 @@ struct DotConnection: View {
         switch state {
         case .removing:
             ("Tunnel stopped", "Unlock Keychain and retry to remove the saved OpenAI key from this Mac.")
-        case .revoked: ("Access revoked", "This bot can’t connect until you issue a new access token.")
-        case .serverPaused: ("Server paused", "The local server is paused for every bot.")
+        case .revoked: ("Access revoked", "This agent can’t connect until you issue a new access token.")
+        case .serverPaused: ("Server paused", "The local server is paused for every agent.")
         case .serverOff:
             ("Server stopped", context.settings.serverStore.lastError ?? "Start the MCP server to connect.")
-        case .paused: ("Tunnel paused", "\(bot.name) can’t reach this Mac. Other bots are unaffected.")
+        case .paused: ("Tunnel paused", "\(bot.name) can’t reach this Mac. Other agents are unaffected.")
         case .rejected:
             ("OpenAI key rejected", "The key may have expired or lack Tunnels access. "
                 + "Your plugin and permissions are saved.")
@@ -152,7 +152,7 @@ struct DotConnection: View {
         case .failed: ("Couldn’t start the tunnel", "Check that ABridge can run the bundled OpenAI client.")
         case .starting: ("Connecting to OpenAI…", "Waiting for the secure tunnel to come online.")
         case .offline: ("Reconnecting…", "Keep this Mac awake and online. The tunnel will retry automatically.")
-        case .setup, .ready: ("Finish connecting", "Your setup progress is saved for this bot.")
+        case .setup, .ready: ("Finish connecting", "Your setup progress is saved for this agent.")
         case .connected: ("Connection verified", apps.isEmpty ? "\(bot.name) can reach ABridge. No apps are shared."
                 : "\(bot.name) has access to \(apps.formatted(.list(type: .and))).")
         }
@@ -189,7 +189,7 @@ struct DotConnection: View {
         {
             Button("Pause") {
                 tunnels.pause(bot.id)
-                context.record(bot, event: "Tunnel paused", detail: "OpenAI · This bot only")
+                context.record(bot, event: "Tunnel paused", detail: "OpenAI · This agent only")
             }
         }
     }
@@ -207,6 +207,6 @@ struct DotConnection: View {
 
     private func resume() {
         tunnels.resume(bot.id)
-        context.record(bot, event: "Tunnel requested", detail: "OpenAI · This bot only")
+        context.record(bot, event: "Tunnel requested", detail: "OpenAI · This agent only")
     }
 }

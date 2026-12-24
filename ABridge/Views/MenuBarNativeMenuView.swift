@@ -38,7 +38,7 @@ struct MenuBarNativeMenuView: View {
 
         Divider()
         Group {
-            Button("Manage Bots…", systemImage: "cpu") { open(.overview) }
+            Button("Manage Agents…", systemImage: "cpu") { open(.overview) }
             Button("macOS Access…", systemImage: "checkmark.shield") { open(.permissions) }
             Button("Recent Activity…", systemImage: "waveform.path.ecg") { open(.activity) }
             Button("Mail Accounts…", systemImage: "envelope") { open(.mail) }

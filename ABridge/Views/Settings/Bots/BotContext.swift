@@ -104,7 +104,7 @@ struct BotContext {
     func create(name: String, client: String, copying source: BotProfile?) async throws {
         let bot = try BotStore.newProfile(name: name, client: client, copying: source)
         try await settings.saveBots(profiles + [bot])
-        record(bot, event: source == nil ? "Bot created" : "Permissions copied", detail: "")
+        record(bot, event: source == nil ? "Agent created" : "Permissions copied", detail: "")
         choose(bot)
     }
 
@@ -125,11 +125,11 @@ struct BotContext {
             try await settings.saveBots(remaining)
         } catch let error as ServerOperationError {
             // The profile is already gone. Report the restart failure instead of offering deletion again.
-            workspace.error = ("Bot deleted, but the server couldn’t restart", error.message)
+            workspace.error = ("Agent deleted, but the server couldn’t restart", error.message)
         }
         workspace.selectedID = remaining.indices.contains(index) ? remaining[index].id : remaining.last?.id
         workspace.tab = selected?.client == "dot" ? .connection : .permissions
-        record(bot, event: "Bot deleted", detail: "")
+        record(bot, event: "Agent deleted", detail: "")
     }
 
     func record(_ bot: BotProfile, event: String, detail: String) {
@@ -157,7 +157,7 @@ struct BotContext {
             do {
                 try await save(updated, event: event)
             } catch {
-                workspace.error = ("Couldn’t update the bot", error.localizedDescription)
+                workspace.error = ("Couldn’t update the agent", error.localizedDescription)
             }
         }
     }

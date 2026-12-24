@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum DotStep: String, CaseIterable {
-    case bot = "Bot"
+    case bot = "Agent"
     case openAI = "OpenAI"
     case chatGPT = "ChatGPT"
     case test = "Test"

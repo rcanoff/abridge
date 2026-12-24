@@ -50,7 +50,7 @@ impl MailError {
   pub(crate) fn access_denied() -> Self {
     Self::new(
       "capability_disabled",
-      "these operations require additional bot access on the same mail account; nothing was changed or sent",
+      "these operations require additional agent access on the same mail account; nothing was changed or sent",
     )
   }
 
@@ -79,7 +79,9 @@ impl MailError {
   pub(crate) fn account_not_found(reference: &str) -> Self {
     Self::new(
       "account_not_found",
-      format!("no available mail account matches {reference:?}; check this bot's access. Nothing was changed or sent"),
+      format!(
+        "no available mail account matches {reference:?}; check this agent's access. Nothing was changed or sent"
+      ),
     )
   }
 
@@ -87,7 +89,8 @@ impl MailError {
     Self::new(
       "account_write_disabled",
       format!(
-        "drafts and changes are turned off for {address}; check this bot's Mail access in ABridge. Nothing was changed"
+        "drafts and changes are turned off for {address}; check this agent's Mail access in ABridge. \
+         Nothing was changed"
       ),
     )
   }
@@ -95,7 +98,7 @@ impl MailError {
   pub(crate) fn send_disabled(address: &str) -> Self {
     Self::new(
       "account_send_disabled",
-      format!("sending is turned off for {address}; check this bot's Mail access in ABridge. Nothing was sent"),
+      format!("sending is turned off for {address}; check this agent's Mail access in ABridge. Nothing was sent"),
     )
   }
 

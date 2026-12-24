@@ -12,13 +12,13 @@ enum BotStoreError: LocalizedError, Equatable {
 
     var errorDescription: String? {
         switch self {
-        case .invalidName: "Enter a bot name between 1 and 48 characters."
-        case .duplicateName: "A bot already has that name. Choose another name."
-        case .invalidProfile: "Each bot needs its own identifier and a valid client."
-        case .invalidCredential: "Each active bot needs its own valid access key."
+        case .invalidName: "Enter an agent name between 1 and 48 characters."
+        case .duplicateName: "An agent already has that name. Choose another name."
+        case .invalidProfile: "Each agent needs its own identifier and a valid client."
+        case .invalidCredential: "Each active agent needs its own valid access key."
         case .generationFailed: "ABridge couldn’t generate an access key. Try again."
-        case .unavailable: "ABridge couldn’t safely load the saved bots. Check credential storage and reopen ABridge."
-        case .saveFailed: "ABridge couldn’t save the bots. No changes were applied."
+        case .unavailable: "ABridge couldn’t safely load the saved agents. Check credential storage and reopen ABridge."
+        case .saveFailed: "ABridge couldn’t save the agents. No changes were applied."
         }
     }
 }

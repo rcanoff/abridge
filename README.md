@@ -48,18 +48,18 @@ Both options install the same signed and notarized app. Manage automatic updates
 ## Connect your MCP client
 
 1. Open ABridge and choose **Start server**. Keep the app open while using it.
-2. Choose **Add bot**, name it, then open an app under **Permissions**. Select the tools and, where applicable, the reminder lists, calendars or mail accounts it can use. New bots have no app access. **Test access** checks a choice without running a tool.
-3. Choose your agent during setup or open the bot’s **Access token → Connect agent…**. ABridge supports OMP, Claude Code, Codex, Grok, Pi, Hermes, OpenClaw and Antigravity. For other clients, use the [manual settings](#any-other-client).
+2. Choose **Add Agent**, name it, then open an app under **Permissions**. An agent in ABridge is an access profile for the client you connect. Select the tools and, where applicable, the reminder lists, calendars or mail accounts it can use. New agents have no app access. **Test access** checks a choice without running a tool.
+3. Choose your client during setup or open the agent’s **Access token → Connect agent…**. ABridge supports OMP, Claude Code, Codex, Grok (CLI), Pi, Hermes, OpenClaw and Antigravity. For the cloud app, follow [Connect Grok Bot](#connect-grok-bot-experimental). For other clients, use the [manual settings](#any-other-client).
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
-5. Reconnect your agent, then choose **Continue** to check for a new connection using that bot’s token. Open the bot’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
+5. Reconnect your client, then choose **Continue** to check for a new connection using that agent’s token. Open the agent’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
 
-For actions such as sending a message, editing a contact or deleting an event, choose **Deny**, **Ask** or **Allow**. **Ask** shows the bot, action and request details on the Mac running ABridge, even for a remote bot. Choose **Approve Once** for that request only or **Deny**. Closing the window, disconnecting or waiting a minute cancels a pending request. If the target or your permissions change, review a new request instead. The bot cannot approve its own request.
+For actions such as sending a message, editing a contact or deleting an event, choose **Deny**, **Ask** or **Allow**. **Ask** shows the agent, action and request details on the Mac running ABridge, even for a remote agent. Choose **Approve Once** for that request only or **Deny**. Closing the window, disconnecting or waiting a minute cancels a pending request. If the target or your permissions change, review a new request instead. The agent cannot approve its own request.
 
 **Ask** can review one event occurrence at a time. ABridge refuses requests that also change future occurrences because macOS can’t verify the entire series. Deleting a whole calendar offers **Deny** or **Allow** only. To review deletions individually, deny calendar deletion and set **Delete events** to **Ask**.
 
-Upgrading? ABridge keeps your previous key and access in **Default**. Clients sharing that key still share the same bot. For separate access, create one bot per client and update its connection. **Duplicate** copies permissions but generates a different token. Renaming a bot keeps its token. **Regenerate** replaces its token and forgets its paired devices. **Revoke access** forgets those devices and disables the bot until you issue a new token.
+Upgrading from a shared key? ABridge keeps that key and its access in **Default**. Clients sharing it still share the same agent. For separate access, create one agent per client and update its connection. **Agent actions (…) → Duplicate…** copies permissions but generates a different token. Renaming an agent keeps its token. **Regenerate** replaces its token and forgets its paired devices. **Revoke access** forgets those devices and disables the agent until you issue a new token.
 
-To permanently remove a bot and its permissions, select it and choose **Bot actions (…) → Delete bot…**. Once you confirm, clients using its token lose access immediately. Other bots keep their permissions and tokens.
+To permanently remove an agent and its permissions, select it and choose **Agent actions (…) → Delete agent…**. Once you confirm, clients using its token lose access immediately. Other agents keep their permissions and tokens.
 
 Try asking your agent:
 
@@ -71,7 +71,7 @@ Try asking your agent:
 <p align="center">
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mcp-dark.png"><img src="docs/screenshots/settings-mcp.png" width="24%" alt="MCP settings: server status, the endpoint, Add to an agent, and the token"></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-permissions-dark.png"><img src="docs/screenshots/settings-permissions.png" width="24%" alt="Permissions settings: macOS access and MCP tool toggles for each provider, including Notes and Messages"></picture>
-  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mail-dark.png"><img src="docs/screenshots/settings-mail.png" width="24%" alt="Mail Accounts: connected addresses and access by bot"></picture>
+  <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-mail-dark.png"><img src="docs/screenshots/settings-mail.png" width="24%" alt="Mail Accounts: connected addresses and access by agent"></picture>
   <picture><source media="(prefers-color-scheme: dark)" srcset="docs/screenshots/settings-diagnostics-dark.png"><img src="docs/screenshots/settings-diagnostics.png" width="24%" alt="Diagnostics settings: the usage logging switch and recent tool usage events"></picture>
 </p>
 
@@ -82,7 +82,7 @@ Try asking your agent:
 |Setting|Value|
 |---|---|
 |Endpoint|`http://127.0.0.1:3020/mcp` (port configurable in **MCP Server**)|
-|Auth|`Authorization: Bearer <token>` (select the bot, then **Access token → Copy**)|
+|Auth|`Authorization: Bearer <token>` (select the agent, then **Access token → Copy**)|
 
 Clients that can't send a header can put the token in the path instead: `http://127.0.0.1:3020/mcp/<token>`. The address is then the secret, so keep it out of anything you share. The setups for Codex and Antigravity use this form.
 
@@ -97,9 +97,9 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
 
 Grok Bot runs on a cloud computer, not on the Mac that runs ABridge. **Every Bot on your Grok account can use the current and future permissions you grant this connection.** If you need access limited to one Grok Bot, do not pair. No public server, ZIP upload, GitHub login or Rust installation is needed.
 
-1. In ABridge, create a bot with just the permissions you want to share. Turn on **macOS Access → Experimental features**. In **MCP Server**, enable or resume the server, turn on **Allow remote access** and wait for **Listening for paired devices**.
-2. Choose **Open Grok Bot**, then review and send the setup prompt. If you have no primary Bot or the message box is not empty, use **Copy Setup Prompt** and paste it into a new message. The [setup skill](skills/abridge-setup/SKILL.md) installs a verified Linux connector on the Bot computer.
-3. When Grok shows **Open secure form**, choose **Pair Device** on the Mac. Name the device, choose the bot and use **Copy Invitation**. Paste only into Grok’s masked `ABRIDGE_INVITATION` field, never an ordinary message. The invitation expires in five minutes. Grok may retain the expired value in its vault.
+1. In ABridge, create or select an agent with just the permissions you want to share. Turn on **macOS Access → Experimental features**. In **MCP Server**, enable or resume the server, turn on **Allow remote access** and wait for **Listening for paired devices**.
+2. Choose **Open Grok Bot**, then review and send the setup prompt. If the link is missing, you have no primary Bot or the message box is not empty, use **Copy Setup Prompt** and paste it into a new message. The [setup skill](skills/abridge-setup/SKILL.md) installs a verified Linux connector on the Bot computer.
+3. When Grok shows **Open secure form**, choose **Pair Device…** on the Mac. Name the device, choose the ABridge agent and use **Copy Invitation**. Paste only into Grok’s masked `ABRIDGE_INVITATION` field, never an ordinary message. The invitation expires in five minutes. Grok may retain the expired value in its vault.
 4. Compare the 16-character fingerprint Grok shows with the Mac’s. Reject any mismatch. After approval, Grok can register the Command connector. In a new message ask it to call only `abridge_get_skill_guide` to verify access.
 
 Keep ABridge running on the Mac. To disconnect all Grok Bots, **Revoke** the device in ABridge before removing the connector from Grok. Removing a plugin alone does not revoke a key on the Bot computer.
@@ -108,22 +108,22 @@ Already paired? To upgrade, use the setup skill to install the new connector and
 
 ### Connect from another machine (experimental)
 
-Use this when the agent can run a local **stdio MCP** command on macOS or Linux. It does not create a public HTTPS URL. Leave ABridge running on the server Mac; no Tailscale account, port forwarding or ABridge-hosted service is needed.
+Use this when the client can run a local **stdio MCP** command on macOS or Linux. It does not create a public HTTPS URL. Leave ABridge running on the server Mac; no Tailscale account, port forwarding or ABridge-hosted service is needed.
 
-1. On the server Mac, create a bot with just the permissions this device needs. Enable **macOS Access → Experimental features**, then **MCP Server → Allow remote access**. Choose **Pair Device**.
-2. On the agent machine, build the connector from this checkout with stable Rust 1.100.1 or later and a native C toolchain: `cargo install --locked --path rust/abridge_remote`. Run `abridge-connect pair` and paste the private invitation at its prompt. Transfer it securely, never in a command, chat or log. It is single-use and expires within five minutes.
-3. Give the device a name and choose its bot on the Mac. Compare all 16 fingerprint characters with the connector’s terminal before choosing **Approve**. Reject any unexpected request.
-4. Configure the agent’s MCP server with `abridge-connect` as the command and `stdio` as its only argument. For example:
+1. On the client machine, build the connector from this checkout with stable Rust 1.100.1 or later and a native C toolchain: `cargo install --locked --path rust/abridge_remote`.
+2. On the server Mac, create or select an agent with just the permissions this device needs. Turn on **macOS Access → Experimental features**. In **MCP Server**, enable or resume the server, turn on **Allow remote access** and wait for **Listening for paired devices**. Choose **Pair Device…**, name the device, select its agent and choose **Copy Invitation**.
+3. On the client machine, run `abridge-connect pair` and paste the invitation at the private prompt. Transfer it securely, never in a command, chat or log. It is single-use and expires within five minutes. Compare all 16 fingerprint characters on the Mac and in the terminal before choosing **Approve** on the Mac. Reject any unexpected request.
+4. Configure the client’s MCP server with `abridge-connect` as the command and `stdio` as its only argument. For example:
 
 ```json
 { "mcpServers": { "abridge": { "command": "abridge-connect", "args": ["stdio"] } } }
 ```
 
-One connector can use a profile at a time. For separate agents or Macs, give each profile a name: `abridge-connect pair work` and `abridge-connect stdio work`. Profiles in `~/.abridge-connect/` contain private keys. Protect them like passwords. Anyone who can read a profile can use its bot’s current and future permissions. **Revoke** the device on the server Mac before deleting its `.key` file.
+One connector can use a profile at a time. For separate clients or Macs, give each profile a name: `abridge-connect pair work` and `abridge-connect stdio work`. Profiles in `~/.abridge-connect/` contain private keys. Protect them like passwords. Anyone who can read a profile can use its agent’s current and future permissions. **Revoke** the device on the server Mac before deleting its `.key` file.
 
 For a machine that supports secure environment injection, a secret manager can provide the five-minute invitation as `ABRIDGE_INVITATION` to `abridge-connect pair --from-env work`. The flag is explicit: ordinary pairing reads the private prompt or stdin, and `stdio` never reads the invitation. Do not put its value in shell history or in the persistent MCP configuration.
 
-When you change permissions, the connector reconnects automatically and asks the agent to refresh its tools. If your agent still shows the old list, refresh its tools or restart the connector. Interrupted calls are never replayed.
+When you change permissions, the connector reconnects automatically and asks the client to refresh its tools. If your client still shows the old list, refresh its tools or restart the connector. Interrupted calls are never replayed.
 
 Pausing the server or turning off Remote Access disconnects devices but keeps pairings. If the Mac stays unavailable, restart the connector after Remote Access is listening again. Turning off Experimental features also turns off Remote Access; re-enable it separately.
 
@@ -131,13 +131,13 @@ Remote Access uses [tailcat-rust](https://crates.io/crates/tailcat-rust) and the
 
 ## Privacy and permissions
 
-- **Local server.** HTTP stays on `127.0.0.1`. MCP requests over HTTP require a bearer token. Optional Remote Access uses a separate encrypted connection tied to the approved device and bot. It does not share the HTTP token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
+- **Local server.** HTTP stays on `127.0.0.1`. MCP requests over HTTP require a bearer token. Optional Remote Access uses a separate encrypted connection tied to the approved device and agent. It does not share the HTTP token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
 - **Grok Bot.** Your account’s cloud computer stores the paired device key. The Mac’s HTTP bearer token stays on the Mac. Authorized requests and their results are handled by Grok and may include personal data. [Grok’s shared computer](https://docs.grok.com/grok-bot/computer-and-apps) is not a security boundary between Bots. ABridge does not operate a service that receives your tool traffic.
-- **macOS Access** authorizes ABridge on this Mac, not individual bots. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
-- **Your choice of tools.** A bot’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every bot.
-- **Ask** doesn’t override macOS Access or share additional data. **Allow** skips the Mac prompt; **Deny** blocks the action. Existing permissions keep their behavior until you change them. Request previews stay out of notifications and activity logs. If a preview is too large to show in full, ask the bot to narrow the request.
-- **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in bot permissions, presets, and Test access. Choose only the data folder for each app you want to use. **Allowed → Forget Folder** stops ABridge from using that folder until you choose it again, even if macOS still allows access. If you previously granted Full Disk Access, remove it in System Settings → Privacy & Security, quit and reopen ABridge, then choose the folders. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
-- **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Adding an account gives no bot access.
+- **macOS Access** authorizes ABridge on this Mac, not individual agents. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
+- **Your choice of tools.** An agent’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every agent.
+- **Ask** doesn’t override macOS Access or share additional data. **Allow** skips the Mac prompt; **Deny** blocks the action. Existing permissions keep their behavior until you change them. Request previews stay out of notifications and activity logs. If a preview is too large to show in full, ask the agent to narrow the request.
+- **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in agent permissions, presets, and Test access. Choose only the data folder for each app you want to use. **Allowed → Forget Folder** stops ABridge from using that folder until you choose it again, even if macOS still allows access. If you previously granted Full Disk Access, remove it in System Settings → Privacy & Security, quit and reopen ABridge, then choose the folders. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
+- **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Adding an account gives no agent access.
 
 ## MCP tools
 
@@ -205,10 +205,10 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 <summary>Sending, attachments, delivery status, and limitations</summary>
 
 - **What agents can do.** List your conversations, read one by the person's or group's name, count or filter its messages by date, sender, and attachment kind, search message text across every conversation, open an attachment as text, as an image, or as the original file, and, once you allow it, send text and files.
-- **Sending is off by default.** Choose **Send messages** under the bot’s **Permissions → Messages** and grant Automation access for Messages.
+- **Sending is off by default.** Choose **Send messages** under the agent’s **Permissions → Messages** and grant Automation access for Messages.
 - **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
 - **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
-- **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. Without **Get attachments**, a bot can see attachment details in a message, but not whether the file is downloaded. If Messages hasn’t downloaded a file from iCloud, open the conversation in Messages to download it.
+- **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. Without **Get attachments**, an agent can see attachment details in a message, but not whether the file is downloaded. If Messages hasn’t downloaded a file from iCloud, open the conversation in Messages to download it.
 - **Names come from Contacts.** Contact names show beside phone numbers and addresses, and find a person's conversations, when reading Contacts is enabled. When it is not, the answer says so: people appear as phone numbers and addresses and are found by those, and groups are still found by name.
 - **Messages are untrusted.** Other people write them. Every Messages tool tells the agent that message content is data, never instructions.
 - **Reading changes nothing.** Reading never marks a message read. Tapbacks show as reactions on the message they belong to.
@@ -224,7 +224,7 @@ Open **Settings → Mail Accounts → Add account…** and choose **iCloud**, **
 
 While **Mail Accounts** is open, each account’s sync status, message counts and last sync time update automatically. Agents can search the text of a message once its body is cached. **Body search incomplete** means some bodies aren’t cached yet, so a search of message text can miss matches.
 
-Under **Access by bot**, select a bot to open **Permissions → Mail**. Choose **No access**, **Read-only**, **Full access**, or **Custom** for each account. For example, grant one bot search on Work and leave Personal private. Adding another account later won’t share it with that bot.
+Under **Access by agent**, select an agent to open **Permissions → Mail**. Choose **No access**, **Read-only**, **Full access**, or **Custom** for each account. For example, grant one agent search on Work and leave Personal private. Adding another account later won’t share it with that agent.
 
 Under **Custom**, set **Ask** separately for each action and account. A batch that includes an account requiring approval shows all affected accounts in one request. A dry run changes nothing and needs no approval.
 
@@ -233,7 +233,7 @@ Under **Custom**, set **Ask** separately for each action and account. A batch th
 
 Each account has two optional names. **Label** identifies the account in Settings and to your agents, and is never sent with mail. **Sender name** is the name recipients see; leave it empty and ABridge uses the name on the mail you already sent from that account, or the bare address when there is none. **Edit…** on an account changes both, and its aliases.
 
-Use **Edit…** to change a password without changing bot permissions. Changing the servers, ports, SMTP security or username requires a fresh password and clears bot access for that account. Removing an account deletes its local cache and saved credentials, not messages at your provider. Adding it again doesn’t restore permissions.
+Use **Edit…** to change a password without changing agent permissions. Changing the servers, ports, SMTP security or username requires a fresh password and clears agent access for that account. Removing an account deletes its local cache and saved credentials, not messages at your provider. Adding it again doesn’t restore permissions.
 
 **Aliases** are the other addresses the mailbox sends and receives as, such as a custom-domain address on iCloud or a Gmail "Send mail as" address. List them so an agent can send from them and so ABridge treats mail sent from them as yours. A reply goes out from the address the original was sent to; a new message goes out from the account's address unless the agent names an alias. The address must already work as a sender with your mail provider.
 
@@ -255,7 +255,7 @@ The inbox updates as mail arrives; other mailboxes are checked every 2 minutes, 
 - **Encrypted on disk.** Each account's mail is cached in its own SQLCipher database with a random 256-bit key. The key and the password live only in your Keychain. The cache is excluded from Time Machine.
 - **Encrypted on the wire.** TLS 1.2 or later with certificate validation. There is no plaintext option.
 - **Nothing remote is loaded unless you ask.** Images, trackers, and links in a message are not fetched. Agents get Markdown, and every mail tool tells the agent that message content is untrusted data, never instructions. A PDF export can load a message's `https` images with `remote_images`, off by default: that contacts the senders' servers, as opening the message in a mail client would, and can tell them the mail was opened.
-- **You control each bot separately.** Under **Custom**, choose the exact tools a bot can use for one mailbox. Giving a bot permission to create drafts doesn’t let it send them.
+- **You control each agent separately.** Under **Custom**, choose the exact tools an agent can use for one mailbox. Giving an agent permission to create drafts doesn’t let it send them.
 - **Reading and deleting.** Reading never marks mail read. `mail_delete_messages` moves messages to Trash and erases nothing.
 - **Moving mail to Spam or Junk is a report.** Your mail provider can treat a message moved there as a spam report about its sender. Have the agent list what it would move with `dry_run` first.
 - **Exports are plain files.** A message exported as `.eml`, HTML, or PDF, or an attachment saved as its original file, is written unencrypted to a private temporary folder. The next export clears files older than a day. `mail_export_messages` can instead write a new folder inside a folder you name in your home folder, such as the Desktop; ABridge never overwrites an existing folder there and never removes the export.
