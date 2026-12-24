@@ -212,8 +212,10 @@ pub(super) fn send_message(
       if matches!(not.read, ConfirmationRead::Unavailable) || ctx.chat_ids.is_some() || !request.files.is_empty() {
         return MessagesError::new(
           "send_unconfirmed",
-          "Messages did not answer within 60 seconds and the send could not be confirmed in the Messages store. It \
-           may have been sent; check with messages_list_messages before retrying",
+          format!(
+            "Messages did not answer within 60 seconds. Of the requested parts, ABridge confirmed 0 of {parts}. \
+             The message may have been sent. Check Messages before retrying"
+          ),
         );
       }
       MessagesError::new(
@@ -320,13 +322,14 @@ fn looks_like_handle(text: &str) -> bool {
   }
 }
 
-/// The chat's service, when it is one Messages scripting can report for a live chat.
+/// The chat's service, when a send limited to selected chats supports it.
 fn known_service(chat: &ChatInfo) -> Option<String> {
-  chat
-    .service
-    .as_deref()
-    .map(shape::service_word)
-    .filter(|word| matches!(word.as_str(), "imessage" | "sms" | "rcs"))
+  chat.service.as_deref().and_then(selected_service)
+}
+
+/// The normalized service, when it is one Messages scripting can report for a live chat.
+pub(super) fn selected_service(value: &str) -> Option<String> {
+  Some(shape::service_word(value)).filter(|word| matches!(word.as_str(), "imessage" | "sms" | "rcs"))
 }
 
 /// Direct chats whose only participant is exactly `handle`, in the form `recipient` returns.
@@ -686,8 +689,8 @@ struct NotConfirmed {
 /// Polls for the request's new outgoing rows after `baseline`, then waits up to the settle budget for Messages to
 /// mark them sent, delivered, or failed. Every phase ends at its deadline, whatever the reads do: rows never seen
 /// are `send_unconfirmed`; rows seen return as the last good read showed them. A part marked failed in any good
-/// read is `send_failed` at once. A file comparison the deadline cuts off proves nothing: it confirms no new row and
-/// does not reject one already matched.
+/// read is `send_failed` at once. A file comparison that the deadline cuts off, or whose files change meanwhile, proves
+/// nothing: it confirms no new row and does not reject one already matched.
 fn confirm(
   path: &Path,
   ctx: &Context<'_>,
@@ -709,11 +712,15 @@ fn confirm(
       let file_deadline = settle_deadline.unwrap_or(deadline);
       let pinned = matched.len() == parts;
       let mut inconclusive = false;
-      let same_file = |staged: &Path, filename: &str, transfer: Option<&str>| {
+      let file_offset = |remaining: &[String], filename: &str, transfer: Option<&str>| {
         if !ctx.read_attachments {
-          return recorded_at(path, staged, filename);
+          // A copy we cannot read must not hide a later exact staging path. Count only what is proven.
+          return remaining
+            .iter()
+            .position(|file| recorded_at(path, Path::new(file), filename));
         }
-        match file_matches(path, staged, filename, transfer, file_deadline, &mut verified) {
+        let staged = Path::new(remaining.first()?);
+        let matched = match file_matches(path, staged, filename, transfer, file_deadline, &mut verified) {
           FileMatch::Same => true,
           FileMatch::Different => false,
           // Keeps a row already matched; an unclaimed row is skipped, and a later one may still match.
@@ -721,10 +728,11 @@ fn confirm(
             inconclusive = pinned;
             pinned
           }
-        }
+        };
+        matched.then_some(0)
       };
       // Recheck the parts in this same snapshot, without replacing a pinned row with a later send.
-      let current = new_rows(conn, same_file, request, baseline, names, &matched)?;
+      let current = new_rows(conn, file_offset, request, baseline, names, &matched)?;
       if pinned && current != matched {
         return Ok(Poll::Done(Err(MessagesError::new(
           "send_unconfirmed",
@@ -734,8 +742,8 @@ fn confirm(
       matched = current;
       found = found.max(matched.len());
       let rows = rows::page_messages(conn, &matched, ctx)?;
-      if rows.iter().any(|row| row.error != 0) {
-        return Ok(Poll::Done(finish(conn, attachment_store, rows, names)));
+      if let Some(error) = failed_parts(&rows, parts) {
+        return Ok(Poll::Done(Err(error)));
       }
       if rows.len() < parts || inconclusive {
         return Ok(Poll::Waiting);
@@ -797,8 +805,8 @@ fn confirm(
           error: MessagesError::new(
             "send_unconfirmed",
             format!(
-              "Messages accepted the send, but only {found} of {parts} part(s) appeared in the Messages store \
-               within {} seconds; the rest may have been sent. Check with messages_list_messages before retrying",
+              "Messages accepted the send. Of the requested parts, ABridge confirmed {found} of {parts} in {} seconds. \
+               The rest may have been sent. Check Messages before retrying",
               CONFIRM_BUDGET.as_secs()
             ),
           ),
@@ -817,26 +825,32 @@ fn confirm(
   }
 }
 
+/// An exact failure does not settle a missing, pending or unverifiable part of the same request.
+fn failed_parts(rows: &[MessageRow], parts: usize) -> Option<MessagesError> {
+  let mut failures = rows.iter().filter(|row| row.error != 0);
+  let first = failures.next()?;
+  let failed = 1 + failures.count();
+  let sent = rows
+    .iter()
+    .filter(|row| matches!(shape::status(row), "sent" | "delivered" | "read"))
+    .count();
+  let unknown = parts - sent - failed;
+  Some(MessagesError::new(
+    "send_failed",
+    format!(
+      "Messages marked {failed} of {parts} as not delivered (error {}). Confirmed sent: {sent}. Unconfirmed: {unknown}. \
+       Check Messages before retrying. Resend only failed parts.",
+      first.error
+    ),
+  ))
+}
+
 fn finish(
   conn: &Connection,
   attachment_store: Option<&Path>,
   rows: Vec<MessageRow>,
   names: &Names,
 ) -> Result<Value, MessagesError> {
-  let failed: Vec<&MessageRow> = rows.iter().filter(|row| row.error != 0).collect();
-  if let Some(first) = failed.first() {
-    let delivered = rows.len() - failed.len();
-    return Err(MessagesError::new(
-      "send_failed",
-      format!(
-        "Messages marked {} of {} part(s) as not delivered (error {}); {delivered} part(s) were sent. Resend only the \
-         failed part(s), after checking with messages_list_messages",
-        failed.len(),
-        rows.len(),
-        first.error
-      ),
-    ));
-  }
   let chat_guid: Option<String> = match rows.first() {
     Some(row) => conn
       .query_row(
@@ -868,7 +882,7 @@ fn finish(
 /// Match the script's parts in order, ignoring other clients' outgoing messages (including their failures).
 fn new_rows(
   conn: &Connection,
-  mut same_file: impl FnMut(&Path, &str, Option<&str>) -> bool,
+  mut file_offset: impl FnMut(&[String], &str, Option<&str>) -> Option<usize>,
   request: &Request,
   baseline: i64,
   names: &Names,
@@ -897,6 +911,7 @@ fn new_rows(
   let mut query = stmt.query(params![baseline, chat, service])?;
   let mut found = Vec::with_capacity(request.parts());
   let mut matched_chat = chat;
+  let mut next_file = 0;
   while let Some(row) = query.next()? {
     let rowid: i64 = row.get(0)?;
     if pinned.len() == request.parts() && pinned.get(found.len()) != Some(&rowid) {
@@ -929,18 +944,20 @@ fn new_rows(
         continue;
       }
     } else {
-      let file = &request.files[found.len() - usize::from(request.text.is_some())];
       if !matches!(actual.as_ref(), "" | "\u{fffc}") {
         continue;
       }
       let Some(attachment) = files.next()? else { continue };
       let filename: Option<String> = attachment.get(0)?;
       let transfer: Option<String> = attachment.get(1)?;
-      if files.next()?.is_some()
-        || !filename.is_some_and(|filename| same_file(Path::new(file), &filename, transfer.as_deref()))
-      {
+      let Some(filename) = filename else { continue };
+      if files.next()?.is_some() {
         continue;
       }
+      let Some(offset) = file_offset(&request.files[next_file..], &filename, transfer.as_deref()) else {
+        continue;
+      };
+      next_file += offset + 1;
     }
     matched_chat = chat_id;
     found.push(rowid);
@@ -962,7 +979,7 @@ fn recorded_at(store: &Path, staged: &Path, filename: &str) -> bool {
 enum FileMatch {
   Same,
   Different,
-  /// The deadline ended the comparison before any difference.
+  /// The deadline ended the comparison before any difference, or a file changed while it was read.
   Inconclusive,
 }
 
@@ -1037,10 +1054,13 @@ fn same_bytes(
       return Ok(FileMatch::Inconclusive);
     }
   }
+  #[cfg(test)]
+  super::send_tests::after_byte_comparison(staged, actual);
   // A file written during the comparison is compared again next time.
-  if [stamp(&source)?, stamp(&copy)?] == stamps {
-    verified.push(stamps);
+  if [stamp(&source)?, stamp(&copy)?] != stamps {
+    return Ok(FileMatch::Inconclusive);
   }
+  verified.push(stamps);
   Ok(FileMatch::Same)
 }
 

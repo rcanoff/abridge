@@ -285,7 +285,7 @@ fn a_row_marked_with_an_error_is_send_failed() {
   let error = send(&store, json!({ "to": JORDAN, "text": "Running late" })).expect_err("failed");
   assert_eq!(error.code, "send_failed");
   assert!(
-    error.message.contains("not delivered") && error.message.contains("0 part(s) were sent"),
+    error.message.contains("1 of 1 as not delivered") && error.message.contains("Confirmed sent: 0. Unconfirmed: 0."),
     "{}",
     error.message
   );
@@ -298,7 +298,7 @@ fn rows_that_never_appear_are_send_unconfirmed() {
   let _budget = set_test_budget(Duration::ZERO);
   let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect_err("unconfirmed");
   assert_eq!(error.code, "send_unconfirmed");
-  assert!(error.message.contains("may have been sent") && error.message.contains("messages_list_messages"));
+  assert!(error.message.contains("may have been sent") && error.message.contains("Check Messages before retrying"));
 }
 
 #[test]
@@ -510,7 +510,7 @@ fn a_different_file_with_the_same_name_and_size_does_not_confirm() {
   )
   .expect_err("only text matched");
   assert_eq!(error.code, "send_unconfirmed");
-  assert!(error.message.contains("1 of 2 part(s)"));
+  assert!(error.message.contains("confirmed 1 of 2"));
   assert_eq!(runner.calls(), 1);
 }
 
@@ -628,6 +628,65 @@ fn a_comparison_cut_off_at_the_deadline_is_not_a_difference() {
   }
 }
 
+thread_local! {
+  /// Runs once, after equal bytes are read and before the files are checked for changes.
+  static RUN_AFTER_COMPARE: std::cell::Cell<Option<fn(&Path, &Path)>> = const { std::cell::Cell::new(None) };
+}
+
+/// Clears an unused hook, also when the test panics.
+struct CompareHookGuard;
+
+impl Drop for CompareHookGuard {
+  fn drop(&mut self) {
+    RUN_AFTER_COMPARE.set(None);
+  }
+}
+
+pub(super) fn after_byte_comparison(source: &Path, copy: &Path) {
+  if let Some(run) = RUN_AFTER_COMPARE.take() {
+    run(source, copy);
+  }
+}
+
+/// One more byte, so the size changes whatever the clock resolution.
+fn append_byte(path: &Path) {
+  use std::io::Write;
+  std::fs::OpenOptions::new()
+    .append(true)
+    .open(path)
+    .and_then(|mut file| file.write_all(b"!"))
+    .expect("append");
+}
+
+#[test]
+fn a_file_changed_during_comparison_does_not_confirm() {
+  let changes: [fn(&Path, &Path); 2] = [|source, _| append_byte(source), |_, copy| append_byte(copy)];
+  for change in changes {
+    let store = sample_store();
+    let runner = fake(
+      &store,
+      Fake::Outbox(|path, request| {
+        let copy = messages_copy(path);
+        std::fs::copy(request["files"][0].as_str().expect("staged"), &copy).expect("Messages copy");
+        write_rows(
+          path,
+          &json!({"chat_guid": DIRECT, "files": [copy]}),
+          1,
+          RowState::Delivered,
+        );
+      }),
+    );
+    let _budget = set_test_budget(Duration::ZERO);
+    let file = home_file(&store, "card.txt", b"right");
+    let _hook = CompareHookGuard;
+    RUN_AFTER_COMPARE.set(Some(change));
+    let error = send(&store, json!({"chat_identifier": DIRECT, "file_paths": [file]})).expect_err("unstable file");
+    assert!(RUN_AFTER_COMPARE.take().is_none(), "the files were never compared");
+    assert_eq!(error.code, "send_unconfirmed");
+    assert_eq!(runner.calls(), 1);
+  }
+}
+
 #[test]
 fn an_undecided_copy_does_not_hide_the_next_exact_row() {
   let store = sample_store();
@@ -673,8 +732,14 @@ fn an_unverified_copy_does_not_prompt_a_retry_after_timeout() {
       .map(|output| output.payload)
       .expect_err("no file access or comparison budget");
     assert_eq!(error.code, "send_unconfirmed");
+    assert!(error.message.contains("Messages did not answer"), "{}", error.message);
     assert!(error.message.contains("may have been sent"), "{}", error.message);
-    assert!(error.message.contains("before retrying"), "{}", error.message);
+    assert!(error.message.contains("confirmed 0 of 1"), "{}", error.message);
+    assert!(
+      error.message.contains("Check Messages before retrying"),
+      "{}",
+      error.message
+    );
     assert!(!error.message.contains("permission"), "{}", error.message);
     assert_eq!(runner.calls(), 1);
   }
@@ -1059,7 +1124,7 @@ fn a_timeout_after_rows_appeared_does_not_blame_a_permission_prompt() {
   .expect_err("one part missing");
   assert_eq!(error.code, "send_unconfirmed");
   assert!(!error.message.contains("permission prompt"), "{}", error.message);
-  assert!(error.message.contains("1 of 2 part(s)"), "{}", error.message);
+  assert!(error.message.contains("confirmed 1 of 2"), "{}", error.message);
 }
 
 #[test]

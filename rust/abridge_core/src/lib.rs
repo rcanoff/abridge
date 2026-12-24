@@ -88,6 +88,17 @@ pub fn list_message_chats_for_settings() -> Result<Vec<AgentResourceChoice>, Cor
     .map_err(|error| settings_error("Messages chats", error.code))
 }
 
+/// Shared by the local card picker and exact lookup inside selected cards. Dialing
+/// prefixes, extensions, pauses and waits are significant; decorative spacing is not.
+#[uniffi::export]
+pub fn contact_handle_key(handle: String) -> String {
+  let mut key = handle.to_lowercase();
+  if !key.contains('@') {
+    key.retain(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | '-' | '.'));
+  }
+  key
+}
+
 /// For Settings on the server Mac only. No MCP tool returns this unscoped list.
 #[uniffi::export]
 pub fn list_note_folders_for_settings() -> Result<Vec<AgentResourceChoice>, CoreError> {

@@ -128,39 +128,48 @@ struct Ranked<'i> {
 }
 
 pub(crate) fn search_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -> Result<Value, MessagesError> {
-  search(path, &Request::read(arguments)?, ctx)
+  search(path, &Request::read(arguments)?, ctx, Some)
 }
 
 /// The best `window` hits in the `messages_search_messages` response shape, without its page cap: the candidates
-/// `abridge_search_items` ranks against the other stores.
+/// `abridge_search_items` ranks against the other stores. `project` reduces or drops each hit as it is shaped, so a
+/// deep window never holds every full message.
 pub(crate) fn search_window(
   path: &Path,
   query: &str,
   window: usize,
   ctx: &Context<'_>,
+  project: fn(Value) -> Option<Value>,
 ) -> Result<Value, MessagesError> {
   let arguments = json!({ "query": query });
   let request = Request {
     limit: window,
     ..Request::read(&arguments)?
   };
-  search(path, &request, ctx)
+  search(path, &request, ctx, project)
 }
 
-fn search(path: &Path, request: &Request<'_>, ctx: &Context<'_>) -> Result<Value, MessagesError> {
+fn search(
+  path: &Path,
+  request: &Request<'_>,
+  ctx: &Context<'_>,
+  project: fn(Value) -> Option<Value>,
+) -> Result<Value, MessagesError> {
   let mut names = ctx.names();
   if ctx.chat_ids.is_some() {
     return store::with_scoped_snapshot(path, ctx.chat_ids, |conn| {
       let resolved = request.resolve(conn, path, &mut names)?;
       let index = build_index(conn)?;
       let ranked = rank(&index, request, &resolved, &names);
-      shape_page(conn, path, ctx, &index, &ranked, &names)
+      shape_page(conn, path, ctx, &index, &ranked, &names, project)
     });
   }
   let resolved = store::with_snapshot(path, |conn| request.resolve(conn, path, &mut names))?;
   let index = cached_index(path)?;
   let ranked = rank(&index, request, &resolved, &names);
-  store::with_snapshot(path, |conn| shape_page(conn, path, ctx, &index, &ranked, &names))
+  store::with_snapshot(path, |conn| {
+    shape_page(conn, path, ctx, &index, &ranked, &names, project)
+  })
 }
 
 fn rank<'i>(index: &'i Index, request: &Request<'_>, resolved: &Resolved, names: &Names) -> Ranked<'i> {
@@ -229,6 +238,7 @@ fn shape_page(
   index: &Index,
   ranked: &Ranked<'_>,
   names: &Names,
+  project: fn(Value) -> Option<Value>,
 ) -> Result<Value, MessagesError> {
   let mut shown = Vec::with_capacity(ranked.hits.len());
   for hits in ranked.hits.chunks(SHAPE_CHUNK) {
@@ -246,7 +256,7 @@ fn shape_page(
       .collect();
     shown.extend(hits.iter().filter_map(|(doc, hit)| {
       let object = shaped.remove(&doc.rowid)?;
-      Some(hit_json(object, index, doc, hit, names))
+      project(hit_json(object, index, doc, hit, names))
     }));
   }
   let mut object = Map::new();

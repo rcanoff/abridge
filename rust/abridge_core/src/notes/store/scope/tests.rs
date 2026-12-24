@@ -90,6 +90,39 @@ fn choices_show_paths_and_opaque_stable_ids() {
   assert_ne!(folder_id(&store, "Personal / Renamed"), before);
 }
 
+/// Reads settle on identifiers alone, so a missing name must not hide a folder they still share.
+#[test]
+fn unnamed_folders_stay_offered_and_readable() {
+  for missing in ["NULL", "''", "' '"] {
+    for (unnamed, title) in [
+      ("1", "Unnamed account / Notes / Archive"),
+      ("2", "Personal / Untitled folder / Archive"),
+      ("3", "Personal / Notes / Untitled folder"),
+      ("1, 2, 3", "Unnamed account / Untitled folder / Untitled folder"),
+    ] {
+      let (_db, store) = sample_store();
+      let selected = [folder_id(&store, ARCHIVE)];
+
+      edit(
+        &store,
+        &format!("UPDATE ZICCLOUDSYNCINGOBJECT SET ZNAME = {missing}, ZTITLE2 = {missing} WHERE Z_PK IN ({unnamed});"),
+      );
+      assert_eq!(folder_id(&store, title), selected[0], "{missing}, {unnamed}");
+      let snap = load_ids(&store, &selected);
+      assert_eq!(pks(&snap.folders), [3], "{missing}, {unnamed}");
+      assert_eq!(pks(&snap.notes), [12, 13, 18], "{missing}, {unnamed}");
+
+      edit(
+        &store,
+        "UPDATE ZICCLOUDSYNCINGOBJECT SET ZNAME = 'Personal' WHERE Z_PK = 1;
+         UPDATE ZICCLOUDSYNCINGOBJECT SET ZTITLE2 = 'Notes' WHERE Z_PK = 2;
+         UPDATE ZICCLOUDSYNCINGOBJECT SET ZTITLE2 = 'Archive' WHERE Z_PK = 3;",
+      );
+      assert_eq!(folder_id(&store, ARCHIVE), selected[0], "{missing}, {unnamed}");
+    }
+  }
+}
+
 #[test]
 fn ineligible_folders_are_neither_offered_nor_readable() {
   for change in [

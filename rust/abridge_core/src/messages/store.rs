@@ -39,7 +39,7 @@ pub(crate) fn with_scoped_snapshot<T>(
   }
   let tx = conn.unchecked_transaction()?;
   if let Some(ids) = chat_ids {
-    scope::apply(&tx, ids)?;
+    scope::apply(path, &tx, ids)?;
   }
   let result = read(&tx);
   tx.rollback()?;

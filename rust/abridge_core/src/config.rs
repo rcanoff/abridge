@@ -20,6 +20,8 @@ pub struct BotApprovals {
 pub struct AgentResourceChoice {
   pub id: String,
   pub title: String,
+  /// Whether an agent limited to this selection can also send to it. False for a read-only chat and for folders.
+  pub supports_selected_send: bool,
 }
 
 /// An exact grant for one credential. An absent resource scope means all and an empty one means none;

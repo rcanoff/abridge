@@ -14,6 +14,8 @@ struct AgentResourceCheckTests {
 
     private let work = BotResource(id: "a", title: "Work")
     private let home = BotResource(id: "b", title: "Home")
+    /// The same chat as `work`, on a service that selected sends support.
+    private let chat = BotResource(id: "a", title: "Work", supportsSelectedSend: true)
 
     private func grants() -> OSAccessGrantSnapshot {
         var grants = OSAccessGrantSnapshot(from: TestStores.appStore())
@@ -115,9 +117,31 @@ struct AgentResourceCheckTests {
     @Test
     func askIsNotReportedAsUnconditionalAccess() async throws {
         let send = "messages_send_message"
-        #expect(try await check(send, in: .messages, asking: true).outcome(using: catalog([work])) == .asks)
+        #expect(try await check(send, in: .messages, asking: true).outcome(using: catalog([chat])) == .asks)
         #expect(try await check(send, in: .messages, asking: true, targets: ["b"])
             .outcome(using: catalog([work, home])) == .notShared(destination: false))
+    }
+
+    @Test(arguments: [false, true])
+    func selectedSendsNeedASupportedService(asking: Bool) async throws {
+        let send = "messages_send_message"
+        // The list on screen may be older, so only the current chat decides.
+        let blocked = try check(send, in: .messages, asking: asking, visible: [chat])
+        let outcome = try #require(await blocked.outcome(using: catalog([work])))
+        #expect(outcome == .unsupportedService)
+        #expect(blocked.issue(outcome) == "ABridge can’t send to this chat’s service.")
+        #expect(try await check(send, in: .messages, asking: asking, visible: [work]).outcome(using: catalog([chat]))
+            == (asking ? .asks : .allowed))
+    }
+
+    @Test(arguments: [false, true])
+    func unsupportedServiceBlocksOnlySelectedSends(asking: Bool) async throws {
+        let expected: BotResourceCheck.Outcome = asking ? .asks : .allowed
+        let current = catalog([work])
+        #expect(try await check("messages_send_message", in: .messages, scope: nil, asking: asking)
+            .outcome(using: current) == expected)
+        #expect(try await check("messages_list_messages", in: .messages, asking: asking)
+            .outcome(using: current) == expected)
     }
 
     // MARK: Freshness
@@ -153,7 +177,7 @@ struct AgentResourceCheckTests {
     @Test
     func askNeedsAVisibleTargetToo() async throws {
         let send = "messages_send_message"
-        let current = catalog([work])
+        let current = catalog([chat])
         #expect(try await check(send, in: .messages, asking: true, visible: [work]).outcome(using: current) == .asks)
         #expect(try await check(send, in: .messages, asking: true, visible: []).outcome(using: current)
             == .stale(destination: false))
@@ -223,5 +247,14 @@ struct AgentResourceCheckTests {
         #expect(first.allSatisfy { !$0.title.contains("private-id") })
         let ambiguous = try await catalog([work, BotResource(id: "a", title: "Other"), home]).resources(for: .notes)
         #expect(ambiguous == [home])
+    }
+
+    @Test
+    func duplicateNamesKeepTheirSendCapability() async throws {
+        let twin = BotResource(id: "c", title: "Work")
+        let resources = try await catalog([chat, twin]).resources(for: .messages)
+        #expect(resources.count == 2)
+        #expect(resources.allSatisfy { $0.title != "Work" })
+        #expect(resources.filter(\.supportsSelectedSend).map(\.id) == ["a"])
     }
 }

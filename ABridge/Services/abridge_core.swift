@@ -1421,12 +1421,20 @@ public func FfiConverterTypeTunnelSession_lower(_ value: TunnelSession) -> UInt6
 public struct AgentResourceChoice: Equatable, Hashable {
     public var id: String
     public var title: String
+    /**
+     * Whether an agent limited to this selection can also send to it. False for a read-only chat and for folders.
+     */
+    public var supportsSelectedSend: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(id: String, title: String) {
+    public init(id: String, title: String, 
+        /**
+         * Whether an agent limited to this selection can also send to it. False for a read-only chat and for folders.
+         */supportsSelectedSend: Bool) {
         self.id = id
         self.title = title
+        self.supportsSelectedSend = supportsSelectedSend
     }
 
     
@@ -1446,13 +1454,15 @@ public struct FfiConverterTypeAgentResourceChoice: FfiConverterRustBuffer {
         return
             try AgentResourceChoice(
                 id: FfiConverterString.read(from: &buf), 
-                title: FfiConverterString.read(from: &buf)
+                title: FfiConverterString.read(from: &buf), 
+                supportsSelectedSend: FfiConverterBool.read(from: &buf)
         )
     }
 
     public static func write(_ value: AgentResourceChoice, into buf: inout [UInt8]) {
         FfiConverterString.write(value.id, into: &buf)
         FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.supportsSelectedSend, into: &buf)
     }
 }
 
@@ -4220,6 +4230,17 @@ fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: In
         print("uniffiFutureContinuationCallback invalid handle")
     }
 }
+/**
+ * Shared by the local card picker and exact lookup inside selected cards. Dialing
+ * prefixes, extensions, pauses and waits are significant; decorative spacing is not.
+ */
+public func contactHandleKey(handle: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_abridge_core_fn_func_contact_handle_key(
+        FfiConverterString.lower(handle),$0
+    )
+})
+}
 public func createServer(config: ServerConfig, provider: ProviderBridge)throws  -> ServerHandle  {
     return try  FfiConverterTypeServerHandle_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
     uniffi_abridge_core_fn_func_create_server(
@@ -4351,6 +4372,9 @@ private let initializationResult: InitializationResult = {
     let scaffolding_contract_version = ffi_abridge_core_uniffi_contract_version()
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
+    }
+    if (uniffi_abridge_core_checksum_func_contact_handle_key() != 58004) {
+        return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_func_create_server() != 7116) {
         return InitializationResult.apiChecksumMismatch

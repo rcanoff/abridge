@@ -44,15 +44,16 @@ pub(crate) fn settings_folders(path: &Path) -> Result<Vec<AgentResourceChoice>, 
     let mut choices: Vec<AgentResourceChoice> = folders
       .iter()
       .filter_map(|(pk, folder)| {
-        let mut names = path_to_root(&folders, *pk)?
+        let mut names: Vec<&str> = path_to_root(&folders, *pk)?
           .iter()
-          .map(|pk| titles.get(pk).copied())
-          .collect::<Option<Vec<_>>>()?;
-        names.push(accounts.get(&folder.account)?);
+          .map(|pk| titles.get(pk).copied().unwrap_or("Untitled folder"))
+          .collect();
+        names.push(accounts.get(&folder.account).copied().unwrap_or("Unnamed account"));
         names.reverse();
         Some(AgentResourceChoice {
           id: folder.id.clone(),
           title: names.join(" / "),
+          supports_selected_send: false,
         })
       })
       .collect();

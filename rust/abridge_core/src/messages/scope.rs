@@ -1,8 +1,8 @@
 //! Per-agent chat scope: which chats can be selected, and the projection of one snapshot down to the selected ones.
 //!
-//! A selection is a hash of the chat's GUID, style, service, participants, and recorded membership events (those in
-//! Recently Deleted too), so a replaced chat or a changed group matches nothing until it is selected again. A chat
-//! whose identity is incomplete or ambiguous has no ID. No message text is read here.
+//! The snapshot identifies a chat by GUID, style, service, participants and recorded membership events (including
+//! Recently Deleted). Group selections also expire when that identity disappears, even if it later returns.
+//! A chat whose identity is incomplete or ambiguous has no ID. No message text is read here.
 
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
@@ -12,8 +12,11 @@ use std::path::Path;
 
 use super::error::MessagesError;
 use super::rows::VISIBLE;
+use super::send::selected_service;
 use super::store;
 use crate::AgentResourceChoice;
+
+mod revisions;
 
 const GROUP_STYLE: i64 = 43;
 const DIRECT_STYLE: i64 = 45;
@@ -99,10 +102,11 @@ type PerChat<T> = HashMap<i64, Option<BTreeSet<T>>>;
 
 /// The chats Settings offers, by label. Local only: labels hold handles and group names.
 pub(crate) fn settings_chats(path: &Path) -> Result<Vec<AgentResourceChoice>, MessagesError> {
-  let mut choices: Vec<AgentResourceChoice> = store::with_snapshot(path, conversations)?
+  let mut choices: Vec<AgentResourceChoice> = store::with_snapshot(path, |conn| revisions::current(path, conn, true))?
     .into_iter()
     .map(|chat| AgentResourceChoice {
       title: chat.title(),
+      supports_selected_send: !chat.handles.is_empty() && selected_service(&chat.service).is_some(),
       id: chat.id,
     })
     .collect();
@@ -122,12 +126,17 @@ pub(crate) fn settings_chats(path: &Path) -> Result<Vec<AgentResourceChoice>, Me
 
 /// Limits every later read on this snapshot to the selected chats. Only the connection's in-memory temporary schema
 /// changes; the store itself is open read-only.
-pub(super) fn apply(conn: &Connection, chat_ids: &[String]) -> Result<(), MessagesError> {
+pub(super) fn apply(path: &Path, conn: &Connection, chat_ids: &[String]) -> Result<(), MessagesError> {
+  let choices = if chat_ids.is_empty() {
+    Vec::new()
+  } else {
+    revisions::current(path, conn, false)?
+  };
   conn.execute_batch("PRAGMA query_only=OFF; CREATE TEMP TABLE abridge_scope_chat (id INTEGER PRIMARY KEY);")?;
   if !chat_ids.is_empty() {
     let selected: HashSet<&str> = chat_ids.iter().map(String::as_str).collect();
     let mut seed = conn.prepare("INSERT INTO temp.abridge_scope_chat (id) VALUES (?1)")?;
-    for chat in conversations(conn)? {
+    for chat in choices {
       if selected.contains(chat.id.as_str()) {
         seed.execute([chat.rowid])?;
       }
@@ -257,6 +266,10 @@ fn identifier(guid: &str, style: i64, service: &str, handles: &BTreeSet<String>,
     frame(&item_type.to_be_bytes());
     frame(&action.to_be_bytes());
   }
+  selection_id(hash)
+}
+
+fn selection_id(hash: Sha256) -> String {
   let mut id = String::from("chat-v1-");
   for byte in hash.finalize() {
     // Writing to a String cannot fail.
@@ -643,6 +656,24 @@ mod tests {
   }
 
   #[test]
+  fn choices_say_whether_a_selected_send_works() {
+    for (service, can_send) in [("iMessage", true), ("SMS", true), ("RCS", true), ("Jabber", false)] {
+      let store = sample_store();
+      store
+        .connection()
+        .execute("UPDATE chat SET service_name = ?1 WHERE ROWID = 1", params![service])
+        .expect("set service");
+      let choice = settings_chats(&store.path)
+        .expect("choices")
+        .into_iter()
+        .find(|choice| choice.title == format!("{JORDAN} · {service}"))
+        .expect("selectable chat");
+      assert_eq!(choice.supports_selected_send, can_send, "{service}");
+      assert_eq!(read(&store, Some(&[choice.id]), CHATS), [DIRECT], "{service}");
+    }
+  }
+
+  #[test]
   fn a_deleted_membership_change_needs_a_new_selection() {
     let store = sample_store();
     let ids = grant(&store, "Trip Crew");
@@ -650,6 +681,53 @@ mod tests {
     recover_from(&store, "G-REMOVE", 2);
     drop_live_rows(&store, "G-REMOVE");
     assert!(read(&store, Some(&ids), CHATS).is_empty());
+  }
+
+  #[test]
+  fn purging_a_membership_event_cannot_restore_an_old_selection() {
+    for observe_in_settings in [false, true] {
+      let store = sample_store();
+      let group = grant(&store, "Trip Crew");
+      let direct = grant(&store, JORDAN);
+      group_event(&store, "G-EXPIRED", 1, 0);
+      recover_from(&store, "G-EXPIRED", 2);
+      drop_live_rows(&store, "G-EXPIRED");
+      if observe_in_settings {
+        assert_ne!(grant(&store, "Trip Crew"), group);
+      } else {
+        assert!(read(&store, Some(&group), CHATS).is_empty());
+      }
+      change(
+        &store,
+        "DELETE FROM chat_recoverable_message_join WHERE message_id IN \
+         (SELECT ROWID FROM message WHERE guid = 'G-EXPIRED'); DELETE FROM message WHERE guid = 'G-EXPIRED'",
+      );
+      assert!(read(&store, Some(&group), CHATS).is_empty());
+      assert_eq!(read(&store, Some(&direct), CHATS), [DIRECT]);
+      let renewed = grant(&store, "Trip Crew");
+      assert_ne!(group, renewed);
+      assert_eq!(read(&store, Some(&renewed), CHATS), [GROUP]);
+      assert!(read(&store, Some(&group), CHATS).is_empty());
+    }
+  }
+
+  #[test]
+  fn a_changed_participant_set_stays_revoked_without_any_retained_event() {
+    let store = sample_store();
+    let old = grant(&store, "Trip Crew");
+    change(
+      &store,
+      "INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (2, 3)",
+    );
+    let interim = grant(&store, "Trip Crew");
+    change(
+      &store,
+      "DELETE FROM chat_handle_join WHERE chat_id = 2 AND handle_id = 3",
+    );
+    assert!(read(&store, Some(&old), CHATS).is_empty());
+    assert!(read(&store, Some(&interim), CHATS).is_empty());
+    let fresh = grant(&store, "Trip Crew");
+    assert_eq!(read(&store, Some(&fresh), CHATS), [GROUP]);
   }
 
   struct NoVision;

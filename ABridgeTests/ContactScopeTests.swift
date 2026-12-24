@@ -18,7 +18,7 @@ struct ContactScopeTests {
             card.familyName = "Park"
             card.emailAddresses = [CNLabeledValue(label: nil, value: email as NSString)]
             card.phoneNumbers = [CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: "+1 (415) 555-0100"))]
-            card.contactRelations = [CNLabeledValue(label: nil, value: CNContactRelation(name: "Jordan Hidden"))]
+            card.contactRelations = [CNLabeledValue(label: "Hidden", value: CNContactRelation(name: "Jordan Hidden"))]
             store.contactContainers[card.identifier] = "container-1"
         }
         store.contacts = [home, work]
@@ -108,13 +108,14 @@ struct ContactScopeTests {
         for operation in ["get_contact", "update_contact"] {
             let response = try call(operation, ["contact_identifier": home.identifier], ids: selected)
             #expect(response.ok)
-            #expect(response.payloadJson.contains("contact_relations") == false)
-            #expect(response.payloadJson.contains("Jordan Hidden") == false)
+            #expect(response.payloadJson.contains(#""contact_relations":null"#))
+            #expect(response.payloadJson.contains("Hidden") == false)
             #expect(response.payloadJson.contains("container-1") == false)
         }
         #expect(try call("list_contacts", ids: selected).payloadJson.contains("container-1") == false)
         store.fetchError = nil
         let full = try call("get_contact", ["contact_identifier": home.identifier], ids: nil)
+        #expect(full.payloadJson.contains(#""contact_relations":[{"#))
         #expect(full.payloadJson.contains("Jordan Hidden"))
         #expect(full.payloadJson.contains("container-1"))
     }
@@ -193,11 +194,14 @@ struct ContactScopeTests {
     }
 
     @Test(arguments: zip(
-        [["name": "par ril"], ["email_address": "RILEY@HOME.EXAMPLE"], ["phone_number": "415-555-0100"],
-         ["name": "Morgan"], ["email_address": "riley@work.example"], ["phone_number": "0100"], ["name": " "]],
-        [true, true, true, false, false, false, false]
+        [["name": "par ril"], ["email_address": "RILEY@HOME.EXAMPLE"], ["phone_number": "+1 415-555-0100"],
+         ["phone_number": "+1.415.555.0100"], ["phone_number": "+14155550100"], ["phone_number": "415-555-0100"],
+         ["name": "Morgan"], ["email_address": "riley@work.example"], ["phone_number": "0100"], ["name": " "],
+         ["phone_number": "ext."]],
+        [true, true, true, true, true, false, false, false, false, false, false]
     ))
     func searchMatchesInsideTheSelection(fields: [String: String], matches: Bool) throws {
+        home.phoneNumbers.append(CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: "ext.")))
         let found = try identifiers(call("search_contacts", fields, ids: [home.identifier]))
         #expect(found == (matches ? [home.identifier] : []))
     }
@@ -256,6 +260,20 @@ struct ContactScopeTests {
 }
 
 extension ContactScopeTests {
+    @Test(arguments: [("202-555-0100", "202-5550 ext. 100"), ("+1 202-555-0100", "+44 202-555-0100"),
+                      ("+1 202-555-0100", "202-555-0100"), ("202-555-0100", "555-0100"),
+                      ("555,1", "555;1"), ("555#", "555"), ("+1202", "1202"), ("020 7946 0102", "20 7946 0102")])
+    func phoneSearchTellsSelectedCardsApart(first: String, second: String) throws {
+        let phones = [(home, first), (work, second)]
+        for (card, phone) in phones {
+            card.phoneNumbers = [CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: phone))]
+        }
+        for (card, phone) in phones {
+            let response = try call("search_contacts", ["phone_number": phone], ids: phones.map(\.0.identifier))
+            #expect(try identifiers(response) == [card.identifier])
+        }
+    }
+
     @Test func aCardChangedWhileAnUpdateWaitsIsNotEdited() throws {
         let fields = ["contact_identifier": home.identifier, "given_name": "Morgan"]
         let update = try review("update_contact", fields, ids: [home.identifier, work.identifier])

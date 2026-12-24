@@ -66,9 +66,11 @@ const CREATE_ATTEMPTS: u32 = 4;
 const REMOVE_DEPTH: u32 = 32;
 
 unsafe extern "C" {
-  fn openat(dirfd: i32, path: *const i8, flags: i32, mode: i32) -> i32;
+  // Mode is variadic, not a fourth fixed parameter (different calling conventions on Apple Silicon).
+  fn openat(dirfd: i32, path: *const i8, flags: i32, ...) -> i32;
   fn mkdirat(dirfd: i32, path: *const i8, mode: u32) -> i32;
   fn unlinkat(dirfd: i32, path: *const i8, flags: i32) -> i32;
+  fn renameat(oldfd: i32, old: *const i8, newfd: i32, new: *const i8) -> i32;
   fn close(fd: i32) -> i32;
   fn dup(fd: i32) -> i32;
   fn fdopendir(fd: i32) -> *mut std::ffi::c_void;
@@ -225,6 +227,11 @@ pub(crate) struct OpenDir {
 }
 
 impl OpenDir {
+  /// Serializes read-modify-write access to this directory until the handle is dropped.
+  pub(crate) fn lock(&self) -> io::Result<()> {
+    self.file.lock()
+  }
+
   /// Open an existing real directory, or create it mode 0700. A symlink or non-directory is an error.
   pub(crate) fn establish(path: &Path) -> io::Result<Self> {
     match open_dir_nofollow(path) {
@@ -326,6 +333,26 @@ impl OpenDir {
 
   pub(crate) fn write_bytes(&self, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     self.write_reader(name, &mut io::Cursor::new(bytes))
+  }
+
+  /// Publish a complete replacement in one operation. Until then, readers see the previous file.
+  pub(crate) fn replace_contents(&self, name: &str, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let dest = c_name(name)?;
+    let temp = c_name(&format!(".pending-{}", random_hex()?))?;
+    let mut file = create_exclusive(&self.file, &temp)?;
+    let publish = || {
+      set_mode(&file, 0o600)?;
+      write(&mut file)?;
+      file.sync_all()?;
+      let fd = self.file.as_raw_fd();
+      // Safety: both paths are single components of this open directory. A destination symlink is replaced.
+      cvt(unsafe { renameat(fd, temp.as_ptr(), fd, dest.as_ptr()) }).map(|_| ())
+    };
+    let result = publish();
+    if result.is_err() {
+      let _ = unlink_entry(&self.file, &temp, false);
+    }
+    result
   }
 
   /// Read `name` without following a symlink, and refuse anything that is not a regular file

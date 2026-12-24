@@ -20,7 +20,10 @@ struct BotResourceCatalog {
 
     static let live = BotResourceCatalog { kind in
         switch kind {
-        case .messages: try listMessageChatsForSettings().map { BotResource(id: $0.id, title: $0.title) }
+        case .messages:
+            try listMessageChatsForSettings().map {
+                BotResource(id: $0.id, title: $0.title, supportsSelectedSend: $0.supportsSelectedSend)
+            }
         case .notes: try listNoteFoldersForSettings().map { BotResource(id: $0.id, title: $0.title) }
         case .contacts: try LiveContactsStore.settingsContacts()
         default: []
@@ -53,7 +56,10 @@ struct BotResourceCatalog {
         let titles = Dictionary(grouping: unique, by: \.title)
         return unique.map { item in
             guard titles[item.title, default: []].count > 1 else { return item }
-            return BotResource(id: item.id, title: "\(item.title) · \(Self.discriminator(item.id))")
+            return BotResource(
+                id: item.id, title: "\(item.title) · \(Self.discriminator(item.id))",
+                supportsSelectedSend: item.supportsSelectedSend
+            )
         }
         .sorted {
             let order = $0.title.localizedStandardCompare($1.title)

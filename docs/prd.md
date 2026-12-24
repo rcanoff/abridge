@@ -339,7 +339,7 @@ Messages, Notes and Contacts each offer three choices per agent:
 
 Requirements:
 
-- A recorded change to a group’s members requires selecting that chat again, even if the original members return. Renaming it does not.
+- A change to a group’s members observed by ABridge requires selecting that chat again, even if the original members return and Messages later deletes the event. Renaming it does not. ABridge cannot detect changes reversed and erased before it reads the store.
 - Folder selections do not include subfolders. Smart folders cannot be selected. A note’s access follows its current folder.
 - Contact selections cover individual cards, not other cards linked to the same person. Unshared contacts are not used to find or name people in Messages.
 - An item that is missing or cannot be matched exactly gives no access. Settings marks it unavailable until the user removes or reselects it; ABridge never substitutes a similar item.

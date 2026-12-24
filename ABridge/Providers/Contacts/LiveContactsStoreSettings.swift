@@ -75,20 +75,22 @@ extension LiveContactsStore {
         account: (String) throws -> String?
     ) throws -> [BotResource] {
         func keys(_ card: BotResource) -> Set<String> {
-            Set(handles[card.id, default: []].map(handleKey))
+            Set(handles[card.id, default: []].map(contactHandleKey))
         }
         let uses = Dictionary(group.flatMap(keys).map { ($0, 1) }, uniquingKeysWith: +)
         func compact(_ card: BotResource) -> [String] {
             let all = handles[card.id, default: []]
             guard let first = all.first else { return [] }
-            guard let own = all.first(where: { uses[handleKey($0)] == 1 }), own != first else { return [first] }
+            guard let own = all.first(where: { uses[contactHandleKey(handle: $0)] == 1 }), own != first else {
+                return [first]
+            }
             return [first, own]
         }
-        let sameLabel = Dictionary(grouping: group) { compact($0).map(handleKey) }
+        let sameLabel = Dictionary(grouping: group) { compact($0).map(contactHandleKey) }
         let sameHandles = Dictionary(grouping: group, by: keys)
         return try group.map { card in
             let short = compact(card)
-            var parts = sameLabel[short.map(handleKey)]?.count == 1 ? short : handles[card.id, default: []]
+            var parts = sameLabel[short.map(contactHandleKey)]?.count == 1 ? short : handles[card.id, default: []]
             if let twins = sameHandles[keys(card)], twins.count > 1,
                let name = try account(card.id), !name.isEmpty
             {
@@ -98,13 +100,6 @@ extension LiveContactsStore {
                 id: card.id, title: "\(card.title) – \(parts.joined(separator: ", "))"
             )
         }
-    }
-
-    /// Ignores letter case and phone punctuation. Keeps a leading plus, extensions and dialing controls, because
-    /// they change which number is called.
-    private nonisolated static func handleKey(_ handle: String) -> String {
-        let lowercased = handle.lowercased()
-        return lowercased.contains("@") ? lowercased : lowercased.filter { !$0.isWhitespace && !"()-.".contains($0) }
     }
 
     nonisolated static func settingsHandles(of card: CNContact) -> [String] {

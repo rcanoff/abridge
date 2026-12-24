@@ -301,11 +301,13 @@ enum Recorded {
 
 #[test]
 fn a_send_only_agent_confirms_files_from_the_store_alone() {
-  for (recorded, read_attachments, confirmed) in [
-    (Recorded::Staged, false, true),
-    (Recorded::Tilde, false, true),
-    (Recorded::Copy, false, false),
-    (Recorded::Copy, true, true),
+  for (recorded, selected, read_attachments, confirmed) in [
+    (Recorded::Staged, true, false, true),
+    (Recorded::Tilde, true, false, true),
+    (Recorded::Copy, true, false, false),
+    (Recorded::Copy, true, true, true),
+    (Recorded::Copy, false, false, false),
+    (Recorded::Copy, false, true, true),
   ] {
     let store = sample_store();
     let path = store.path.clone();
@@ -341,7 +343,8 @@ fn a_send_only_agent_confirms_files_from_the_store_alone() {
     let ids = [id_of(&store.path, DIRECT)];
     let ctx = Context {
       read_attachments,
-      ..context(&ids)
+      chat_ids: selected.then_some(&ids),
+      ..Context::store_only()
     };
     let arguments = json!({ "to": JORDAN, "file_paths": [home_file(&store, "card.txt")] });
     let result = send_message(&store.path, &arguments, &ctx, None);
@@ -352,12 +355,72 @@ fn a_send_only_agent_confirms_files_from_the_store_alone() {
         "{recorded:?}"
       );
     } else {
-      assert_eq!(
-        result.expect_err("unconfirmed").code,
-        "send_unconfirmed",
-        "{recorded:?}"
-      );
+      let error = result.expect_err("unconfirmed");
+      assert_eq!(error.code, "send_unconfirmed", "{recorded:?}");
+      assert!(error.message.contains("confirmed 0 of 1"));
+      assert!(error.message.contains("Check Messages before retrying"));
     }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+  }
+}
+
+#[test]
+fn an_unreadable_copy_does_not_hide_the_next_staged_file() {
+  for (selected, second_fails) in [(true, false), (false, false), (true, true), (false, true)] {
+    let store = sample_store();
+    let path = store.path.clone();
+    let (requests, _guard) = runner(move |request| {
+      let conn = Connection::open(&path).unwrap();
+      let copy = path.with_file_name("Attachments").join("first.txt");
+      std::fs::copy(request["files"][0].as_str().unwrap(), &copy).unwrap();
+      let second = request["files"][1].as_str().unwrap();
+      for (guid, name, filename) in [
+        ("FIRST", "first.txt", copy.to_str().unwrap()),
+        ("SECOND", "second.txt", second),
+      ] {
+        let failed = second_fails && guid == "SECOND";
+        let row = insert_message(
+          &conn,
+          &Msg {
+            guid,
+            chat: 1,
+            minute: 500,
+            text: Some("\u{fffc}"),
+            from_me: true,
+            delivered: !failed,
+            error: if failed { 22 } else { 0 },
+            ..Msg::default()
+          },
+        );
+        insert_attachment(&conn, row, guid, filename, name, None);
+      }
+      Ok(ScriptOutcome::Accepted { sent: 2 })
+    });
+    let _budget = set_test_budget(Duration::ZERO);
+    let ids = [id_of(&store.path, DIRECT)];
+    let ctx = Context {
+      read_attachments: false,
+      chat_ids: selected.then_some(&ids),
+      ..Context::store_only()
+    };
+    let arguments = json!({
+      "chat_identifier": DIRECT,
+      "file_paths": [home_file(&store, "first.txt"), home_file(&store, "second.txt")],
+    });
+    let error = send_message(&store.path, &arguments, &ctx, None).expect_err("first file unconfirmed");
+    if second_fails {
+      assert_eq!(error.code, "send_failed");
+      assert!(error.message.contains("1 of 2 as not delivered"), "{}", error.message);
+      assert!(
+        error.message.contains("Confirmed sent: 0. Unconfirmed: 1."),
+        "{}",
+        error.message
+      );
+    } else {
+      assert_eq!(error.code, "send_unconfirmed");
+      assert!(error.message.contains("confirmed 1 of 2"), "{}", error.message);
+    }
+    assert!(error.message.contains("Check Messages before retrying"));
     assert_eq!(requests.lock().unwrap().len(), 1);
   }
 }

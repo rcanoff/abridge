@@ -25,9 +25,7 @@ enum ContactsSearchSupport {
         if let emailAddress, !contact.emailAddresses.contains(where: {
             ($0.value as String).caseInsensitiveCompare(emailAddress) == .orderedSame
         }) { return false }
-        if let phoneNumber, !contact.phoneNumbers.contains(where: {
-            isSamePhone($0.value.stringValue, phoneNumber)
-        }) { return false }
+        if let phoneNumber, !hasPhone(contact, phoneNumber) { return false }
         return true
     }
 
@@ -43,11 +41,10 @@ enum ContactsSearchSupport {
         }
     }
 
-    /// One number may carry a country code or trunk zero the other leaves out.
-    private static func isSamePhone(_ first: String, _ second: String) -> Bool {
-        let digits = [first, second]
-            .map { String($0.filter(\.isWholeNumber).drop { $0 == "0" }) }
-            .sorted { $0.count < $1.count }
-        return digits[0] == digits[1] ? !digits[0].isEmpty : digits[0].count >= 7 && digits[1].hasSuffix(digits[0])
+    /// Exact apart from punctuation: a country code, leading zero, extension or dialing control can name another line.
+    private static func hasPhone(_ contact: CNContact, _ phoneNumber: String) -> Bool {
+        let key = contactHandleKey(handle: phoneNumber)
+        guard key.rangeOfCharacter(from: .decimalDigits) != nil else { return false }
+        return contact.phoneNumbers.contains { contactHandleKey(handle: $0.value.stringValue) == key }
     }
 }

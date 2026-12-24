@@ -354,7 +354,7 @@ fn a_search_window_passes_the_page_cap_within_the_selection() {
   drop(conn);
   let direct = select(&store, &[DIRECT]);
   let group = select(&store, &[GROUP]);
-  let window = |size, ctx: &Context<'_>| search_window(&store.path, "lantern", size, ctx).expect("window");
+  let window = |size, ctx: &Context<'_>| search_window(&store.path, "lantern", size, ctx, Some).expect("window");
   for ctx in [Context::store_only(), context(&direct)] {
     let found = window(120, &ctx);
     assert_eq!(found["total"], 130);

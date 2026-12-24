@@ -259,16 +259,16 @@ fn search_messages_window(
   window: usize,
   ctx: &crate::messages::Context<'_>,
 ) -> Result<(Vec<Value>, Option<String>), Value> {
-  let output = crate::messages::search_window(path, query, window, ctx)
+  let mut output = crate::messages::search_window(path, query, window, ctx, |hit| compact("messages", &hit))
     .map_err(|error| store_error("messages", error.code, error.message))?;
-  let note = output.get("names_note").and_then(Value::as_str).map(str::to_owned);
-  let items = output
-    .get("hits")
-    .and_then(Value::as_array)
-    .into_iter()
-    .flatten()
-    .filter_map(|item| compact("messages", item))
-    .collect();
+  let note = match output.get_mut("names_note").map(Value::take) {
+    Some(Value::String(note)) => Some(note),
+    _ => None,
+  };
+  let items = match output.get_mut("hits").map(Value::take) {
+    Some(Value::Array(items)) => items,
+    _ => Vec::new(),
+  };
   Ok((items, note))
 }
 
@@ -539,7 +539,7 @@ fn store_error(store: &str, code: impl Into<String>, message: impl Into<String>)
 
 #[cfg(test)]
 mod tests {
-  use super::{NativeStores, search};
+  use super::{NativeStores, compact, search};
   use crate::config::{ProviderRequest, ProviderResponse};
   use crate::providers::ProviderBridge;
   use serde_json::{Value, json};
@@ -901,6 +901,68 @@ mod tests {
         .as_str()
         .is_some_and(|note| note.contains("cannot list contacts"))
     );
+
+    // More hits than one shaping chunk (100), plus one in a chat outside the selection.
+    store
+      .connection()
+      .execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 130) \
+         INSERT INTO message (guid, text, handle_id, service, date) \
+         SELECT 'W-' || i, 'Lantern festival', 2, 'iMessage', \
+           (SELECT date FROM message WHERE guid = 'G-003') + i * 1000000000 FROM n; \
+         INSERT INTO message (guid, text, handle_id, service, date) \
+         SELECT 'W-HIDDEN', 'Lantern festival', 1, 'iMessage', date FROM message WHERE guid = 'G-003'; \
+         INSERT INTO chat_message_join (chat_id, message_id, message_date) \
+         SELECT CASE guid WHEN 'W-HIDDEN' THEN 1 ELSE 2 END, ROWID, date FROM message WHERE guid LIKE 'W-%';",
+      )
+      .expect("insert messages");
+    let group = crate::messages::settings_chats(&store.path)
+      .expect("picker chats")
+      .into_iter()
+      .find(|chat| chat.title.contains("Trip Crew"))
+      .expect("group");
+    for (chat_ids, total) in [(None, 131), (Some(std::slice::from_ref(&group.id)), 130)] {
+      let ctx = crate::messages::Context {
+        chat_ids,
+        ..crate::messages::Context::store_only()
+      };
+      let window = |project| {
+        crate::messages::search_window(&store.path, "lantern", usize::MAX, &ctx, project).expect("messages window")
+      };
+      let full = window(Some);
+      let full_hits = full["hits"].as_array().expect("full hits");
+      assert!(full_hits.iter().all(|hit| hit["text"] == "Lantern festival"));
+      let expected: Vec<Value> = full_hits.iter().filter_map(|hit| compact("messages", hit)).collect();
+      assert_eq!(expected.len(), total);
+
+      let projected = window(|hit| compact("messages", &hit));
+      let projected_hits = projected["hits"].as_array().expect("projected hits");
+      assert_eq!(projected_hits, &expected);
+      assert!(
+        projected_hits
+          .iter()
+          .all(|hit| hit.get("text").is_none() && hit.get("sender").is_none())
+      );
+      assert_eq!(projected["total"], total);
+      assert!(projected["names_note"].is_string());
+      assert_eq!(projected["names_note"], full["names_note"]);
+      assert_eq!(projected.to_string().contains("W-HIDDEN"), chat_ids.is_none());
+
+      let deep = search(
+        &json!({ "query": "lantern", "offset": 95, "limit": 20 }),
+        &["messages_search_messages"],
+        &provider,
+        NativeStores {
+          messages: Some(&store.path),
+          chat_ids,
+          ..Default::default()
+        },
+        None,
+      )
+      .expect("deep search");
+      assert_eq!(items(&deep).as_slice(), &expected[95..115]);
+      assert_eq!(deep["store_notes"][0]["note"], full["names_note"]);
+    }
   }
 
   struct ContactsBridge {

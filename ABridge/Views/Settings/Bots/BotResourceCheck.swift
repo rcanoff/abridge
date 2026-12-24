@@ -2,7 +2,7 @@
 @MainActor
 struct BotResourceCheck {
     enum Outcome: Equatable {
-        case allowed, asks, unavailable, needsTarget, catalogFailed
+        case allowed, asks, unavailable, needsTarget, catalogFailed, unsupportedService
         case stale(destination: Bool)
         case notShared(destination: Bool)
     }
@@ -34,13 +34,22 @@ struct BotResourceCheck {
             let latest = try? await catalog.resources(for: kind)
             guard isCurrent() else { return nil }
             guard let current = latest else { return .catalogFailed }
-            let available = Set(current.map(\.id))
-            for (index, target) in chosen.enumerated() {
-                guard available.contains(target) else { return .stale(destination: index == 1) }
-                guard grant.resources?.contains(target) != false else { return .notShared(destination: index == 1) }
-            }
+            if let denied = denial(for: chosen, among: current, grant: grant) { return denied }
         }
         return grant.askTools?.contains(tool.id) == true ? .asks : .allowed
+    }
+
+    private func denial(for chosen: [String], among current: [BotResource], grant: BotGrant) -> Outcome? {
+        for (index, target) in chosen.enumerated() {
+            guard let resource = current.first(where: { $0.id == target }) else {
+                return .stale(destination: index == 1)
+            }
+            guard grant.resources?.contains(target) != false else { return .notShared(destination: index == 1) }
+            if tool.id == "messages_send_message", grant.resources != nil, !resource.supportsSelectedSend {
+                return .unsupportedService
+            }
+        }
+        return nil
     }
 
     /// Nil when the agent can make the request, including one that needs approval.
@@ -56,6 +65,7 @@ struct BotResourceCheck {
         case .catalogFailed: "ABridge couldn’t check the current \(noun)s. Try again."
         case let .stale(destination): "The \(name(destination)) is no longer available. Choose another."
         case let .notShared(destination): "The \(name(destination)) isn’t shared with \(bot.name)."
+        case .unsupportedService: "ABridge can’t send to this chat’s service."
         }
     }
 }

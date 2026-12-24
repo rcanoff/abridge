@@ -179,7 +179,7 @@ These choices don’t replace tool permissions, **Ask** or macOS Access. All of 
 
 With **Selected**:
 
-- **Messages.** The agent can read and, if you allow it, send only in the existing chats you pick. It can’t start a chat. iMessage and SMS chats with the same person are separate choices. If someone is added to, removed from or leaves a group, access stops until you select the group again, even if the original members return. Renaming a group doesn’t affect access.
+- **Messages.** The agent can read and, if you allow it, send only in the existing chats you pick. It can’t start a chat. iMessage and SMS chats with the same person are separate choices. When ABridge sees a group’s members change, access stops until you select the group again, even if the original members return. Renaming a group doesn’t affect access. ABridge can’t detect a change that was reversed and erased from Messages before it checked.
 - **Notes.** Each folder is a separate choice; subfolders aren’t included. Smart folders can’t be selected. A note’s access follows its current folder. Creating a note needs access to the destination, and moving one needs access to both folders. Creating or deleting folders and deleting notes require **All**.
 - **Contacts.** Each contact card is a separate choice. Selecting one doesn’t share other cards linked to the same person. The agent can read a selected card and, if you allow it, edit or delete it. Creating or linking contacts and using groups or accounts require **All**.
 
