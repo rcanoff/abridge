@@ -1,12 +1,11 @@
 //! Resolve names before showing the window; keep only the affected rows, never the whole store, while waiting.
-use std::path::Path;
 use std::sync::MutexGuard;
 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::resolve::{self, FolderParent};
-use super::store::{self, Snapshot};
+use super::store::{self, Snapshot, Source};
 use super::{NotesError, query, shape, write};
 use crate::approval::{Refusal, Review};
 
@@ -68,13 +67,13 @@ fn resolve_target(snap: &Snapshot, op: &str, args: &Value) -> Result<Target, Not
 }
 
 pub(super) fn snapshot(
-  path: &Path,
+  source: Source<'_>,
   operation: &str,
   args: &Value,
   review: Option<Review<'_>>,
 ) -> Result<(MutexGuard<'static, ()>, Snapshot, Option<crate::approval::Execution>), NotesError> {
   let expected = if let Some(review) = review {
-    let target = resolve_target(&store::load(path)?, operation, args)?;
+    let target = resolve_target(&source.load()?, operation, args)?;
     let mut preview = json!({"target":target.display});
     for key in ["body", "name"] {
       if let Some(value) = args.get(key) {
@@ -88,7 +87,7 @@ pub(super) fn snapshot(
   };
   let guard = write::WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
   let execution = review.map(Review::execution).transpose()?;
-  let snap = store::load(path)?;
+  let snap = source.load()?;
   if let Some(expected) = expected
     && resolve_target(&snap, operation, args).ok().as_ref() != Some(&expected)
   {

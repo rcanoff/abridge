@@ -98,7 +98,7 @@ impl Env {
       })
       .unwrap()
       .unwrap();
-    format!("acct0001.m{row}")
+    format!("{}.m{row}", account.identifier())
   }
 
   fn raw(&self, mailbox: &str, index: usize) -> String {
@@ -232,6 +232,53 @@ fn forward_carries_attachments_unless_asked_not_to() {
   let without = env.raw("Drafts", 1);
   assert!(without.contains("Notes from the trip are attached."));
   assert!(!without.contains("packing-list.txt"));
+}
+
+#[test]
+fn private_apple_data_cannot_be_attached_by_path_or_by_alias() {
+  let env = Env::new(|_| {});
+  let root = tempfile::tempdir().unwrap();
+  let exports = crate::attachment::export::export_root();
+  crate::private_dir::OpenDir::establish(&exports).unwrap();
+  let export = tempfile::tempdir_in(&exports).unwrap();
+  let attach = |path: &std::path::Path| {
+    env.call(
+      "create_draft",
+      json!({
+        "to": [RILEY], "subject": "Photo", "body": "Hello", "attachment_paths": [path]
+      }),
+    )
+  };
+  for folder in [
+    root.path().join("Library/Messages/Attachments"),
+    root.path().join("Library/Group Containers/group.com.apple.notes/Media"),
+    root.path().join("Library/Application Support/AddressBook"),
+    export.path().to_path_buf(),
+  ] {
+    std::fs::create_dir_all(&folder).unwrap();
+    let file = folder.join("private.png");
+    std::fs::write(&file, b"private").unwrap();
+    let link = root.path().join("photo.png");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    let missing = attach(&root.path().join("absent.png")).unwrap_err();
+    assert_eq!(missing.code, "attachment_unreadable");
+    for path in [&file, &link] {
+      let error = attach(path).unwrap_err();
+      assert_eq!((error.code, &error.message), (missing.code, &missing.message));
+    }
+    std::fs::remove_file(file).unwrap();
+    assert_eq!(attach(&link).unwrap_err().message, missing.message);
+    std::fs::remove_file(link).unwrap();
+  }
+  assert_eq!(env.count("Drafts"), 0);
+  for directory in ["abridge-attachments", "abridge-attachments-test-plans"] {
+    let folder = root.path().join(directory);
+    std::fs::create_dir(&folder).unwrap();
+    let ordinary = folder.join("brief.txt");
+    std::fs::write(&ordinary, b"brief").unwrap();
+    attach(&ordinary).unwrap();
+  }
+  assert_eq!(env.count("Drafts"), 2);
 }
 
 #[test]

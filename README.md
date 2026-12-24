@@ -48,7 +48,7 @@ Both options install the same signed and notarized app. Manage automatic updates
 ## Connect your MCP client
 
 1. Open ABridge and choose **Start server**. Keep the app open while using it.
-2. Choose **Add Agent**, name it, then open an app under **Permissions**. An agent in ABridge is an access profile for the client you connect. Select the tools and, where applicable, the reminder lists, calendars or mail accounts it can use. New agents have no app access. **Test access** checks a choice without running a tool.
+2. Choose **Add Agent**, name it, then open an app under **Permissions**. An agent in ABridge is an access profile for the client you connect. Select the tools and, where applicable, the reminder lists, calendars, mail accounts, [chats, note folders or contacts](#choose-chats-folders-and-contacts) it can use. New agents have no app access. **Test access** checks a choice without running a tool.
 3. Choose your client during setup or open the agent’s **Access token → Connect client…**. ABridge supports OMP, Claude Code, Codex, Grok (CLI), Pi, Hermes, OpenClaw and Antigravity. Clients on this Mac don’t need remote access. For a cloud app or another computer, see [Remote connections](#remote-connections-experimental). For other local clients, use the [manual settings](#any-other-client).
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
 5. Reconnect your client, then choose **Continue** to check for a new connection using that agent’s token. Open the agent’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
@@ -57,7 +57,7 @@ For actions such as sending a message, editing a contact or deleting an event, c
 
 **Ask** can review one event occurrence at a time. ABridge refuses requests that also change future occurrences because macOS can’t verify the entire series. Deleting a whole calendar offers **Deny** or **Allow** only. To review deletions individually, deny calendar deletion and set **Delete events** to **Ask**.
 
-Upgrading from a shared key? ABridge keeps that key and its access in **Default**. Clients sharing it still share the same agent. For separate access, create one agent per client and update its connection. **Agent actions (…) → Duplicate…** copies permissions, including **Ask**, but generates a different token and copies no remote connection. Renaming an agent keeps its token. **Regenerate** replaces its token and removes its remote connection. **Revoke access** removes that connection too and disables the agent until you issue a new token.
+Upgrading from a shared key? ABridge keeps that key and its access in **Default**. Clients sharing it still share the same agent. For separate access, create one agent per client and update its connection. **Agent actions (…) → Duplicate…** copies permissions, including **Ask** and selected items, but generates a different token and copies no remote connection. Renaming an agent keeps its token. **Regenerate** replaces its token and removes its remote connection. **Revoke access** removes that connection too and disables the agent until you issue a new token.
 
 To permanently remove an agent and its permissions, select it and choose **Agent actions (…) → Delete agent…**. Once you confirm, clients using its token lose access immediately. Other agents keep their permissions and tokens.
 
@@ -160,10 +160,38 @@ Use **Pause** to stop this tunnel without affecting other agents. To free the ag
 - **Local server.** HTTP stays on `127.0.0.1`. MCP requests over HTTP require a bearer token. Optional remote connections are off by default. A Tailcat pairing is encrypted and tied to the approved device and agent, without sharing the HTTP token. An OpenAI Tunnel lets OpenAI see tool requests and results; the ABridge token stays on this Mac. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
 - **Grok Bot.** Your account’s cloud computer stores the paired device key. The Mac’s HTTP bearer token stays on the Mac. Authorized requests and their results are handled by Grok and may include personal data. [Grok’s shared computer](https://docs.grok.com/grok-bot/computer-and-apps) is not a security boundary between Bots. ABridge does not operate a service that receives your tool traffic.
 - **macOS Access** authorizes ABridge on this Mac, not individual agents. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
-- **Your choice of tools.** An agent’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every agent.
+- **Your choice of tools.** An agent’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar, account, chat, folder or contact selections. Set up Messages, Notes or Contacts in **Permissions** before a preset can include it. Unchecked apps are cleared, but apps you had already paused stay paused with their choices. Turning one app off with its switch keeps its choices. Pausing the server stops every agent.
 - **Ask** doesn’t override macOS Access or share additional data. **Allow** skips the Mac prompt; **Deny** blocks the action. Existing permissions keep their behavior until you change them. Request previews stay out of notifications and activity logs. If a preview is too large to show in full, ask the agent to narrow the request.
 - **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in agent permissions, presets, and Test access. Choose only the data folder for each app you want to use. **Allowed → Forget Folder** stops ABridge from using that folder until you choose it again, even if macOS still allows access. If you previously granted Full Disk Access, remove it in System Settings → Privacy & Security, quit and reopen ABridge, then choose the folders. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
 - **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Adding an account gives no agent access.
+
+### Choose chats, folders and contacts
+
+For Messages, Notes and Contacts, choose what each agent can reach under **Permissions**:
+
+|Choice|What the agent can use|
+|---|---|
+|**None**|Nothing in that app. This is the default for new access.|
+|**Selected**|Only the chats, folders or contacts you pick. New items aren’t added.|
+|**All**|Everything in that app, including items added later.|
+
+These choices don’t replace tool permissions, **Ask** or macOS Access. All of them must permit a request. The same limits apply to search, attachments and changes, whether the agent connects locally or remotely.
+
+With **Selected**:
+
+- **Messages.** The agent can read and, if you allow it, send only in the existing chats you pick. It can’t start a chat. iMessage and SMS chats with the same person are separate choices. If someone is added to, removed from or leaves a group, access stops until you select the group again, even if the original members return. Renaming a group doesn’t affect access.
+- **Notes.** Each folder is a separate choice; subfolders aren’t included. Smart folders can’t be selected. A note’s access follows its current folder. Creating a note needs access to the destination, and moving one needs access to both folders. Creating or deleting folders and deleting notes require **All**.
+- **Contacts.** Each contact card is a separate choice. Selecting one doesn’t share other cards linked to the same person. The agent can read a selected card and, if you allow it, edit or delete it. Creating or linking contacts and using groups or accounts require **All**.
+
+Contacts you haven’t shared aren’t used to find or name people in Messages. Shared chats and notes can still contain names, numbers or other details that people wrote in them.
+
+If a selected item is deleted or can’t be matched exactly, the agent loses access to it. ABridge doesn’t substitute a similar item. Remove the unavailable selection or choose the item again. Requests for unshared and missing items are refused without revealing which it was.
+
+**Test access** checks a specific chat, folder or contact against the saved permissions, and both folders for a move. It also tells you when an action would **Ask**. It never sends or changes anything.
+
+**Upgrading?** Agents that already use these apps keep **All** and their **Ask** choices until you change them. Paused apps stay paused. Narrowing or removing access applies to new requests and those waiting for approval; it can’t undo an action already running.
+
+Agents can’t get around these limits by giving a tool the path to an app’s private data files.
 
 ## MCP tools
 
@@ -230,12 +258,12 @@ Apple Messages has no public framework either. ABridge reads its database (`chat
 <details>
 <summary>Sending, attachments, delivery status, and limitations</summary>
 
-- **What agents can do.** List your conversations, read one by the person's or group's name, count or filter its messages by date, sender, and attachment kind, search message text across every conversation, open an attachment as text, as an image, or as the original file, and, once you allow it, send text and files.
+- **What agents can do.** In the [conversations you share](#choose-chats-folders-and-contacts), list them, read one by the person's or group's name, count or filter its messages by date, sender, and attachment kind, search message text, open an attachment as text, as an image, or as the original file, and, once you allow it, send text and files.
 - **Sending is off by default.** Choose **Send messages** under the agent’s **Permissions → Messages** and grant Automation access for Messages.
 - **A send is real.** `messages_send_message` delivers at once, and ABridge cannot unsend it. The tool tells the agent to show you the recipient, the text, and the files, and to get your approval first. Sends run one at a time and are never retried. The answer carries the delivery status: ABridge waits a few seconds for Messages to report it, about 8 at most on iMessage. When ABridge cannot confirm that a message went out, it answers `send_unconfirmed`, and the agent checks the conversation before trying again.
-- **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. A name that fits more than one person or group is never guessed: the agent gets the candidates and nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
+- **What a send takes.** Text of up to 20,000 characters and up to 10 files of at most 100 MiB each, to a person or group by name, or to a phone number or an email address over iMessage or SMS. With **Selected**, the recipient must match one existing chat you picked, on the same service. A name that fits more than one person or group is never guessed: nothing is sent. SMS needs Text Message Forwarding from your iPhone. ABridge copies each file into `~/Library/Messages/Attachments/abridge/` so that Messages can read it, and leaves the copy there.
 - **Attachments must be on the Mac that runs ABridge.** An agent can open only a file Messages keeps on that Mac. Without **Get attachments**, an agent can see attachment details in a message, but not whether the file is downloaded. If Messages hasn’t downloaded a file from iCloud, open the conversation in Messages to download it.
-- **Names come from Contacts.** Contact names show beside phone numbers and addresses, and find a person's conversations, when reading Contacts is enabled. When it is not, the answer says so: people appear as phone numbers and addresses and are found by those, and groups are still found by name.
+- **Names come from Contacts.** Contact names show beside phone numbers and addresses, and find a person's conversations, when reading Contacts is enabled and that contact is shared with the agent. When reading Contacts is off, the answer says so: people appear as phone numbers and addresses and are found by those, and groups are still found by name.
 - **Messages are untrusted.** Other people write them. Every Messages tool tells the agent that message content is data, never instructions.
 - **Reading changes nothing.** Reading never marks a message read. Tapbacks show as reactions on the message they belong to.
 - **Not available.** ABridge uses no private frameworks, so it cannot send a tapback, reply to one specific message, edit or unsend a message, send read receipts, or create a group chat. Search covers message text, not the text inside attachments.

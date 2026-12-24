@@ -15,7 +15,15 @@ pub struct BotApprovals {
   pub mail_account_tools: std::collections::HashMap<String, Vec<String>>,
 }
 
-/// An exact grant for one credential. Absent EventKit scopes mean all; mail always requires an explicit grant.
+/// One exact chat or folder the owner can grant in Settings. The title is a local label, never an identity.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AgentResourceChoice {
+  pub id: String,
+  pub title: String,
+}
+
+/// An exact grant for one credential. An absent resource scope means all and an empty one means none;
+/// mail always requires an explicit grant.
 #[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BotAccess {
   pub bot_id: String,
@@ -30,6 +38,12 @@ pub struct BotAccess {
   pub can_send_message_files: bool,
   #[uniffi(default = None)]
   pub approvals: Option<BotApprovals>,
+  #[uniffi(default = None)]
+  pub chat_ids: Option<Vec<String>>,
+  #[uniffi(default = None)]
+  pub note_folder_ids: Option<Vec<String>>,
+  #[uniffi(default = None)]
+  pub contact_ids: Option<Vec<String>>,
 }
 
 impl std::fmt::Debug for BotAccess {
@@ -67,6 +81,9 @@ pub struct ProviderRequest {
   pub reminder_list_ids: Option<Vec<String>>,
   #[uniffi(default = None)]
   pub calendar_ids: Option<Vec<String>>,
+  /// Set by the server from the authenticated grant, never from tool arguments.
+  #[uniffi(default = None)]
+  pub contact_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, uniffi::Record)]

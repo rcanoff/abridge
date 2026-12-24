@@ -1,14 +1,81 @@
 import SwiftUI
 
+/// The tool choices being edited. Trying another scope never discards an agent selection's choices.
+struct BotToolDraft {
+    var sharing: BotResourceScope {
+        didSet {
+            if !kind.hasAgentSelection, sharing == .selected { saved.subtract(allOnly) }
+        }
+    }
+
+    var asking: Set<String>
+    private var saved: Set<String>
+    private var cleared = false
+    private let allOnly: Set<String>
+    private let kind: ProviderPermissionKind
+
+    init(kind: ProviderPermissionKind, prior: BotGrant?) {
+        let initial: BotResourceScope = if kind.hasAgentSelection {
+            BotResourceScope(prior ?? BotGrant())
+        } else {
+            kind.botResourceNoun == nil || (prior != nil && prior?.resources == nil) ? .all : .selected
+        }
+        let restricted = Set(kind.botTools.filter(\.requiresAllResources).map(\.id))
+        let known = Set(kind.botTools.map(\.id)).intersection(prior?.tools ?? [])
+        sharing = initial
+        asking = prior?.askTools ?? []
+        saved = initial == .all ? known : known.subtracting(restricted)
+        allOnly = restricted
+        self.kind = kind
+    }
+
+    /// The tools that work in the current scope. Changing them keeps the hidden ones.
+    var tools: Set<String> {
+        get { sharing == .all ? saved : saved.subtracting(allOnly) }
+        set {
+            saved = sharing == .all ? newValue : newValue.union(saved.intersection(allOnly))
+            if !saved.isEmpty { cleared = false }
+        }
+    }
+
+    mutating func clear() {
+        saved.removeAll()
+        cleared = true
+    }
+
+    /// Read-only also removes hidden actions, so returning to All can't bring them back.
+    mutating func select(readOnly: Bool) {
+        let preset = kind.presetTools(
+            readOnly: readOnly, allResources: sharing == .all, allowSending: tools.contains("messages_send_message")
+        )
+        tools = Set(preset.map(\.id))
+        if readOnly { saved.subtract(kind.botTools.filter { !$0.isReadOnly }.map(\.id)) }
+    }
+
+    /// An agent selection is removed only by None or Clear, not by unchecking or narrowing away its last tool.
+    func turnsOff(enabled: Bool) -> Bool {
+        sharing == .noAccess || (enabled && saved.isEmpty && (cleared || !kind.hasAgentSelection))
+    }
+
+    func action(prior: BotGrant, enabled: Bool) -> String {
+        if turnsOff(enabled: enabled) { return enabled ? "Turn off" : "Save" }
+        let configured = !prior.tools.isEmpty && (!kind.hasAgentSelection || BotResourceScope(prior) != .noAccess)
+        return !prior.enabled && configured && !tools.isEmpty ? "Save and enable" : "Save"
+    }
+
+    func grant(resources: Set<String>?) -> BotGrant {
+        let ask = asking.intersection(tools)
+        return BotGrant(enabled: true, tools: tools, resources: resources, askTools: ask.isEmpty ? nil : ask)
+    }
+}
+
 struct BotEditor: View {
     let context: BotContext
     let bot: BotProfile
     let kind: ProviderPermissionKind
 
     @Environment(\.colorScheme) private var scheme
-    @State private var tools: Set<String>
-    @State private var asking: Set<String>
-    @State private var all: Bool
+    @State private var draft: BotToolDraft
     @State private var selected: Set<String>
 
     init(context: BotContext, bot: BotProfile, kind: ProviderPermissionKind) {
@@ -16,34 +83,42 @@ struct BotEditor: View {
         self.bot = bot
         self.kind = kind
         let prior = bot.permissions[kind.rawValue]
-        let sharesAll = kind.botResourceNoun == nil || (prior != nil && prior?.resources == nil)
-        _all = State(initialValue: sharesAll)
+        _draft = State(initialValue: BotToolDraft(kind: kind, prior: prior))
         _selected = State(initialValue: prior?.resources ?? [])
-        _tools = State(initialValue: Set(kind.botTools.compactMap { tool in
-            guard sharesAll || !tool.requiresAllResources else { return nil }
-            return prior?.tools.contains(tool.id) == true ? tool.id : nil
-        }))
-        _asking = State(initialValue: prior?.askTools ?? [])
+    }
+
+    private var tools: Set<String> {
+        draft.tools
+    }
+
+    private var sharing: BotResourceScope {
+        draft.sharing
     }
 
     private var style: BotStyle {
         BotStyle(scheme: scheme)
     }
 
+    private var all: Bool {
+        sharing == .all
+    }
+
     private var off: Bool {
-        tools.isEmpty && bot.grant(for: kind).enabled
+        draft.turnsOff(enabled: context.isEnabled(kind, for: bot))
     }
 
     var body: some View {
-        BotAccessResources(context: context, kind: kind) { resources in
-            let scope = all ? nil : selected.intersection(resources.map(\.id))
+        BotAccessResources(context: context, kind: kind, needsCatalog: sharing == .selected) { resources in
+            // Agent selections keep unavailable IDs until the user removes them.
+            let scope = all ? nil : kind.hasAgentSelection ? selected : selected.intersection(resources.map(\.id))
             let missing = requirements()
             let error = validation(scope: scope, missing: missing)
             let count = "\(tools.count) of \(kind.botTools.count) tools selected"
             BotAccessSheet(
                 context: context, title: kind.title, subtitle: "Permissions for \(bot.name)",
-                footnote: error ?? (off ? "No tools selected." : count),
-                action: off ? "Turn off" : "Save", enabled: error == nil
+                footnote: error ?? (sharing == .noAccess ? "No access." : off ? "No tools selected." : count),
+                action: draft.action(prior: bot.grant(for: kind), enabled: context.isEnabled(kind, for: bot)),
+                enabled: error == nil
             ) {
                 try await save(scope: scope)
             } badge: {
@@ -58,18 +133,23 @@ struct BotEditor: View {
                         }
                     }
                     if let noun = kind.botResourceNoun {
-                        BotEditorScope(noun: noun, botName: bot.name, resources: resources,
-                                       all: $all, selected: $selected)
+                        if kind.hasAgentSelection {
+                            BotResourceSelection(kind: kind, noun: noun, botName: bot.name, resources: resources,
+                                                 scope: $draft.sharing, selected: $selected)
+                        } else {
+                            BotEditorScope(noun: noun, botName: bot.name, resources: resources,
+                                           all: $draft.sharing.isAll, selected: $selected)
+                        }
                     }
-                    shortcuts
-                    toolGroup("Read & search", tools: kind.botTools.filter(\.isReadOnly))
-                    actionGroup(kind.botTools.filter { !$0.isReadOnly })
+                    Group {
+                        shortcuts
+                        toolGroup("Read & search", tools: kind.botTools.filter(\.isReadOnly))
+                        actionGroup(kind.botTools.filter { !$0.isReadOnly })
+                    }
+                    .disabled(sharing == .noAccess)
                     warning
                 }
             }
-        }
-        .onChange(of: all) {
-            if !all { tools.subtract(kind.botTools.filter(\.requiresAllResources).map(\.id)) }
         }
     }
 
@@ -115,19 +195,12 @@ struct BotEditor: View {
         HStack(spacing: 7) {
             Text("Tools").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("Clear") { tools.removeAll() }.buttonStyle(.link)
-            Button("Read-only") { select(readOnly: true) }.buttonStyle(BotButtonStyle(compact: true))
-            Button("Full access") { select(readOnly: false) }.buttonStyle(BotButtonStyle(compact: true))
+            Button("Clear") { draft.clear() }.buttonStyle(.link)
+            Button("Read-only") { draft.select(readOnly: true) }.buttonStyle(BotButtonStyle(compact: true))
+            Button("Full access") { draft.select(readOnly: false) }.buttonStyle(BotButtonStyle(compact: true))
         }
         .padding(.horizontal, 4)
         .padding(.top, 15)
-    }
-
-    private func select(readOnly: Bool) {
-        let selected = kind.presetTools(
-            readOnly: readOnly, allResources: all, allowSending: tools.contains("messages_send_message")
-        )
-        tools = Set(selected.map(\.id))
     }
 
     @ViewBuilder private func toolGroup(_ title: String, tools group: [BotTool]) -> some View {
@@ -136,7 +209,7 @@ struct BotEditor: View {
                 .padding(.leading, 3).padding(.top, 13).padding(.bottom, 6)
             BotAccessChoices {
                 ForEach(group) { tool in
-                    Toggle(isOn: $tools.membership(tool.id)) {
+                    Toggle(isOn: $draft.tools.membership(tool.id)) {
                         Text(tool.title).frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .disabled(!all && tool.requiresAllResources)
@@ -155,7 +228,7 @@ struct BotEditor: View {
                 .padding(.leading, 3).padding(.bottom, 6)
             VStack(spacing: 1) {
                 ForEach(group) { tool in
-                    BotActionRow(tool: tool, tools: $tools, asking: $asking)
+                    BotActionRow(tool: tool, tools: $draft.tools, asking: $draft.asking)
                         .disabled(!all && tool.requiresAllResources)
                         .help(tool.id)
                 }
@@ -170,12 +243,20 @@ struct BotEditor: View {
     }
 
     @ViewBuilder private var warning: some View {
-        if !all, let noun = kind.botResourceNoun, kind.botTools.contains(where: \.requiresAllResources) {
-            hint("Creating \(noun)s requires “All \(noun)s”.")
-        } else if kind == .messages {
+        if sharing == .selected, let restriction { hint(restriction) }
+        if sharing != .noAccess, kind == .messages {
             hint("Choose Ask or Allow separately for Send messages.")
         } else if kind == .contacts, context.app.contactsPermissionStatus == .limited {
             hint("Only selected contacts are available. Changes need full Contacts access.")
+        }
+    }
+
+    private var restriction: String? {
+        guard let noun = kind.botResourceNoun, kind.botTools.contains(where: \.requiresAllResources) else { return nil }
+        return switch kind {
+        case .notes: "Creating or deleting folders and deleting notes require “All”."
+        case .contacts: "Creating or linking contacts, and listing accounts or using groups, require “All”."
+        default: "Creating \(noun)s requires “All \(noun)s”."
         }
     }
 
@@ -188,10 +269,7 @@ struct BotEditor: View {
         if off {
             updated.permissions.removeValue(forKey: kind.rawValue)
         } else {
-            let ask = asking.intersection(tools)
-            updated.permissions[kind.rawValue] = BotGrant(
-                enabled: true, tools: tools, resources: scope, askTools: ask.isEmpty ? nil : ask
-            )
+            updated.permissions[kind.rawValue] = draft.grant(resources: scope)
         }
         try await context.save(updated, event: kind.title + (off ? " turned off" : " permissions updated"))
         context.dismiss()

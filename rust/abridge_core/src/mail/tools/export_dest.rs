@@ -11,7 +11,7 @@ use std::path::{Component, Path, PathBuf};
 use abridge_mail_store::{Identifier, IdentifierKind};
 
 use super::selection::SELECTION_CAP;
-use crate::attachment::export::{EXPORT_TTL, export_root};
+use crate::attachment::export::{EXPORT_TTL, MAIL_ITEM_PREFIX, export_root};
 use crate::mail::error::{MailError, MailResult};
 use crate::mail::runtime::MailRuntime;
 use crate::private_dir::OpenDir;
@@ -27,15 +27,7 @@ const ACCOUNT_FILE: &str = ".accounts";
 
 /// Attaching a file by path must not bypass mail account selection or expose the bot store.
 pub(super) fn may_attach(runtime: &MailRuntime, resolved: &Path) -> bool {
-  if resolved.ancestors().any(|dir| {
-    dir
-      .file_name()
-      .and_then(|part| part.to_str())
-      .is_some_and(|name| name.eq_ignore_ascii_case("ABridge") || name.eq_ignore_ascii_case("ABridge Debug"))
-      && dir
-        .parent()
-        .is_some_and(|parent| parent.ends_with("Library/Application Support"))
-  }) {
+  if crate::private_dir::is_apple_library_file(resolved) {
     return false;
   }
   let root = export_root();
@@ -45,7 +37,7 @@ pub(super) fn may_attach(runtime: &MailRuntime, resolved: &Path) -> bool {
   };
   let root = tmp.join(name);
   let Ok(relative) = resolved.strip_prefix(&root) else {
-    return true;
+    return !crate::private_dir::is_apple_store_file(resolved);
   };
   let Some(holder) = relative.components().next() else {
     return false;
@@ -55,7 +47,11 @@ pub(super) fn may_attach(runtime: &MailRuntime, resolved: &Path) -> bool {
     return false;
   };
   let visible = |id: &str| runtime.accounts().iter().any(|account| account.identifier() == id);
-  if let Some(id) = Identifier::parse(name) {
+  if let Some(id) = name.strip_prefix(MAIL_ITEM_PREFIX).and_then(Identifier::parse) {
+    // Before resource scopes, a file in this directory could belong to any provider.
+    if resolved.parent() != Some(holder.join("original").as_path()) {
+      return false;
+    }
     let tool = match id.kind {
       IdentifierKind::Message => TOOL_MAIL_GET_MESSAGE,
       IdentifierKind::Attachment => TOOL_MAIL_GET_ATTACHMENT,
@@ -64,7 +60,7 @@ pub(super) fn may_attach(runtime: &MailRuntime, resolved: &Path) -> bool {
     return visible(&id.account) && runtime.allows(&id.account, tool);
   }
   if !name.starts_with("mail-export-") {
-    return true;
+    return false;
   }
   // Unknown or expired provenance is not authority to attach a whole archive.
   let marker = holder.join(ACCOUNT_FILE);

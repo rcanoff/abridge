@@ -202,13 +202,7 @@ final class LiveContactsStore: ContactsStoreing {
         }
 
         try review?.inspect(contacts: [existing], in: self)
-        let saveRequest = CNSaveRequest()
-        saveRequest.delete(mutable)
-        do {
-            try contactStore.execute(saveRequest)
-        } catch {
-            throw ContactsProviderError.contactsError(error.localizedDescription)
-        }
+        try deleteCard(mutable)
     }
 
     func linkContacts(fromIdentifier: String, toIdentifier: String, review: NativeActionReview?) throws -> CNContact {
@@ -282,16 +276,7 @@ final class LiveContactsStore: ContactsStoreing {
         try ContactsDeserialization.applyWritableFields(from: fields, to: mutable)
 
         try review?.inspect(contacts: [existing], in: self)
-        let saveRequest = CNSaveRequest()
-        saveRequest.update(mutable)
-        do {
-            try contactStore.execute(saveRequest)
-        } catch {
-            throw ContactsSaveErrorMapping.map(
-                error,
-                wroteNote: fields.keys.contains("note")
-            )
-        }
+        try saveCard(mutable, wroteNote: fields.keys.contains("note"))
 
         guard let saved = try fetchContact(identifier: identifier) else {
             throw ContactsProviderError.contactsError("Failed to fetch updated contact")

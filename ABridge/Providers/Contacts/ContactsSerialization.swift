@@ -33,7 +33,9 @@ enum ContactsSerialization {
         return object
     }
 
-    static func contactJSONObject(from contact: CNContact) -> [String: Any] {
+    /// Pass `includingRelations` false for a selected card: it is fetched without them, and reading a key
+    /// that was not fetched raises.
+    static func contactJSONObject(from contact: CNContact, includingRelations: Bool = true) -> [String: Any] {
         var object = commonFields(from: contact)
         object["contact_type"] = contactTypeString(contact.contactType)
         object["department_name"] = contact.departmentName
@@ -53,10 +55,12 @@ enum ContactsSerialization {
             map: postalAddressJSONObject
         )
         object["url_addresses"] = labeledValueArrayJSONObject(from: contact.urlAddresses) { $0 as String }
-        object["contact_relations"] = labeledValueArrayJSONObject(
-            from: contact.contactRelations,
-            map: contactRelationJSONObject
-        )
+        if includingRelations {
+            object["contact_relations"] = labeledValueArrayJSONObject(
+                from: contact.contactRelations,
+                map: contactRelationJSONObject
+            )
+        }
         object["social_profiles"] = labeledValueArrayJSONObject(
             from: contact.socialProfiles,
             map: socialProfileJSONObject

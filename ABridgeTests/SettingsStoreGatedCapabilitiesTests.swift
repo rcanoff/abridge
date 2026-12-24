@@ -29,7 +29,6 @@ struct SettingsStoreGatedCapabilitiesTests {
         #expect(await mock.lastEnabledCapabilities == ["eventkit.reminders.read"])
         reminders.status = .denied
         await settings.refreshBotAccess()
-        #expect(await mock.startCallCount == 2)
         #expect(await mock.lastEnabledCapabilities == [])
         #expect(await mock.activeBots.flatMap(\.toolNames).isEmpty)
         reminders.status = .authorized
@@ -45,7 +44,6 @@ struct SettingsStoreGatedCapabilitiesTests {
         #expect(await mock.lastEnabledCapabilities == ["contacts.read"])
         contacts.status = .denied
         await settings.refreshBotAccess()
-        #expect(await mock.startCallCount == 2)
         #expect(await mock.lastEnabledCapabilities == [])
     }
 

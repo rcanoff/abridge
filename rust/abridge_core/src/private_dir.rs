@@ -7,7 +7,7 @@ use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -129,6 +129,58 @@ fn set_mode(file: &File, mode: u32) -> io::Result<()> {
   file.set_permissions(permissions)
 }
 
+/// An unrelated file tool cannot authorize a row in an Apple database. Check both the
+/// requested path and the actual file before reading bytes, even through a symlink.
+pub(crate) fn is_apple_library_file(path: &Path) -> bool {
+  fn named(dir: &Path, name: &str) -> bool {
+    dir
+      .file_name()
+      .and_then(|part| part.to_str())
+      .is_some_and(|part| part.eq_ignore_ascii_case(name))
+  }
+  path.ancestors().any(|dir| {
+    let Some(parent) = dir.parent() else { return false };
+    if named(parent, "Library") {
+      return named(dir, "Messages");
+    }
+    parent.parent().is_some_and(|root| named(root, "Library"))
+      && ((named(parent, "Group Containers") && named(dir, "group.com.apple.notes"))
+        || (named(parent, "Containers") && named(dir, "com.apple.Notes"))
+        || (named(parent, "Application Support")
+          && ["AddressBook", "ABridge", "ABridge Debug"]
+            .iter()
+            .any(|name| named(dir, name))))
+  })
+}
+
+/// Private exports have no general file-path grant. Mail checks its own typed export
+/// provenance separately; authorized attachment tools access their source directly.
+pub(crate) fn is_apple_store_file(path: &Path) -> bool {
+  if is_apple_library_file(path) {
+    return true;
+  }
+  let root = crate::attachment::export::export_root();
+  let (Some(tmp), Some(name)) = (root.parent(), root.file_name()) else {
+    return true;
+  };
+  // The system can spell the temp directory two ways (e.g. /var and /private/var).
+  // Do not reserve similarly named folders in Documents or elsewhere.
+  path.ancestors().any(|dir| {
+    let Some(part) = dir.file_name() else { return false };
+    if !part.eq_ignore_ascii_case(name) && !part.eq_ignore_ascii_case("abridge-attachments") {
+      return false;
+    }
+    dir
+      .parent()
+      .is_some_and(|parent| parent == tmp || tmp.canonicalize().is_ok_and(|actual| parent == actual))
+  })
+}
+
+#[uniffi::export]
+pub fn is_private_import_path(path: String) -> bool {
+  is_apple_store_file(Path::new(&path))
+}
+
 /// Open `path` following symlinks, then require the final target to be a regular file.
 /// A FIFO or device is rejected before a blocking read (`O_NONBLOCK` on the open).
 pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
@@ -142,6 +194,27 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
   } else {
     Err(io::Error::new(ErrorKind::InvalidInput, "not a regular file"))
   }
+}
+
+/// Provider paths are constructed relative to a canonical store directory. Attachment
+/// identity comes from the store, not from whatever a second link points to.
+pub(crate) fn attachment_metadata(path: &Path) -> io::Result<std::fs::Metadata> {
+  let metadata = path.symlink_metadata()?;
+  if !metadata.is_file() || metadata.nlink() != 1 || path.canonicalize()? != path {
+    return Err(io::Error::from(ErrorKind::PermissionDenied));
+  }
+  Ok(metadata)
+}
+
+/// Check the descriptor we will actually read, even if an earlier availability check passed.
+pub(crate) fn open_attachment(path: &Path) -> io::Result<File> {
+  let file = open_regular(path)?;
+  let opened = file.metadata()?;
+  let expected = attachment_metadata(path)?;
+  if (opened.dev(), opened.ino()) != (expected.dev(), expected.ino()) {
+    return Err(io::Error::from(ErrorKind::PermissionDenied));
+  }
+  Ok(file)
 }
 
 /// A directory fd opened with `O_NOFOLLOW | O_DIRECTORY`. Drop closes the fd and leaves the
@@ -247,7 +320,7 @@ impl OpenDir {
   /// Copy `source` to `name` (0600). An existing symlink is unlinked and not followed; the new
   /// file is created with `O_EXCL | O_NOFOLLOW`.
   pub(crate) fn write_file(&self, name: &str, source: &Path) -> io::Result<PathBuf> {
-    let mut input = File::open(source)?;
+    let mut input = open_attachment(source)?;
     self.write_reader(name, &mut input)
   }
 

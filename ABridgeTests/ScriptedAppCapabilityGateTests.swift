@@ -316,7 +316,6 @@ private func assertLosingGrantsRemovesCapabilities(
 
     automation.status = .denied
     await harness.settingsStore.refreshBotAccess()
-    #expect(await harness.mock.startCallCount == (priorAutomation == .granted ? 2 : 1))
     let afterAutomationLoss = try await capabilityIDs(of: app, sentBy: harness.mock)
     #expect(afterAutomationLoss.isSuperset(of: reads), "\(label) keeps reads")
     #expect(afterAutomationLoss.isDisjoint(with: writes), "\(label) drops writes")

@@ -1,0 +1,600 @@
+//! Sends by an agent limited to selected conversations. Fixture stores and a fake script runner only.
+
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use super::super::fixture::{
+  DIRECT, Fixture, GROUP, JORDAN, Msg, SMS, insert_attachment, insert_message, sample_store,
+};
+use super::super::osascript::{RunnerGuard, ScriptOutcome, parse_outcome, set_runner_for_test};
+use super::super::send_tests::RUN_ON_SETTLE;
+use super::super::{Context, MessagesError, settings_chats, store};
+use super::{chat_by_guid, send_message, set_test_budget};
+use crate::approval::tests::with_review;
+
+const JORDAN_SMS: &str = "SMS;-;+15555550101";
+
+type Requests = Arc<Mutex<Vec<Value>>>;
+
+fn runner(answer: impl Fn(&Value) -> Result<ScriptOutcome, MessagesError> + Send + 'static) -> (Requests, RunnerGuard) {
+  let requests = Requests::default();
+  let seen = Arc::clone(&requests);
+  let guard = set_runner_for_test(move |request| {
+    seen.lock().unwrap().push(request.clone());
+    answer(request)
+  });
+  (requests, guard)
+}
+
+fn deliver(path: &Path, request: &Value) -> Result<ScriptOutcome, MessagesError> {
+  let conn = Connection::open(path).unwrap();
+  let (chat, service): (i64, String) = conn
+    .query_row(
+      "SELECT ROWID, service_name FROM chat WHERE guid = ?1",
+      params![request["chat_guid"].as_str().expect("only existing chats")],
+      |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap();
+  insert_message(
+    &conn,
+    &Msg {
+      guid: "SCOPED-SEND",
+      chat,
+      text: request["text"].as_str(),
+      minute: 500,
+      from_me: true,
+      delivered: true,
+      service: &service,
+      ..Msg::default()
+    },
+  );
+  Ok(ScriptOutcome::Accepted { sent: 1 })
+}
+
+fn delivering(store: &Fixture) -> (Requests, RunnerGuard) {
+  let path = store.path.clone();
+  runner(move |request| deliver(&path, request))
+}
+
+/// The Settings IDs are opaque: find the one that reveals this chat.
+fn id_of(path: &Path, guid: &str) -> String {
+  settings_chats(path)
+    .unwrap()
+    .into_iter()
+    .map(|choice| choice.id)
+    .find(|id| {
+      store::with_scoped_snapshot(path, Some(std::slice::from_ref(id)), |conn| chat_by_guid(conn, guid)).is_ok()
+    })
+    .expect("selectable chat")
+}
+
+fn send(store: &Fixture, ids: &[String], arguments: &Value) -> Result<Value, MessagesError> {
+  send_message(&store.path, arguments, &context(ids), None)
+}
+
+fn context(ids: &[String]) -> Context<'_> {
+  Context {
+    chat_ids: Some(ids),
+    ..Context::store_only()
+  }
+}
+
+fn home_file(store: &Fixture, name: &str) -> PathBuf {
+  let path = store::home_of(&store.path).unwrap().join(name);
+  std::fs::write(&path, b"fixture").unwrap();
+  path
+}
+
+fn staged(store: &Fixture) -> usize {
+  std::fs::read_dir(store.path.with_file_name("Attachments").join("abridge")).map_or(0, Iterator::count)
+}
+
+fn add_jordan_sms(store: &Fixture) {
+  let conn = store.connection();
+  conn
+    .execute("INSERT INTO handle (id, service) VALUES (?1, 'SMS')", params![JORDAN])
+    .unwrap();
+  let handle = conn.last_insert_rowid();
+  conn
+    .execute(
+      "INSERT INTO chat (guid, style, service_name, chat_identifier) VALUES (?1, 45, 'SMS', ?2)",
+      params![JORDAN_SMS, JORDAN],
+    )
+    .unwrap();
+  let chat = conn.last_insert_rowid();
+  conn
+    .execute(
+      "INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (?1, ?2)",
+      params![chat, handle],
+    )
+    .unwrap();
+  insert_message(
+    &conn,
+    &Msg {
+      guid: "SMS-JORDAN",
+      chat,
+      handle,
+      text: Some("Newest thread"),
+      minute: 300,
+      service: "SMS",
+      ..Msg::default()
+    },
+  );
+}
+
+#[test]
+fn every_selector_targets_the_selected_chat() {
+  for selector in [
+    json!({ "to": "+1 (555) 555-0101" }),
+    json!({ "to": JORDAN, "service": "imessage" }),
+    json!({ "chat_name": "+1 555 555 0101" }),
+    json!({ "chat_identifier": DIRECT }),
+  ] {
+    let store = sample_store();
+    let (requests, _guard) = delivering(&store);
+    let mut arguments = selector;
+    arguments["text"] = "Hello".into();
+    let sent = send(&store, &[id_of(&store.path, DIRECT)], &arguments).expect("sent");
+    assert_eq!(sent["chat"]["chat_identifier"], DIRECT);
+    // Never the recipient path, and always the live audience check, even without Ask.
+    assert_eq!(
+      *requests.lock().unwrap(),
+      [json!({
+        "chat_guid": DIRECT, "text": "Hello", "files": [], "service": null, "expected_handles": [JORDAN],
+        "expected_service": "imessage"
+      })]
+    );
+  }
+}
+
+#[test]
+fn a_selected_group_guards_every_member() {
+  let store = sample_store();
+  let (requests, _guard) = delivering(&store);
+  let ids = [id_of(&store.path, GROUP)];
+  send(&store, &ids, &json!({ "chat_name": "Trip Crew", "text": "Hello" })).expect("sent");
+  let request = requests.lock().unwrap()[0].clone();
+  assert_eq!(request["chat_guid"], GROUP);
+  assert_eq!(request["expected_handles"].as_array().map(Vec::len), Some(3));
+}
+
+#[test]
+fn the_script_gets_the_selected_chats_known_service() {
+  for (stored, expected) in [("SMS", Some("sms")), ("RCS", Some("rcs")), ("Jabber", None)] {
+    let store = sample_store();
+    store
+      .connection()
+      .execute("UPDATE chat SET service_name = ?1 WHERE ROWID = 1", params![stored])
+      .unwrap();
+    let (requests, _guard) = delivering(&store);
+    let ids = [id_of(&store.path, DIRECT)];
+    let result = send(&store, &ids, &json!({ "chat_identifier": DIRECT, "text": "Hello" }));
+    let requests = requests.lock().unwrap();
+    if let Some(expected) = expected {
+      result.expect("sent");
+      assert_eq!(requests[0]["expected_service"], expected);
+    } else {
+      assert_eq!(result.expect_err("unknown service").code, "chat_not_found");
+      assert!(requests.is_empty());
+    }
+  }
+}
+
+#[test]
+fn a_malformed_handle_never_names_a_selected_group() {
+  for name in [
+    "12345",
+    "(555) 01",
+    "jordan @example.com",
+    "+1 (555) 555-0101 x42",
+    "(555) 555-0101 ext. 4a",
+    "(555) 555-0101 home",
+    "12345 x42",
+    "+ Friends",
+  ] {
+    let store = sample_store();
+    store
+      .connection()
+      .execute(
+        "UPDATE chat SET display_name = ?1 WHERE guid = ?2",
+        params![name, GROUP],
+      )
+      .unwrap();
+    let (requests, _guard) = delivering(&store);
+    let ids = [id_of(&store.path, GROUP)];
+    let arguments = json!({ "chat_name": name, "text": "Hello" });
+    let error = send(&store, &ids, &arguments).expect_err(name);
+    assert_eq!(error.code, "chat_not_found");
+    assert!(error.message.contains("nothing was sent"), "{}", error.message);
+    assert!(requests.lock().unwrap().is_empty());
+
+    // An agent with every chat still sends to the group by that name.
+    send_message(&store.path, &arguments, &Context::store_only(), None).expect("sent");
+    assert_eq!(requests.lock().unwrap()[0]["chat_guid"], GROUP);
+  }
+}
+
+#[test]
+fn a_group_name_may_contain_digits() {
+  for name in ["Trip 2026", "2026-2027 Ski Trip", "5 x 5 Club", "1st Avenue"] {
+    let store = sample_store();
+    store
+      .connection()
+      .execute(
+        "UPDATE chat SET display_name = ?1 WHERE guid = ?2",
+        params![name, GROUP],
+      )
+      .unwrap();
+    let (requests, _guard) = delivering(&store);
+    let ids = [id_of(&store.path, GROUP)];
+    send(&store, &ids, &json!({ "chat_name": name, "text": "Hello" })).expect(name);
+    assert_eq!(requests.lock().unwrap()[0]["chat_guid"], GROUP);
+  }
+}
+
+#[test]
+fn a_full_handle_never_names_a_selected_group() {
+  let store = sample_store();
+  store
+    .connection()
+    .execute(
+      "UPDATE chat SET display_name = ?1 WHERE guid = ?2",
+      params![JORDAN, GROUP],
+    )
+    .unwrap();
+  let (requests, _guard) = delivering(&store);
+  let ids = [id_of(&store.path, GROUP)];
+  for selector in ["to", "chat_name"] {
+    let error = send(&store, &ids, &json!({ (selector): JORDAN, "text": "Hello" })).expect_err(selector);
+    assert_eq!(error.code, "chat_not_found");
+  }
+  assert!(requests.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_selected_group_without_messages_still_makes_its_name_ambiguous() {
+  const EMPTY: &str = "iMessage;+;chat2";
+  let store = sample_store();
+  store
+    .connection()
+    .execute_batch(
+      "INSERT INTO chat (guid, style, service_name, display_name) VALUES ('iMessage;+;chat2', 43, 'iMessage', 'Trip Crew'); \
+       INSERT INTO chat_handle_join (chat_id, handle_id) SELECT 4, handle_id FROM chat_handle_join WHERE chat_id = 2;",
+    )
+    .unwrap();
+  let (requests, _guard) = runner(|_| {
+    Ok(ScriptOutcome::NotStarted {
+      number: 1,
+      no_account: false,
+    })
+  });
+  let arguments = json!({ "chat_name": "Trip Crew", "text": "Hello" });
+  let (group, empty) = (id_of(&store.path, GROUP), id_of(&store.path, EMPTY));
+
+  let error = send(&store, &[group, empty.clone()], &arguments).expect_err("two groups");
+  assert_eq!(error.code, "chat_name_ambiguous");
+  assert_eq!(error.json()["candidates"].as_array().map(Vec::len), Some(2));
+  assert!(requests.lock().unwrap().is_empty());
+
+  send(&store, &[empty], &arguments).expect_err("the fake refuses");
+  assert_eq!(requests.lock().unwrap().last().unwrap()["chat_guid"], EMPTY);
+
+  // An agent with every chat still sees only chats with messages.
+  send_message(&store.path, &arguments, &Context::store_only(), None).expect_err("the fake refuses");
+  assert_eq!(requests.lock().unwrap().last().unwrap()["chat_guid"], GROUP);
+}
+
+/// The file row Messages records, and what happens to the staged file before confirmation.
+#[derive(Clone, Copy, Debug)]
+enum Recorded {
+  /// The staged path; the file is gone.
+  Staged,
+  /// The staged path as `~/…`; the file is gone.
+  Tilde,
+  /// A copy of the file elsewhere in the attachments folder.
+  Copy,
+}
+
+#[test]
+fn a_send_only_agent_confirms_files_from_the_store_alone() {
+  for (recorded, read_attachments, confirmed) in [
+    (Recorded::Staged, false, true),
+    (Recorded::Tilde, false, true),
+    (Recorded::Copy, false, false),
+    (Recorded::Copy, true, true),
+  ] {
+    let store = sample_store();
+    let path = store.path.clone();
+    let (requests, _guard) = runner(move |request| {
+      let staged = Path::new(request["files"][0].as_str().unwrap());
+      let filename = match recorded {
+        Recorded::Staged => staged.to_path_buf(),
+        Recorded::Tilde => Path::new("~").join(staged.strip_prefix(store::home_of(&path).unwrap()).unwrap()),
+        Recorded::Copy => path.with_file_name("Attachments").join("card.txt"),
+      };
+      if matches!(recorded, Recorded::Copy) {
+        std::fs::copy(staged, &filename).unwrap();
+      } else {
+        std::fs::remove_file(staged).unwrap();
+      }
+      let conn = Connection::open(&path).unwrap();
+      let message = insert_message(
+        &conn,
+        &Msg {
+          guid: "SCOPED-FILE",
+          chat: 1,
+          text: Some("\u{FFFC}"),
+          minute: 500,
+          from_me: true,
+          delivered: true,
+          ..Msg::default()
+        },
+      );
+      insert_attachment(&conn, message, "A-SENT", filename.to_str().unwrap(), "card.txt", None);
+      Ok(ScriptOutcome::Accepted { sent: 1 })
+    });
+    let _budget = set_test_budget(Duration::ZERO);
+    let ids = [id_of(&store.path, DIRECT)];
+    let ctx = Context {
+      read_attachments,
+      ..context(&ids)
+    };
+    let arguments = json!({ "to": JORDAN, "file_paths": [home_file(&store, "card.txt")] });
+    let result = send_message(&store.path, &arguments, &ctx, None);
+    if confirmed {
+      let sent = result.expect("confirmed");
+      assert_eq!(
+        sent["messages"][0]["attachments"][0]["title"], "card.txt",
+        "{recorded:?}"
+      );
+    } else {
+      assert_eq!(
+        result.expect_err("unconfirmed").code,
+        "send_unconfirmed",
+        "{recorded:?}"
+      );
+    }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+  }
+}
+
+#[test]
+fn refuses_anything_but_an_exact_selected_chat_before_staging() {
+  let store = sample_store();
+  let (requests, _guard) = delivering(&store);
+  let ids = [id_of(&store.path, DIRECT)];
+  let file = home_file(&store, "card.txt");
+  for selector in [
+    json!({ "to": JORDAN, "service": "sms" }),
+    json!({ "to": "555 555 0101" }),
+    json!({ "to": "+15555550199" }),
+    json!({ "to": "+15555550103", "service": "sms" }),
+    json!({ "chat_name": "(555) 555-0101" }),
+    json!({ "chat_name": "+15555550103" }),
+    json!({ "chat_name": "Trip Crew" }),
+    json!({ "chat_identifier": SMS }),
+    json!({ "chat_identifier": "iMessage;-;nobody" }),
+    json!({ "chat_identifier": DIRECT, "service": "sms" }),
+  ] {
+    let mut arguments = selector;
+    arguments["file_paths"] = json!([file]);
+    let error = send(&store, &ids, &arguments).expect_err("refused");
+    assert_eq!(error.code, "chat_not_found", "{arguments}");
+    assert!(error.message.contains("nothing was sent"), "{}", error.message);
+    assert!(error.candidates.is_none());
+  }
+  assert!(send(&store, &[], &json!({ "to": JORDAN, "text": "Hello" })).is_err());
+  assert!(requests.lock().unwrap().is_empty());
+  assert_eq!(staged(&store), 0);
+}
+
+#[test]
+fn several_selected_chats_never_fall_back_to_the_newest() {
+  let store = sample_store();
+  add_jordan_sms(&store);
+  let (requests, _guard) = runner(|_| {
+    Ok(ScriptOutcome::NotStarted {
+      number: 1,
+      no_account: false,
+    })
+  });
+  let ids = [id_of(&store.path, DIRECT), id_of(&store.path, JORDAN_SMS)];
+  let error = send(&store, &ids, &json!({ "chat_name": JORDAN, "text": "Hello" })).expect_err("two chats");
+  assert_eq!(error.code, "chat_name_ambiguous");
+  assert_eq!(error.json()["candidates"].as_array().map(Vec::len), Some(2));
+  assert!(requests.lock().unwrap().is_empty());
+
+  for (arguments, guid) in [
+    (json!({ "to": JORDAN, "text": "Hello" }), DIRECT),
+    (
+      json!({ "chat_name": JORDAN, "service": "sms", "text": "Hello" }),
+      JORDAN_SMS,
+    ),
+  ] {
+    send(&store, &ids, &arguments).expect_err("the fake refuses");
+    assert_eq!(requests.lock().unwrap().last().unwrap()["chat_guid"], guid);
+  }
+}
+
+#[test]
+fn a_stale_or_malformed_selection_cannot_send() {
+  for change in [
+    "INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 3)",
+    "UPDATE chat_handle_join SET handle_id = 3 WHERE chat_id = 1",
+    "DELETE FROM chat_handle_join WHERE chat_id = 1",
+    "DELETE FROM chat WHERE ROWID = 1",
+  ] {
+    let store = sample_store();
+    let (requests, _guard) = delivering(&store);
+    let ids = [id_of(&store.path, DIRECT)];
+    store.connection().execute(change, []).unwrap();
+    for selector in ["to", "chat_identifier"] {
+      let target = if selector == "to" { JORDAN } else { DIRECT };
+      send(&store, &ids, &json!({ (selector): target, "text": "Hello" })).expect_err(change);
+    }
+    assert!(requests.lock().unwrap().is_empty(), "{change}");
+  }
+}
+
+#[test]
+fn ask_shows_only_selected_chats_and_refuses_later_changes() {
+  let store = sample_store();
+  let (requests, _guard) = delivering(&store);
+  let ids = [id_of(&store.path, DIRECT)];
+  let file = home_file(&store, "card.txt");
+  let hidden = json!({ "chat_identifier": SMS, "file_paths": [file] });
+  let error = with_review(
+    "messages_send_message",
+    &[],
+    |_| panic!("a hidden chat must not reach the prompt"),
+    |review| send_message(&store.path, &hidden, &context(&ids), Some(review)),
+  )
+  .expect_err("hidden");
+  assert_eq!(error.code, "chat_not_found");
+
+  let arguments = json!({ "to": JORDAN, "file_paths": [file] });
+  let error = with_review(
+    "messages_send_message",
+    &[],
+    |preview| {
+      assert_eq!(preview["recipient"]["chat_identifier"], DIRECT);
+      store
+        .connection()
+        .execute("INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 3)", [])
+        .unwrap();
+      true
+    },
+    |review| send_message(&store.path, &arguments, &context(&ids), Some(review)),
+  )
+  .expect_err("membership changed");
+  assert_eq!(error.code, "approval_target_changed");
+  assert!(requests.lock().unwrap().is_empty());
+  assert_eq!(staged(&store), 0);
+}
+
+#[test]
+fn a_chat_that_cannot_be_verified_after_staging_is_not_sent() {
+  let store = sample_store();
+  let (requests, _guard) = delivering(&store);
+  let ids = [id_of(&store.path, DIRECT)];
+  let file = home_file(&store, "card.txt");
+  // The first read resolves the chat; the one after staging fails.
+  let _faults = store::fail_snapshots_after(1);
+  let error = send(&store, &ids, &json!({ "to": JORDAN, "file_paths": [file] })).expect_err("unverified");
+  assert_eq!(error.code, "approval_target_changed");
+  assert!(requests.lock().unwrap().is_empty());
+  assert_eq!(staged(&store), 0);
+}
+
+#[test]
+fn a_live_mismatch_is_a_generic_change() {
+  for report in [
+    r#"{"ok":false,"phase":"not_started","number":0,"reason":"target_changed","sent":0}"#,
+    r#"{"ok":false,"phase":"not_started","number":-1728,"sent":0}"#,
+  ] {
+    let store = sample_store();
+    let (_, _guard) = runner(move |_| parse_outcome(report));
+    let ids = [id_of(&store.path, DIRECT)];
+    let file = home_file(&store, "card.txt");
+    let error = send(&store, &ids, &json!({ "to": JORDAN, "file_paths": [file] })).expect_err("live chat differs");
+    assert_eq!(error.code, "approval_target_changed");
+    assert_eq!(staged(&store), 0);
+  }
+}
+
+#[test]
+fn confirmation_stays_inside_the_selection() {
+  let store = sample_store();
+  let path = store.path.clone();
+  let (requests, _guard) = runner(move |request| {
+    let accepted = deliver(&path, request);
+    Connection::open(&path)
+      .unwrap()
+      .execute("INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 3)", [])
+      .unwrap();
+    accepted
+  });
+  let _budget = set_test_budget(Duration::ZERO);
+  let ids = [id_of(&store.path, DIRECT)];
+  let error = send(&store, &ids, &json!({ "to": JORDAN, "text": "Hello" })).expect_err("no longer visible");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert_eq!(requests.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn a_timed_out_send_whose_membership_changed_does_not_ask_for_permission() {
+  fn add_member(path: &Path) {
+    Connection::open(path)
+      .unwrap()
+      .execute("INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (1, 3)", [])
+      .unwrap();
+  }
+  // Before the first confirmation read, or after one that showed the row still pending.
+  for row_seen in [false, true] {
+    let store = sample_store();
+    let path = store.path.clone();
+    let ids = [id_of(&store.path, DIRECT)];
+    let (requests, _guard) = runner(move |request| {
+      deliver(&path, request)?;
+      if row_seen {
+        Connection::open(&path)
+          .unwrap()
+          .execute(
+            "UPDATE message SET is_sent = 0, is_delivered = 0, date_delivered = 0 WHERE guid = 'SCOPED-SEND'",
+            [],
+          )
+          .unwrap();
+        RUN_ON_SETTLE.set(Some(add_member));
+      } else {
+        add_member(&path);
+      }
+      Ok(ScriptOutcome::TimedOut)
+    });
+    let _budget = set_test_budget(Duration::from_millis(200));
+    let error = send(&store, &ids, &json!({ "to": JORDAN, "text": "Hello" })).expect_err("no longer visible");
+    assert_eq!(error.code, "send_unconfirmed");
+    assert!(error.message.contains("may have been sent"), "{}", error.message);
+    assert!(error.message.contains("before retrying"), "{}", error.message);
+    assert!(!error.message.contains("permission"), "{}", error.message);
+    assert_eq!(requests.lock().unwrap().len(), 1);
+  }
+}
+
+#[test]
+fn refused_files_all_give_the_same_error() {
+  let store = sample_store();
+  let (requests, _guard) = delivering(&store);
+  let home = store::home_of(&store.path).unwrap();
+  let symlink = home.join("notes.txt");
+  std::os::unix::fs::symlink(&store.path, &symlink).unwrap();
+  let hard_link = home.join("linked.txt");
+  std::fs::hard_link(home_file(&store, "original.txt"), &hard_link).unwrap();
+  let dangling = home.join("dangling.txt");
+  std::os::unix::fs::symlink(home.join("gone.txt"), &dangling).unwrap();
+  let unreadable = home_file(&store, "unreadable.txt");
+  std::fs::set_permissions(&unreadable, std::fs::Permissions::from_mode(0o000)).unwrap();
+  let missing = home.join("missing.txt");
+  for file in [
+    &store.path,
+    &symlink,
+    &hard_link,
+    &dangling,
+    &unreadable,
+    &missing,
+    &home,
+  ] {
+    let arguments = json!({ "chat_identifier": DIRECT, "file_paths": [file] });
+    let error = send_message(&store.path, &arguments, &Context::store_only(), None).expect_err("refused");
+    assert_eq!(error.code, "invalid_arguments");
+    assert_eq!(
+      error.message,
+      "file_paths has a file that cannot be sent; nothing was sent"
+    );
+  }
+  assert!(requests.lock().unwrap().is_empty());
+  assert_eq!(staged(&store), 0);
+}

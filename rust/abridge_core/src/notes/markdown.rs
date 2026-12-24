@@ -19,6 +19,15 @@ const STYLE_DASHED: i32 = 101;
 const STYLE_NUMBERED: i32 = 102;
 const STYLE_CHECKLIST: i32 = 103;
 
+/// Schemes whose links name a note, folder, or attachment in Notes.
+const INTERNAL_SCHEMES: [&str; 6] = [
+  "applenotes:",
+  "attachment:",
+  "mobilenotes:",
+  "notes:",
+  "x-apple-notes:",
+  "x-coredata:",
+];
 const TABLE_UTI: &str = "com.apple.notes.table";
 const GALLERY_UTI: &str = "com.apple.notes.gallery";
 
@@ -62,9 +71,40 @@ pub(crate) fn referenced_attachment_order(snap: &Snapshot, note: &EntityRow) -> 
 pub(crate) fn note_markdown(snap: &Snapshot, note: &EntityRow) -> Option<String> {
   let text = decode_body(snap, note)?;
   let source = text.string.as_deref().unwrap_or("");
-  let mut markdown = render(snap, source, &text.attribute_run);
+  let mut markdown = render(snap, note.pk, source, &text.attribute_run);
   markdown.retain(|character| character != '\u{FFFC}');
   Some(markdown)
+}
+
+/// What a body holds that a folder selection does not show, so replacing the body would erase it
+/// unnoticed.
+#[derive(Default)]
+pub(super) struct HiddenContent {
+  /// A link whose destination `note_markdown` leaves out.
+  pub(super) links: bool,
+  /// An attachment reference that names nothing, or no item loaded for this note.
+  pub(super) attachments: bool,
+}
+
+/// Finds nothing without a folder selection, or when the body cannot be decoded.
+pub(super) fn hidden_content(snap: &Snapshot, note: &EntityRow) -> HiddenContent {
+  let mut hidden = HiddenContent::default();
+  if !snap.restricted {
+    return hidden;
+  }
+  let Some(text) = decode_body(snap, note) else {
+    return hidden;
+  };
+  for run in &text.attribute_run {
+    hidden.links |= run.link.as_deref().is_some_and(is_internal_link);
+    if let Some(info) = &run.attachment_info {
+      let identifier = info.attachment_identifier.as_deref().unwrap_or("");
+      hidden.attachments |= identifier.trim().is_empty()
+        || (find_by_id(snap, note.pk, &snap.attachments, identifier).is_none()
+          && find_by_id(snap, note.pk, &snap.inline_attachments, identifier).is_none());
+    }
+  }
+  hidden
 }
 
 fn decode_body(snap: &Snapshot, note: &EntityRow) -> Option<super::proto_note::TopotextString> {
@@ -135,8 +175,8 @@ impl Default for Line<'_> {
   }
 }
 
-fn render(snap: &Snapshot, source: &str, runs: &[AttributeRun]) -> String {
-  let lines = lines_of(snap, source, runs);
+fn render(snap: &Snapshot, note_pk: i64, source: &str, runs: &[AttributeRun]) -> String {
+  let lines = lines_of(snap, note_pk, source, runs);
   let mut blocks = Vec::new();
   let mut numbers = HashMap::new();
   let mut index = 0;
@@ -163,7 +203,7 @@ fn render(snap: &Snapshot, source: &str, runs: &[AttributeRun]) -> String {
   blocks.join("\n")
 }
 
-fn lines_of<'a>(snap: &Snapshot, source: &'a str, runs: &'a [AttributeRun]) -> Vec<Line<'a>> {
+fn lines_of<'a>(snap: &Snapshot, note_pk: i64, source: &'a str, runs: &'a [AttributeRun]) -> Vec<Line<'a>> {
   let mut lines = Vec::new();
   let mut line = Line::default();
   let mut seen_files = HashSet::new();
@@ -171,7 +211,7 @@ fn lines_of<'a>(snap: &Snapshot, source: &'a str, runs: &'a [AttributeRun]) -> V
   for run in runs {
     let len = usize::try_from(run.length.unwrap_or(0).max(0)).unwrap_or(usize::MAX);
     let (chunk, tail) = take_utf16(rest, len);
-    push_run(snap, &mut line, &mut lines, run, chunk, &mut seen_files);
+    push_run(snap, note_pk, &mut line, &mut lines, run, chunk, &mut seen_files);
     rest = tail;
     if rest.is_empty() {
       break;
@@ -208,6 +248,7 @@ fn take_utf16(text: &str, len: usize) -> (&str, &str) {
 
 fn push_run<'a>(
   snap: &Snapshot,
+  note_pk: i64,
   line: &mut Line<'a>,
   lines: &mut Vec<Line<'a>>,
   run: &'a AttributeRun,
@@ -226,12 +267,12 @@ fn push_run<'a>(
     }
     apply_style(line, para);
     if let Some(stripped) = rest.strip_prefix('\u{FFFC}') {
-      let file_id = file_attachment_id(snap, run.attachment_info.as_ref());
+      let file_id = file_attachment_id(snap, note_pk, run.attachment_info.as_ref());
       if file_id.is_some_and(|identifier| !seen_files.insert(identifier)) {
         rest = stripped;
         continue;
       }
-      let embed = embed_for(snap, run.attachment_info.as_ref());
+      let embed = embed_for(snap, note_pk, run.attachment_info.as_ref());
       match line.spans.last() {
         // Adjacent identical embeds (a repeated hashtag placeholder) show once.
         Some(Span::Embed(previous)) if *previous == embed => {}
@@ -261,7 +302,7 @@ fn push_run<'a>(
         weight: run.font_weight.unwrap_or(0),
         point_size: run.font.as_ref().and_then(|font| font.point_size),
         strike: run.strikethrough.unwrap_or(0) != 0,
-        link: run.link.as_deref().filter(|link| !link.is_empty()),
+        link: visible_link(snap, run.link.as_deref()),
       }));
     }
     rest = tail;
@@ -560,26 +601,26 @@ fn clamped(value: i32) -> usize {
 
 /// A file, table, or gallery placeholder. Inline hashtags and mentions are text, so a repeated
 /// tag stays. Notes' scripting attach stores two placeholders for one file, adjacent or interleaved.
-fn file_attachment_id<'a>(snap: &Snapshot, info: Option<&'a AttachmentInfo>) -> Option<&'a str> {
+fn file_attachment_id<'a>(snap: &Snapshot, note_pk: i64, info: Option<&'a AttachmentInfo>) -> Option<&'a str> {
   let identifier = info?
     .attachment_identifier
     .as_deref()
     .filter(|identifier| !identifier.is_empty())?;
-  if find_by_id(&snap.inline_attachments, identifier).is_some() {
+  if find_by_id(snap, note_pk, &snap.inline_attachments, identifier).is_some() {
     return None;
   }
   Some(identifier)
 }
 
-fn embed_for(snap: &Snapshot, info: Option<&AttachmentInfo>) -> String {
+fn embed_for(snap: &Snapshot, note_pk: i64, info: Option<&AttachmentInfo>) -> String {
   let Some(info) = info else {
     return String::new();
   };
   let identifier = info.attachment_identifier.as_deref().unwrap_or("");
-  if let Some(inline) = find_by_id(&snap.inline_attachments, identifier) {
+  if let Some(inline) = find_by_id(snap, note_pk, &snap.inline_attachments, identifier) {
     return escape_text(store::text(inline, "altText").unwrap_or(""));
   }
-  if let Some(attachment) = find_by_id(&snap.attachments, identifier) {
+  if let Some(attachment) = find_by_id(snap, note_pk, &snap.attachments, identifier) {
     return attachment_embed(snap, attachment, info, identifier);
   }
   let label = info
@@ -587,7 +628,8 @@ fn embed_for(snap: &Snapshot, info: Option<&AttachmentInfo>) -> String {
     .as_deref()
     .filter(|uti| !uti.is_empty())
     .unwrap_or("attachment");
-  if identifier.is_empty() {
+  // Under a folder selection the item may belong to a hidden note, so its identifier stays out.
+  if identifier.is_empty() || snap.restricted {
     return escape_label(label);
   }
   attachment_link(&escape_label(label), identifier)
@@ -620,13 +662,16 @@ fn is_type(row: &EntityRow, run_uti: Option<&str>, expected: &str) -> bool {
   store::text(row, "typeUTI") == Some(expected) || run_uti == Some(expected)
 }
 
-fn find_by_id<'a>(rows: &'a [EntityRow], identifier: &str) -> Option<&'a EntityRow> {
+/// The item a note's body names. Under a folder selection an item of another note is not found,
+/// even when that note is selected too.
+fn find_by_id<'a>(snap: &Snapshot, note_pk: i64, rows: &'a [EntityRow], identifier: &str) -> Option<&'a EntityRow> {
   if identifier.is_empty() {
     return None;
   }
-  rows
-    .iter()
-    .find(|row| store::text(row, "identifier") == Some(identifier))
+  rows.iter().find(|row| {
+    store::text(row, "identifier") == Some(identifier)
+      && (!snap.restricted || store::owner_note(snap, row) == Some(note_pk))
+  })
 }
 
 fn file_name<'a>(snap: &'a Snapshot, row: &EntityRow) -> Option<&'a str> {
@@ -686,6 +731,38 @@ fn format_row(cells: &[String]) -> String {
 
 fn attachment_link(label: &str, identifier: &str) -> String {
   format!("[{label}](attachment:{identifier})")
+}
+
+/// A stored link destination a response may carry. Under a folder selection a link to another note,
+/// a folder, or an attachment is left out, because its target may be hidden.
+pub(super) fn visible_link<'a>(snap: &Snapshot, link: Option<&'a str>) -> Option<&'a str> {
+  link.filter(|link| !link.is_empty() && !(snap.restricted && is_internal_link(link)))
+}
+
+fn is_internal_link(link: &str) -> bool {
+  // Compared as `escape_url` writes it, so a dropped line break cannot hide a scheme.
+  let link = escape_url(link.trim()).to_ascii_lowercase();
+  if INTERNAL_SCHEMES.iter().any(|scheme| link.starts_with(scheme)) {
+    return true;
+  }
+  let address = link
+    .strip_prefix("https:")
+    .or_else(|| link.strip_prefix("http:"))
+    .unwrap_or(&link)
+    .trim_start_matches('/');
+  let (authority, tail) = address.split_at(address.find(['/', '?', '#']).unwrap_or(address.len()));
+  let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+  let host = host
+    .split_once(':')
+    .map_or(host, |(host, _)| host)
+    .trim_end_matches('.');
+  let icloud = ["icloud.com", "icloud.com.cn"].iter().any(|domain| {
+    host
+      .strip_suffix(domain)
+      .is_some_and(|prefix| prefix.is_empty() || prefix.ends_with('.'))
+  });
+  // Older iCloud links put the app name after `#`.
+  icloud && tail.trim_start_matches(['/', '#']).split(['/', '?', '#']).next() == Some("notes")
 }
 
 // Stored runs are text, not Markdown, even when they spell HTML or a character reference.
@@ -854,6 +931,7 @@ mod tests {
     let (code, code_run) = paragraph("    Dear <name> &amp;", 4, 0, 0, None);
     let mut body = super::render(
       &snap,
+      snap.notes[0].pk,
       &format!("{plain}{tabbed}{code}"),
       &[plain_run, tabbed_run, code_run],
     );
@@ -883,7 +961,7 @@ mod tests {
           ..AttributeRun::default()
         })
         .collect();
-      let body = super::render(&snap, "\u{FFFC}\u{FFFC}\u{FFFC}\u{FFFC}", &runs);
+      let body = super::render(&snap, snap.notes[0].pk, "\u{FFFC}\u{FFFC}\u{FFFC}\u{FFFC}", &runs);
       assert_eq!(body.matches("(attachment:png)").count(), 1, "{body}");
       assert_eq!(body.matches("(attachment:pdf)").count(), 1, "{body}");
     }

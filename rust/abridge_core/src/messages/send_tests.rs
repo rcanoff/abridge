@@ -40,6 +40,8 @@ enum Fake {
   RemoveStore,
   /// An independent Messages client writes alongside (or instead of) the requested parts.
   Outbox(fn(&Path, &Value)),
+  /// The same writes, but osascript times out.
+  TimeoutOutbox(fn(&Path, &Value)),
   /// Reports the outcome without writing anything.
   Report(fn() -> ScriptOutcome),
 }
@@ -89,6 +91,10 @@ fn fake(store: &Fixture, behavior: Fake) -> Runner {
       Fake::Report(outcome) => return Ok(outcome()),
       Fake::Silent => {}
       Fake::Outbox(write) => write(&path, request),
+      Fake::TimeoutOutbox(write) => {
+        write(&path, request);
+        return Ok(ScriptOutcome::TimedOut);
+      }
       Fake::TimeoutSilent => return Ok(ScriptOutcome::TimedOut),
       Fake::TimeoutDeliver => {
         write_rows(&path, request, parts, RowState::Delivered);
@@ -336,9 +342,14 @@ fn a_reply_or_scheduled_message_cannot_confirm_an_immediate_send() {
 
 thread_local! {
   static CHANGE_ON_SETTLE: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+  /// Runs once, after the first read that shows the rows still pending.
+  pub(super) static RUN_ON_SETTLE: std::cell::Cell<Option<fn(&Path)>> = const { std::cell::Cell::new(None) };
 }
 
 pub(super) fn after_pending_read(path: &Path) {
+  if let Some(run) = RUN_ON_SETTLE.take() {
+    run(path);
+  }
   if let Some(change) = CHANGE_ON_SETTLE.take() {
     Connection::open(path)
       .expect("fixture")
@@ -481,7 +492,7 @@ fn a_different_file_with_the_same_name_and_size_does_not_confirm() {
     &store,
     Fake::Outbox(|path, request| {
       write_rows(path, request, 1, RowState::Delivered);
-      let other = path.with_file_name("card.txt");
+      let other = path.with_file_name("Attachments").join("card.txt");
       std::fs::write(&other, b"wrong").expect("unrelated file");
       write_rows(
         path,
@@ -515,7 +526,7 @@ fn file_only_send_skips_unrelated_text_and_confirms_a_messages_copy() {
         1,
         RowState::Delivered,
       );
-      let copy = path.with_file_name("card.txt");
+      let copy = path.with_file_name("Attachments").join("card.txt");
       std::fs::copy(request["files"][0].as_str().expect("staged"), &copy).expect("Messages copy");
       write_rows(
         path,
@@ -530,6 +541,143 @@ fn file_only_send_skips_unrelated_text_and_confirms_a_messages_copy() {
   let result = send(&store, json!({"chat_identifier": DIRECT, "file_paths": [file]})).expect("copied file");
   assert_eq!(result["messages"][0]["attachments"][0]["title"], "card.txt");
   assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn a_send_only_agent_does_not_learn_whether_the_file_is_there() {
+  for read_attachments in [false, true] {
+    let store = sample_store();
+    let _runner = fake(&store, Fake::Deliver);
+    let file = home_file(&store, "card.txt", b"right");
+    let ctx = Context {
+      read_attachments,
+      ..Context::store_only()
+    };
+    let arguments = json!({"chat_identifier": DIRECT, "file_paths": [file]});
+    let sent = call_with_store(&store.path, "send_message", &arguments, &ctx)
+      .expect("sent")
+      .payload;
+    let card = &sent["messages"][0]["attachments"][0];
+    assert_eq!(card["title"], "card.txt");
+    assert_eq!(card.get("file_unavailable").is_some(), !read_attachments);
+  }
+}
+
+/// Longer than one comparison step, so a comparison at the deadline stops before the end.
+const LONG_FILE: [u8; 40 * 1024] = [7; 40 * 1024];
+
+fn messages_copy(path: &Path) -> PathBuf {
+  path.with_file_name("Attachments").join("card.txt")
+}
+
+fn write_copied_file(path: &Path, request: &Value) {
+  let copy = messages_copy(path);
+  std::fs::copy(request["files"][0].as_str().expect("staged"), &copy).expect("Messages copy");
+  write_rows(
+    path,
+    &json!({"chat_guid": DIRECT, "files": [copy]}),
+    1,
+    RowState::Pending,
+  );
+}
+
+/// What changes after the first pending read, and the status or error code the send returns.
+type SettleCase = (fn(&Path), Result<&'static str, &'static str>);
+
+#[test]
+fn a_comparison_cut_off_at_the_deadline_is_not_a_difference() {
+  let cases: [SettleCase; 4] = [
+    (|_| {}, Ok("sending")),
+    // Rewritten with the same bytes: compared again, and the deadline stops it.
+    (
+      |path| std::fs::write(messages_copy(path), LONG_FILE).expect("rewrite"),
+      Ok("sending"),
+    ),
+    (
+      |path| std::fs::write(messages_copy(path), [8; LONG_FILE.len()]).expect("replace"),
+      Err("send_unconfirmed"),
+    ),
+    (
+      |path| {
+        std::fs::write(messages_copy(path), LONG_FILE).expect("rewrite");
+        Connection::open(path)
+          .expect("fixture")
+          .execute(
+            "UPDATE message SET error = 22 WHERE ROWID = (SELECT MAX(ROWID) FROM message)",
+            [],
+          )
+          .expect("mark failed");
+      },
+      Err("send_failed"),
+    ),
+  ];
+  for (change, expected) in cases {
+    let store = sample_store();
+    let runner = fake(&store, Fake::Outbox(write_copied_file));
+    let file = home_file(&store, "card.txt", &LONG_FILE);
+    // No longer than one confirmation step, so the second read is the one at the settle deadline.
+    let _budget = set_test_budget(Duration::from_millis(100));
+    RUN_ON_SETTLE.set(Some(change));
+    let result = send(&store, json!({"chat_identifier": DIRECT, "file_paths": [file]}));
+    let status = match &result {
+      Ok(sent) => Ok(sent["messages"][0]["status"].as_str().expect("status")),
+      Err(error) => Err(error.code),
+    };
+    assert_eq!(status, expected);
+    assert_eq!(runner.calls(), 1);
+  }
+}
+
+#[test]
+fn an_undecided_copy_does_not_hide_the_next_exact_row() {
+  let store = sample_store();
+  let runner = fake(
+    &store,
+    Fake::Outbox(|path, request| {
+      // Same name, size, and first block; only the last byte differs.
+      let mut bytes = LONG_FILE;
+      bytes[LONG_FILE.len() - 1] = 8;
+      let other = messages_copy(path);
+      std::fs::write(&other, bytes).expect("unrelated file");
+      write_rows(
+        path,
+        &json!({"chat_guid": DIRECT, "files": [other]}),
+        1,
+        RowState::Pending,
+      );
+      write_rows(path, request, 1, RowState::Delivered);
+    }),
+  );
+  let _budget = set_test_budget(Duration::ZERO);
+  let file = home_file(&store, "card.txt", &LONG_FILE);
+  let sent = send(&store, json!({"chat_identifier": DIRECT, "file_paths": [file]})).expect("exact row");
+  assert_eq!(sent["messages"].as_array().map(Vec::len), Some(1));
+  // Only the exact row is delivered; the unrelated one is pending.
+  assert_eq!(sent["messages"][0]["status"], "delivered");
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn an_unverified_copy_does_not_prompt_a_retry_after_timeout() {
+  for read_attachments in [false, true] {
+    let store = sample_store();
+    let runner = fake(&store, Fake::TimeoutOutbox(write_copied_file));
+    let _budget = set_test_budget(Duration::ZERO);
+    let file = home_file(&store, "card.txt", &LONG_FILE);
+    let ctx = Context {
+      read_attachments,
+      ..Context::store_only()
+    };
+    let arguments = json!({"chat_identifier": DIRECT, "file_paths": [file]});
+    let error = call_with_store(&store.path, "send_message", &arguments, &ctx)
+      .map(|output| output.payload)
+      .expect_err("no file access or comparison budget");
+    assert_eq!(error.code, "send_unconfirmed");
+    assert!(error.message.contains("may have been sent"), "{}", error.message);
+    assert!(error.message.contains("before retrying"), "{}", error.message);
+    assert!(!error.message.contains("permission"), "{}", error.message);
+    assert_eq!(runner.calls(), 1);
+  }
 }
 
 #[test]
@@ -665,6 +813,19 @@ fn a_timeout_still_confirms_a_row_that_appeared() {
   let _runner = fake(&store, Fake::TimeoutDeliver);
   let sent = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect("confirmed after timeout");
   assert_eq!(sent["messages"][0]["status"], "delivered");
+}
+
+#[test]
+fn a_timeout_with_an_unreadable_store_does_not_blame_permissions() {
+  let store = sample_store();
+  let runner = fake(&store, Fake::TimeoutDeliver);
+  let _budget = set_test_budget(Duration::ZERO);
+  let _faults = super::store::fail_snapshots_after(1);
+  let error = send(&store, json!({ "chat_identifier": DIRECT, "text": "Hello" })).expect_err("unconfirmed");
+  assert_eq!(error.code, "send_unconfirmed");
+  assert!(error.message.contains("may have been sent"));
+  assert!(!error.message.contains("permission"));
+  assert_eq!(runner.calls(), 1);
 }
 
 #[test]

@@ -26,9 +26,13 @@ enum BotAccessHint {
             let available = accounts(in: context).contains { grant.mailAccountTools?[$0.id]?.isEmpty == false }
             return available ? nil : "Mail account"
         }
-        if grant.resources?.isEmpty == true, let noun = kind.botResourceNoun { return "\(noun.capitalized) selection" }
+        if !kind.hasAgentSelection, grant.resources?.isEmpty == true, let noun = kind.botResourceNoun {
+            return "\(noun.capitalized) selection"
+        }
         let tools = kind.botTools.filter { grant.tools.isEmpty ? $0.isReadOnly : grant.tools.contains($0.id) }
-        return missing(for: kind, tools: tools, context: context).first?.title
+        if let gate = missing(for: kind, tools: tools, context: context).first { return gate.title }
+        guard kind.hasAgentSelection, BotResourceScope(grant) == .noAccess else { return nil }
+        return "\((kind.botResourceNoun ?? kind.title).capitalized) selection"
     }
 
     static func missing(

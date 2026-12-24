@@ -51,7 +51,7 @@ pub(super) fn attachment_store() -> (TmpDir, PathBuf) {
           (44, 4, 'att-scan', 18, 'com.apple.paper.doc.scan', NULL, NULL, '226_GEN', 0),
           (45, 4, 'att-drawing', 18, 'com.apple.drawing.2', NULL, NULL, NULL, 0),
           (46, 4, 'att-missing', 18, 'public.jpeg', 32, NULL, NULL, 0),
-          (47, 4, 'att-locked', 18, 'public.jpeg', 30, NULL, NULL, 1);
+          (47, 4, 'att-locked', 18, 'public.jpeg', NULL, NULL, NULL, 1);
       INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZNOTE, ZTYPEUTI1, ZALTTEXT, ZPARENTATTACHMENT)
         VALUES
           (60, 6, 'inline-tag', 18, 'com.apple.notes.inlinetextattachment.hashtag', '#groceries', NULL),

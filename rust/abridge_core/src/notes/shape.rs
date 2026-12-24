@@ -161,7 +161,11 @@ pub(crate) fn attachment_detail(
   put_text(&mut object, "title", store::text(row, "title"));
   put_text(&mut object, "file_name", media_filename(snap, row));
   put_positive(&mut object, "file_size", number_of(row, "fileSize"));
-  put_text(&mut object, "url", store::text(row, "urlString"));
+  put_text(
+    &mut object,
+    "url",
+    markdown::visible_link(snap, store::text(row, "urlString")),
+  );
   if view == AttachmentView::Card {
     put_card_text(&mut object, row);
   }
@@ -282,14 +286,14 @@ pub(super) fn visible_attachments<'a>(snap: &'a Snapshot, note: &EntityRow) -> V
     .iter()
     .filter(|row| {
       (store::text(row, "typeUTI") != Some("com.apple.notes.table") || markdown::table_markdown(row).is_none())
-        && store::foreign_key(row, "note") == Some(note.pk)
+        && store::owner_note(snap, row) == Some(note.pk)
         && store::text(row, "identifier").is_some_and(|identifier| ids.contains(identifier))
     })
     .collect();
   let referenced: HashSet<i64> = rows.iter().map(|row| row.pk).collect();
   let mut seen: HashSet<i64> = referenced.clone();
   for row in &snap.attachments {
-    if store::foreign_key(row, "note") != Some(note.pk) {
+    if store::owner_note(snap, row) != Some(note.pk) {
       continue;
     }
     let Some(parent) = store::foreign_key(row, "parentAttachment") else {

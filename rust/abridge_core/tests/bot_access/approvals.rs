@@ -12,6 +12,7 @@ const EDIT: &str = "eventkit_reminders_update_reminder";
 const MOVE: &str = "eventkit_reminders_move_reminder";
 const COMPLETE: &str = "eventkit_reminders_complete_reminder";
 const UNCOMPLETE: &str = "eventkit_reminders_uncomplete_reminder";
+const EDIT_CONTACT: &str = "contacts_update_contact";
 
 type Prompt = (Arc<ActionApproval>, ProviderRequest);
 
@@ -60,7 +61,6 @@ struct Fixture {
 
 impl Fixture {
   fn start(asking: &[&str]) -> Self {
-    let host = HOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut red = bot(
       "red",
       RED,
@@ -80,7 +80,11 @@ impl Fixture {
     });
     let mut blue = bot("blue", BLUE, &[EDIT]);
     blue.approvals = red.approvals.clone();
-    let cfg = config(vec![red, blue]);
+    Self::with_config(config(vec![red, blue]))
+  }
+
+  fn with_config(cfg: ServerConfig) -> Self {
+    let host = HOST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let port = cfg.port;
     let (tx, prompts) = mpsc::channel();
     let effects = Arc::default();
@@ -100,9 +104,19 @@ impl Fixture {
   }
 
   fn submit(&self, key: &str, args: Value, expect_error: bool) -> (Prompt, thread::JoinHandle<Value>) {
+    self.submit_tool(key, EDIT, args, expect_error)
+  }
+
+  fn submit_tool(
+    &self,
+    key: &str,
+    tool: &'static str,
+    args: Value,
+    expect_error: bool,
+  ) -> (Prompt, thread::JoinHandle<Value>) {
     let port = self.port;
     let key = key.to_owned();
-    let result = thread::spawn(move || call(port, &key, EDIT, args, expect_error));
+    let result = thread::spawn(move || call(port, &key, tool, args, expect_error));
     (self.prompt(), result)
   }
 
@@ -237,6 +251,53 @@ fn retiring_one_agent_cancels_only_its_pending_action() {
   let effects = f.effects.lock().unwrap();
   assert_eq!(effects.len(), 1);
   assert!(effects[0].contains("kept"));
+}
+
+#[test]
+fn swapping_one_agents_card_cancels_only_its_pending_action() {
+  let asking = |id, key, card| {
+    let mut agent = contacts_bot(id, key, Some(&[card]));
+    agent.approvals = Some(BotApprovals {
+      tool_names: vec![EDIT_CONTACT.into()],
+      ..Default::default()
+    });
+    agent
+  };
+  let rename = |card: &str, nickname: &str| json!({"contact_identifier":card, "nickname":nickname});
+  let scope = |card: &str| Some(vec![card.to_owned()]);
+  let mut red = asking("red", RED, "card-old");
+  let blue = asking("blue", BLUE, "card-blue");
+  let f = Fixture::with_config(contacts_config(vec![red.clone(), blue.clone()]));
+
+  let ((old, old_request), old_result) = f.submit_tool(RED, EDIT_CONTACT, rename("card-old", "withdrawn"), true);
+  let ((kept, kept_request), kept_result) = f.submit_tool(BLUE, EDIT_CONTACT, rename("card-blue", "kept"), false);
+  assert_eq!(old.bot_id(), "red");
+  assert_eq!(old_request.contact_ids, scope("card-old"));
+  assert_eq!(kept.bot_id(), "blue");
+  assert_eq!(kept_request.contact_ids, scope("card-blue"));
+
+  red.contact_ids = scope("card-new");
+  f.handle
+    .update_access(live::policy(contacts_config(vec![red, blue])))
+    .unwrap();
+  assert!(!old.is_live());
+  assert!(kept.is_pending());
+  old.decide(true);
+  assert!(!old.begin_execution());
+  assert_eq!(old_result.join().unwrap()["code"], "approval_cancelled");
+  assert!(f.effects.lock().unwrap().is_empty());
+  kept.decide(true);
+  kept_result.join().unwrap();
+
+  let ((next, next_request), next_result) = f.submit_tool(RED, EDIT_CONTACT, rename("card-new", "next"), false);
+  assert_eq!(next_request.contact_ids, scope("card-new"));
+  next.decide(true);
+  next_result.join().unwrap();
+
+  let effects = f.effects.lock().unwrap();
+  assert_eq!(*effects, [kept_request.payload_json, next_request.payload_json]);
+  assert!(effects[0].contains("card-blue") && effects[0].contains("kept"));
+  assert!(effects[1].contains("card-new") && effects[1].contains("next"));
 }
 
 #[test]

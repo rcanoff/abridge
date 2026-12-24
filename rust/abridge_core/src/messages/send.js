@@ -36,8 +36,15 @@ function run(argv) {
       // Messages can resolve a handle directly even when enumerating participants fails.
       target = account.participants.byName(request.to);
     }
-    // The local chat snapshot can predate staging. Confirm the live audience before each part.
-    function checkAudience() {
+    // The local chat snapshot can predate staging. Confirm the live target before each part.
+    function checkTarget() {
+      // Present only for an agent limited to selected chats. Null matches no live service.
+      if (request.expected_service !== undefined) {
+        var live = String(target.account().serviceType()).toLowerCase();
+        if (target.id() !== request.chat_guid || live !== String(request.expected_service).toLowerCase()) {
+          throw new Error('target_changed');
+        }
+      }
       if (!request.expected_handles) return;
       var people = request.chat_guid ? target.participants() : [target];
       var actual = people.map(function(person) { return person.handle(); }).sort();
@@ -46,13 +53,13 @@ function run(argv) {
       }
     }
     if (request.text) {
-      checkAudience();
+      checkTarget();
       phase = 'dispatch_started';
       app.send(request.text, {to: target});
       sent++;
     }
     for (var j = 0; j < request.files.length; j++) {
-      checkAudience();
+      checkTarget();
       phase = 'dispatch_started';
       app.send(Path(request.files[j]), {to: target});
       sent++;

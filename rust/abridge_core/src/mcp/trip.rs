@@ -170,6 +170,7 @@ fn call(provider: &dyn ProviderBridge, operation: &str, payload: &Value, label: 
     payload_json: payload.to_string(),
     reminder_list_ids: None,
     calendar_ids: None,
+    contact_ids: None,
   });
   if !response.ok {
     let error = response

@@ -20,4 +20,7 @@ pub enum CoreError {
 
   #[error("failed to remove stored data: {message}")]
   StorageFailed { message: String },
+
+  #[error("could not load resources: {message}")]
+  ResourceListFailed { message: String },
 }

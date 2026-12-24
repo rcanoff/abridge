@@ -20,7 +20,8 @@ enum ContactsKeyDescriptors {
         CNContactEmailAddressesKey as CNKeyDescriptor,
     ]
 
-    static let detail: [CNKeyDescriptor] = list + [
+    /// One selected card. Relations name other people, so they are not even fetched.
+    static let card: [CNKeyDescriptor] = list + [
         CNContactTypeKey as CNKeyDescriptor,
         CNContactDepartmentNameKey as CNKeyDescriptor,
         CNContactPhoneticGivenNameKey as CNKeyDescriptor,
@@ -36,9 +37,10 @@ enum ContactsKeyDescriptors {
         CNContactUrlAddressesKey as CNKeyDescriptor,
         CNContactDatesKey as CNKeyDescriptor,
         CNContactInstantMessageAddressesKey as CNKeyDescriptor,
-        CNContactRelationsKey as CNKeyDescriptor,
         CNContactSocialProfilesKey as CNKeyDescriptor,
     ]
+
+    static let detail: [CNKeyDescriptor] = card + [CNContactRelationsKey as CNKeyDescriptor]
 }
 
 struct ContactsContainerRecord: Equatable {
@@ -72,4 +74,9 @@ protocol ContactsStoreing {
     func linkContacts(fromIdentifier: String, toIdentifier: String, review: NativeActionReview?) throws -> CNContact
     func unlinkContact(identifier: String, review: NativeActionReview?) throws -> CNContact
     func deleteGroup(identifier: String, review: NativeActionReview?) throws
+
+    /// Raw cards, never unified with the cards linked to them. An unknown identifier is left out.
+    func fetchCards(identifiers: [String], keysToFetch: [CNKeyDescriptor]) throws -> [CNContact]
+    func saveCard(_ card: CNMutableContact, wroteNote: Bool) throws
+    func deleteCard(_ card: CNMutableContact) throws
 }

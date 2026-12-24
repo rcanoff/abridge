@@ -3,6 +3,8 @@
 mod access;
 mod cross_search;
 mod instructions;
+#[cfg(test)]
+mod native_scope_tests;
 mod protocol;
 mod tool_content;
 mod trip;
@@ -70,6 +72,7 @@ impl McpState {
         bridge,
         reminder_list_ids: bot.reminder_list_ids.clone(),
         calendar_ids: bot.calendar_ids.clone(),
+        contact_ids: bot.contact_ids.clone(),
       },
       audit_store,
       vision_text,
@@ -347,8 +350,11 @@ fn handle_tools_call(
       &arguments,
       &state.access.listed,
       &state.provider,
-      None,
-      None,
+      cross_search::NativeStores {
+        note_folder_ids: state.access.note_folder_ids.as_deref(),
+        chat_ids: state.access.chat_ids.as_deref(),
+        ..Default::default()
+      },
       state.access.mail.get(tools::TOOL_MAIL_SEARCH_MESSAGES),
     )),
     _ => None,
@@ -413,10 +419,11 @@ fn handle_tools_call(
   let attachment_vision = tool.operation == "get_attachment" && state.vision_text;
 
   if tool.provider == "notes" {
+    let folders = state.access.note_folder_ids.as_deref();
     let outcome = if tool.operation == "get_attachment" {
-      crate::notes::get_attachment(&arguments, &state.provider, attachment_vision)
+      crate::notes::get_attachment(&arguments, &state.provider, attachment_vision, folders)
     } else {
-      crate::notes::call(tool.operation, &arguments, review)
+      crate::notes::call(tool.operation, &arguments, review, folders)
     };
     record_tool_call(tool.name, outcome.is_ok());
     let (is_error, content) = tool_content::content(outcome.map_err(|error| error.json_text()));
@@ -438,6 +445,7 @@ fn handle_tools_call(
       contacts: crate::messages::contact_names_allowed(&state.access.listed),
       vision: attachment_vision,
       read_attachments: state.access.listed.contains(&tools::TOOL_MESSAGES_GET_ATTACHMENT),
+      chat_ids: state.access.chat_ids.as_deref(),
     };
     let outcome = crate::messages::call(tool.operation, &arguments, &ctx, review);
     record_tool_call(tool.name, outcome.is_ok());
@@ -515,6 +523,7 @@ fn handle_tools_call(
     payload_json: prepared.payload_json.clone(),
     reminder_list_ids: None,
     calendar_ids: None,
+    contact_ids: None,
   };
   let response = match review {
     Some(review) => match review.ticket.admit() {
@@ -652,6 +661,9 @@ mod tests {
       mail_account_tools: Default::default(),
       can_send_message_files: false,
       approvals: None,
+      chat_ids: None,
+      note_folder_ids: None,
+      contact_ids: None,
     };
     let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":list,"arguments":{}}}).to_string();
     for retire_stream in [true, false] {
@@ -710,6 +722,9 @@ mod tests {
         mail_account_tools: Default::default(),
         can_send_message_files: false,
         approvals: None,
+        chat_ids: None,
+        note_folder_ids: None,
+        contact_ids: None,
       };
       let config = ServerConfig {
         host: "127.0.0.1".into(),
@@ -743,6 +758,7 @@ mod tests {
         contacts: false,
         vision: state.vision_text,
         read_attachments: true,
+        chat_ids: state.access.chat_ids.as_deref(),
       };
       let read = |args: Value| call_with_store(&store.path, "get_attachment", &args, &ctx);
       for args in [

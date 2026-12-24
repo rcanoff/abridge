@@ -65,4 +65,40 @@ extension LiveContactsStore {
             throw ContactsProviderError.contactsError(error.localizedDescription)
         }
     }
+
+    func fetchCards(identifiers: [String], keysToFetch: [CNKeyDescriptor]) throws -> [CNContact] {
+        let request = Self.rawCardRequest(keysToFetch: keysToFetch)
+        request.predicate = CNContact.predicateForContacts(withIdentifiers: identifiers)
+        var cards: [CNContact] = []
+        do {
+            try contactStore.enumerateContacts(with: request) { card, _ in
+                cards.append(card)
+            }
+        } catch let error as CNError where error.code == .recordDoesNotExist {
+            return []
+        } catch {
+            throw ContactsProviderError.contactsError(error.localizedDescription)
+        }
+        return cards
+    }
+
+    func saveCard(_ card: CNMutableContact, wroteNote: Bool) throws {
+        let saveRequest = CNSaveRequest()
+        saveRequest.update(card)
+        do {
+            try contactStore.execute(saveRequest)
+        } catch {
+            throw ContactsSaveErrorMapping.map(error, wroteNote: wroteNote)
+        }
+    }
+
+    func deleteCard(_ card: CNMutableContact) throws {
+        let saveRequest = CNSaveRequest()
+        saveRequest.delete(card)
+        do {
+            try contactStore.execute(saveRequest)
+        } catch {
+            throw ContactsProviderError.contactsError(error.localizedDescription)
+        }
+    }
 }

@@ -112,32 +112,41 @@ struct VisionProvider {
     }
 }
 
+private func isPermittedTarget(_ fd: Int32, links: nlink_t) -> Bool {
+    guard links == 1 else { return false }
+    // Validate the opened target, not a second lookup of a possibly changing symlink.
+    var resolved = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard fcntl(fd, F_GETPATH, &resolved) == 0, let actual = String(validatingCString: resolved) else { return false }
+    return !isPrivateImportPath(path: actual)
+}
+
 /// Opens `path` once and follows a symlink when the final target is a regular file.
 /// FIFOs and devices are rejected from that file descriptor before any blocking read.
 /// At most `limit + 1` bytes are read.
 private func readRegularFile(atAbsolutePath path: String, limit: Int) throws -> Data {
+    let unavailable = VisionProviderError.invalidArguments(
+        "image_path could not be read on this server Mac. Send the bytes as image_data instead."
+    )
+    guard !isPrivateImportPath(path: path) else { throw unavailable }
     let fd = path.withCString { open($0, O_RDONLY | O_NONBLOCK | O_CLOEXEC) }
-    guard fd >= 0 else {
-        let reason = errno == ENOENT
-            ? "no file at image_path on this server Mac"
-            : "image_path could not be opened on this server Mac (\(String(cString: strerror(errno))))"
-        throw VisionProviderError.invalidArguments(
-            "\(reason). image_path is resolved on the server Mac, not the caller; send the bytes as image_data instead"
-        )
-    }
+    guard fd >= 0 else { throw unavailable }
     defer { close(fd) }
 
     var info = stat()
     guard fstat(fd, &info) == 0 else {
-        throw VisionProviderError.invalidArguments("image_path could not be read")
+        throw unavailable
     }
     guard info.st_mode & S_IFMT == S_IFREG else {
         throw VisionProviderError.invalidArguments("image_path is not a file")
     }
+    guard isPermittedTarget(fd, links: info.st_nlink) else { throw unavailable }
     if info.st_size > Int64(limit) {
         throw VisionProviderError.invalidArguments("image_path is larger than 20 MiB")
     }
+    return try readBounded(fd, limit: limit, unavailable: unavailable)
+}
 
+private func readBounded(_ fd: Int32, limit: Int, unavailable: VisionProviderError) throws -> Data {
     var data = Data()
     let cap = limit + 1
     var buffer = [UInt8](repeating: 0, count: 64 * 1024)
@@ -153,7 +162,7 @@ private func readRegularFile(atAbsolutePath path: String, limit: Int) throws -> 
             if errno == EINTR {
                 continue
             }
-            throw VisionProviderError.invalidArguments("image_path could not be read")
+            throw unavailable
         }
         data.append(contentsOf: buffer.prefix(count))
     }

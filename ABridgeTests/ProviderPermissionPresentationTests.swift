@@ -35,7 +35,8 @@ struct ProviderPermissionPresentationTests {
             .folder(.messages), .folder(.attachments), .messages, .folder(.notes), .notes,
         ])
         #expect(Set(context.experimentalGates).isDisjoint(with: BotAccessGate.standardPrivacy))
-        #expect(context.applyingPreset(["mail": mail], to: updated).permissions == ["mail": mail])
+        // Unchecking clears an enabled app and keeps a paused one.
+        #expect(context.applyingPreset(["mail": mail], to: updated).permissions == ["notes": notes, "mail": mail])
 
         settings.experimentalFeaturesEnabled = false
         #expect(context.visibleApps.contains(where: \.isExperimental) == false)
@@ -69,9 +70,19 @@ struct ProviderPermissionPresentationTests {
         #expect(OSAccessGrantSnapshot(from: app).messagesAutomationAllowsWrite == (automation == .granted))
         let files = BotGrant(enabled: true, tools: ["messages_get_attachment"])
         #expect(BotAccessHint.text(for: .messages, grant: files, context: context) == "Messages attachments")
+        let chats = BotGrant(enabled: true, tools: grant.tools, resources: ["a"])
+        let bot = BotProfile(name: "Work", client: "Custom", token: "test", permissions: ["messages": chats])
+        if let hint {
+            let usable = BotPermissions.usableTools(for: bot, context: context)
+            #expect(BotPermissions.blockedSummary(for: .messages, grant: chats, hint: hint, usable: usable)
+                == "1 tool available · 1 chat · Needs Messages Automation")
+        }
         disk.statuses[.messages] = .notGranted
         app.refreshMessagesStatus()
         #expect(BotAccessHint.text(for: .messages, grant: grant, context: context) == "Messages folder")
+        let usable = BotPermissions.usableTools(for: bot, context: context)
+        #expect(BotPermissions.blockedSummary(for: .messages, grant: chats, hint: "Messages folder", usable: usable)
+            == "No tools available · 1 chat · Needs Messages folder")
     }
 
     @Test

@@ -10,6 +10,11 @@ enum ContactsProviderError: Error, Equatable {
     case unknownOperation(String)
     case invalidArguments(String)
 
+    static let allContactsRequired = ContactsProviderError.invalidArguments(
+        "This needs access to all contacts, and this agent can use only the contacts selected for it. "
+            + "Change its Contacts access in ABridge on the server Mac."
+    )
+
     static func unknownContainerIdentifier(_ identifier: String) -> ContactsProviderError {
         .invalidArguments(
             "Unknown container_identifier: \(identifier). Valid identifiers come from contacts_list_containers. "
@@ -32,6 +37,14 @@ final class ContactsProvider {
     init(store: any ContactsStoreing = LiveContactsStore(), review: NativeActionReview? = nil) {
         self.review = review
         self.store = store
+    }
+
+    /// Never change the shared provider: each request keeps its own immutable selection.
+    func scoped(for request: ProviderRequest, review: NativeActionReview? = nil) -> ContactsProvider {
+        if let identifiers = request.contactIds {
+            return ContactsProvider(store: SelectedContactsStore(base: store, identifiers: identifiers), review: review)
+        }
+        return review == nil ? self : ContactsProvider(store: store, review: review)
     }
 
     var isAuthorized: Bool {
@@ -98,7 +111,10 @@ final class ContactsProvider {
     }
 
     func contactJSONObject(from contact: CNContact, containerIdentifier: String? = nil) -> [String: Any] {
-        var object = ContactsSerialization.contactJSONObject(from: contact)
+        var object = ContactsSerialization.contactJSONObject(
+            from: contact,
+            includingRelations: !(store is SelectedContactsStore)
+        )
         let resolved = store.containerIdentifiers(forContact: contact.identifier).first ?? containerIdentifier
         if let resolved {
             object["container_identifier"] = resolved

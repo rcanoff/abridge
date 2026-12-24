@@ -120,6 +120,7 @@ fn recognize_one(image: &[u8], provider: &dyn ProviderBridge) -> Result<String, 
     payload_json: json!({ "image_data": image_data }).to_string(),
     reminder_list_ids: None,
     calendar_ids: None,
+    contact_ids: None,
   });
   if !response.ok {
     return Err(bridge_error_message(&response));

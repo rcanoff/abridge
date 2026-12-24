@@ -68,6 +68,7 @@ fn call(
     payload_json: payload.to_string(),
     reminder_list_ids: None,
     calendar_ids: None,
+    contact_ids: None,
   });
   let failed = |detail: &str| MailError::new(code, format!("ABridge could not {what} ({detail})"));
   if !response.ok {

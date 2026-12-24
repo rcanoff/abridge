@@ -373,7 +373,11 @@ fn serves_a_small_image_and_exports_the_original() {
     )
     .unwrap();
   let path = std::path::PathBuf::from(original.payload["file_path"].as_str().unwrap());
-  assert!(path.ends_with(format!("{png}/receipt.png")), "{}", path.display());
+  assert!(
+    path.ends_with(format!("mail-item-{png}/original/receipt.png")),
+    "{}",
+    path.display()
+  );
   assert_eq!(std::fs::read(&path).unwrap(), PNG);
   use std::os::unix::fs::PermissionsExt;
   assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);

@@ -35,6 +35,11 @@ pub(crate) struct ChatActivity {
 
 /// Every chat with at least one message, newest activity first.
 pub(crate) fn load_chats(conn: &Connection) -> Result<Vec<ChatActivity>, MessagesError> {
+  read_chats(conn, "JOIN")
+}
+
+/// `join` is `JOIN` for chats with messages, or `LEFT JOIN` to include chats without any.
+fn read_chats(conn: &Connection, join: &'static str) -> Result<Vec<ChatActivity>, MessagesError> {
   let participants = load_participants(conn)?;
   let sql = format!(
     "SELECT c.ROWID, c.guid, c.display_name, c.style, c.service_name, MAX(cmj.message_date) AS last_date, \
@@ -42,7 +47,7 @@ pub(crate) fn load_chats(conn: &Connection) -> Result<Vec<ChatActivity>, Message
          WHERE j.chat_id = c.ROWID AND {VISIBLE} ORDER BY m.date DESC, m.ROWID DESC LIMIT 1), \
        (SELECT COUNT(*) FROM chat_message_join j JOIN message m ON m.ROWID = j.message_id \
          WHERE j.chat_id = c.ROWID AND {UNREAD}) \
-     FROM chat c JOIN chat_message_join cmj ON cmj.chat_id = c.ROWID \
+     FROM chat c {join} chat_message_join cmj ON cmj.chat_id = c.ROWID \
      GROUP BY c.ROWID ORDER BY last_date DESC, c.ROWID DESC"
   );
   let mut stmt = conn.prepare(&sql)?;
@@ -160,12 +165,21 @@ pub(crate) fn resolve_chat(
 /// identifier from the lookup), so one person's phone and email chats are one match, and two contacts sharing a
 /// name are two. More than one group or person is ambiguous: nothing is guessed.
 pub(super) fn chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet, MessagesError> {
+  match_name(load_chats(conn)?, name, names)
+}
+
+/// [`chats_by_name`] for a send limited to selected chats: a chat without messages also competes for the name.
+pub(super) fn selected_chats_by_name(conn: &Connection, name: &str, names: &Names) -> Result<ChatSet, MessagesError> {
+  match_name(read_chats(conn, "LEFT JOIN")?, name, names)
+}
+
+fn match_name(chats: Vec<ChatActivity>, name: &str, names: &Names) -> Result<ChatSet, MessagesError> {
   let wanted = name.trim().to_lowercase();
   let phone = phone_digits(&wanted);
   let handle_mode = phone.is_some() || normalize_email(&wanted).is_some();
   let ambiguous_number = phone.is_some_and(|digits| is_local(&wanted, &digits) && names.ambiguous_local(&digits));
   let mut matches = Vec::new();
-  for chat in load_chats(conn)? {
+  for chat in chats {
     if let Some(identity) = identity(&chat.info, &wanted, handle_mode, names) {
       matches.push((identity, chat));
     }
@@ -259,7 +273,7 @@ pub(crate) fn list_chats(path: &Path, arguments: &Value, ctx: &Context<'_>) -> R
   let query = args::optional_string(arguments, "query")?;
   let unread_only = args::optional_bool(arguments, "unread")?;
   let mut names = ctx.names();
-  super::store::with_snapshot(path, |conn| {
+  super::store::with_scoped_snapshot(path, ctx.chat_ids, |conn| {
     names.bind_handles(conn, arguments)?;
     let mut chats: Vec<ChatActivity> = load_chats(conn)?
       .into_iter()
@@ -400,7 +414,7 @@ pub(crate) fn list_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -
   let kind = attachment_kind_argument(arguments)?;
   let file_available = args::optional_bool(arguments, "file_available")?;
   let mut names = ctx.names();
-  super::store::with_snapshot(path, |conn| {
+  super::store::with_scoped_snapshot(path, ctx.chat_ids, |conn| {
     names.bind_handles(conn, arguments)?;
     let set = resolve_chat(conn, arguments, &names, true)?.ok_or_else(chat_not_found)?;
     let rowids = set.rowids();
@@ -446,7 +460,7 @@ pub(crate) fn list_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -
     }
     let total = matched.len();
     let page_ids: Vec<i64> = matched.into_iter().skip(offset).take(limit).collect();
-    let mut page = rows::messages_by_rowid(conn, &page_ids)?;
+    let mut page = rows::page_messages(conn, &page_ids, ctx)?;
     page.reverse();
     let merged = set.chats.len() > 1;
     let guid_of: HashMap<i64, &str> = set.chats.iter().map(|chat| (chat.rowid, chat.guid.as_str())).collect();
@@ -500,3 +514,6 @@ pub(crate) fn shaped_messages(
       .collect(),
   )
 }
+
+#[cfg(test)]
+mod scoped_tests;

@@ -127,7 +127,7 @@ final class AppleProviderBridge: ProviderBridge, ApprovalBridge, Sendable {
                       return self.makeEventKitProvider().scoped(for: request, review: gate)
                           .handle(operation: request.operation, payloadJson: request.payloadJson)
                   }
-                  return ContactsProvider(store: self.makeContactsProvider().store, review: gate)
+                  return self.makeContactsProvider().scoped(for: request, review: gate)
                       .handle(operation: request.operation, payloadJson: request.payloadJson)
               })
         else {
@@ -152,7 +152,7 @@ final class AppleProviderBridge: ProviderBridge, ApprovalBridge, Sendable {
             }
         case "contacts":
             return Self.performOnMainActor { [makeContactsProvider] in
-                let provider = makeContactsProvider()
+                let provider = makeContactsProvider().scoped(for: request)
                 return provider.handle(operation: request.operation, payloadJson: request.payloadJson)
             }
         case "mapkit":

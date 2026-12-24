@@ -57,7 +57,21 @@ struct BotContext {
         var updated = bot
         // An unchecked app is cleared; an app hidden by experimental consent is untouched.
         for app in visibleApps {
-            updated.permissions[app.rawValue] = permissions[app.rawValue]?.preservingAsk(from: bot.grant(for: app))
+            let prior = bot.grant(for: app)
+            var grant = permissions[app.rawValue]
+            if app.hasAgentSelection {
+                // Only the editor chooses these resources. A preset keeps that choice, paused or not.
+                if grant == nil {
+                    if !isEnabled(app, for: bot) { continue }
+                } else if BotResourceScope(prior) == .noAccess {
+                    continue
+                }
+                grant?.resources = prior.resources
+                if prior.resources != nil {
+                    grant?.tools.subtract(app.botTools.filter(\.requiresAllResources).map(\.id))
+                }
+            }
+            updated.permissions[app.rawValue] = grant?.preservingAsk(from: prior)
         }
         return updated
     }
@@ -191,9 +205,16 @@ struct BotContext {
         Task { await settings.toggleServer() }
     }
 
+    /// An agent selection that shares nothing is off, whatever its saved switch says.
+    func isEnabled(_ kind: ProviderPermissionKind, for bot: BotProfile) -> Bool {
+        let grant = bot.grant(for: kind)
+        guard grant.enabled, kind.hasAgentSelection else { return grant.enabled }
+        return !grant.tools.isEmpty && BotResourceScope(grant) != .noAccess
+    }
+
     func toggle(_ kind: ProviderPermissionKind, for bot: BotProfile) {
         var grant = bot.grant(for: kind)
-        if grant.tools.isEmpty ||
+        if grant.tools.isEmpty || (kind.hasAgentSelection && BotResourceScope(grant) == .noAccess) ||
             (!grant.enabled && BotAccessHint.text(for: kind, grant: grant, context: self) != nil)
         {
             workspace.dialog = .editor(kind)

@@ -26,6 +26,9 @@ fn server_config(accounts: Vec<crate::mail::MailAccountConfig>, dir: &str) -> Se
         .collect(),
       can_send_message_files: false,
       approvals: None,
+      chat_ids: None,
+      note_folder_ids: None,
+      contact_ids: None,
     }],
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {

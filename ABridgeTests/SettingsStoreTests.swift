@@ -179,7 +179,7 @@ struct SettingsStoreTests {
 
     @Test
     @MainActor
-    func rotationRestartsWithTheReplacementCredentialAndPreservesLogging() async throws {
+    func rotationPublishesTheReplacementCredentialAndPreservesLogging() async throws {
         let suiteName = "SettingsStoreTests.rotation"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
@@ -198,8 +198,7 @@ struct SettingsStoreTests {
         try await settingsStore.saveBots([renewed])
 
         #expect(await mock.activeBots.first?.bearerToken == renewed.token)
-        #expect(await mock.lastStartUsageLoggingEnabled == false)
-        #expect(await mock.startCallCount == 2)
+        #expect(await mock.usageLoggingEnabledState == false)
         #expect(serverStore.lastError == nil)
     }
 
@@ -265,8 +264,8 @@ struct SettingsStoreTests {
 
     @Test
     @MainActor
-    func rotationReportsRestartFailureAndRetryNeverRestoresOldToken() async throws {
-        let suiteName = "SettingsStoreTests.rotationRestartFailure"
+    func rotationReportsAccessUpdateFailureAndRetryNeverRestoresOldToken() async throws {
+        let suiteName = "SettingsStoreTests.rotationUpdateFailure"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
         let appSettings = AppSettings(defaults: defaults)
@@ -280,14 +279,13 @@ struct SettingsStoreTests {
         )
         await settingsStore.performLaunchRestoreIfNeeded()
         try #require(serverStore.runState == .running)
-        let failure = ServerOperationError(message: "failed to bind server: port in use")
-        await mock.setStartError(failure)
+        let failure = ServerOperationError(message: "access update failed")
+        await mock.failAccessUpdate()
         let renewed = try BotStore.renew(bot)
         await #expect(throws: failure) { try await settingsStore.saveBots([renewed]) }
         #expect(settingsStore.canConfigureAgent == false)
         #expect(await mock.activeBots.isEmpty)
-        #expect(serverStore.lastError == "failed to bind server: port in use")
-        await mock.setStartError(nil)
+        #expect(serverStore.lastError == failure.message)
         await settingsStore.toggleServer()
         #expect(await mock.activeBots.first?.bearerToken == renewed.token)
     }

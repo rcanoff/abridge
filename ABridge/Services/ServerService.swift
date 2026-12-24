@@ -225,6 +225,8 @@ extension ServerService {
             "Server start was cancelled."
         case let .StorageFailed(message):
             "Mail storage error: \(message)"
+        case let .ResourceListFailed(message):
+            message
         }
     }
 }

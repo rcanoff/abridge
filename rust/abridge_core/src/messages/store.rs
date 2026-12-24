@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use super::error::MessagesError;
+use super::scope;
 
 /// Seconds between the Unix epoch and Apple's reference date, 2001-01-01T00:00:00Z.
 const APPLE_EPOCH_UNIX_SECONDS: i128 = 978_307_200;
@@ -18,12 +19,28 @@ pub(crate) fn with_snapshot<T>(
   path: &Path,
   read: impl FnOnce(&Connection) -> Result<T, MessagesError>,
 ) -> Result<T, MessagesError> {
+  with_scoped_snapshot(path, None, read)
+}
+
+/// Run inside one snapshot. A selection narrows it before the first provider query.
+pub(crate) fn with_scoped_snapshot<T>(
+  path: &Path,
+  chat_ids: Option<&[String]>,
+  read: impl FnOnce(&Connection) -> Result<T, MessagesError>,
+) -> Result<T, MessagesError> {
   #[cfg(test)]
   if take_snapshot_fault() {
     return Err(MessagesError::new("messages_error", "database is locked"));
   }
   let conn = open_read_only(path)?;
+  if chat_ids.is_some() {
+    // Keep the entire private projection in memory. This must precede the transaction.
+    conn.execute_batch("PRAGMA temp_store=MEMORY")?;
+  }
   let tx = conn.unchecked_transaction()?;
+  if let Some(ids) = chat_ids {
+    scope::apply(&tx, ids)?;
+  }
   let result = read(&tx);
   tx.rollback()?;
   result

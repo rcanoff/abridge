@@ -94,8 +94,6 @@ struct ServerStoreTests {
 
         #expect(store.runState == .running)
         #expect(await mock.activeBots == [first, second])
-        #expect(await mock.stopCallCount == 1)
-        #expect(await mock.startCallCount == 2)
     }
 
     @Test

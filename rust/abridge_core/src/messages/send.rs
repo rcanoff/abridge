@@ -6,12 +6,18 @@
 //! `send_failed`. Parts that never appear are `send_unconfirmed`: they may have been sent. Nothing is retried, and
 //! every error says whether anything was sent. Files are copied into `~/Library/Messages/Attachments/abridge/` first,
 //! where Messages can read them.
+//!
+//! An agent limited to selected chats (`Context::chat_ids`) sends only to one existing chat in that selection, never
+//! to a bare recipient. Every store read is scoped, and the script compares the live chat, service, and participants
+//! before each part.
 
 use crate::approval::{Refusal, Review};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::fs::File;
 use std::io::Read;
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -95,9 +101,10 @@ pub(super) fn send_message(
   }
   let recipient = to.map(recipient).transpose()?;
   let resolve = |recipient: Option<String>, mut names: Names| {
-    store::with_snapshot(path, |conn| {
+    store::with_scoped_snapshot(path, ctx.chat_ids, |conn| {
       names.bind_handles(conn, arguments)?;
       let target = match recipient {
+        _ if ctx.chat_ids.is_some() => Target::Chat(selected_chat(conn, arguments, &names, requested_service)?),
         Some(handle) => {
           if names.ambiguous_local(&handle) {
             // Use the same candidate response as a lookup by number, before staging or dispatch.
@@ -170,14 +177,19 @@ pub(super) fn send_message(
       "to": handle, "service": service, "text": request.text, "files": request.files
     }),
   };
-  if review.is_some() {
+  if review.is_some() || ctx.chat_ids.is_some() {
     script_request["expected_handles"] = match &request.target {
       Target::Chat(chat) => json!(chat.participants),
       Target::To { handle, .. } => json!([handle]),
     };
   }
+  if ctx.chat_ids.is_some()
+    && let Target::Chat(chat) = &request.target
+  {
+    script_request["expected_service"] = json!(known_service(chat));
+  }
   let parts = request.parts();
-  let outcome = osascript::run(&script_request);
+  let outcome = verify_selected(path, ctx, &request.target).and_then(|()| osascript::run(&script_request));
   // Only a definitive refusal before dispatch can release these copies. Messages may still be reading
   // them after a timeout, a partial send, or any other uncertain outcome.
   if osascript::refused_before_dispatch(&outcome) {
@@ -189,18 +201,27 @@ pub(super) fn send_message(
     }
   }
   match outcome? {
-    ScriptOutcome::Accepted { .. } => confirm(path, &request, baseline, parts, &names).map_err(|not| not.error),
-    ScriptOutcome::TimedOut => confirm(path, &request, baseline, parts, &names).map_err(|not| {
-      // The permission-prompt explanation fits only a send that left no trace in the store.
-      if not.rows_seen || not.error.code != "send_unconfirmed" {
+    ScriptOutcome::Accepted { .. } => {
+      confirm(path, ctx, &request, baseline, parts, &names).map_err(|not| not.error)
+    }
+    ScriptOutcome::TimedOut => confirm(path, ctx, &request, baseline, parts, &names).map_err(|not| {
+      if matches!(not.read, ConfirmationRead::Seen) || not.error.code != "send_unconfirmed" {
         return not.error;
+      }
+      // The chat may have left the selection, or a copied file could not be verified in time.
+      if matches!(not.read, ConfirmationRead::Unavailable) || ctx.chat_ids.is_some() || !request.files.is_empty() {
+        return MessagesError::new(
+          "send_unconfirmed",
+          "Messages did not answer within 60 seconds and the send could not be confirmed in the Messages store. It \
+           may have been sent; check with messages_list_messages before retrying",
+        );
       }
       MessagesError::new(
         "send_unconfirmed",
         "Messages did not answer within 60 seconds and the message has not appeared in the Messages store. A \
          macOS permission prompt asking whether ABridge may control Messages may be waiting on the server Mac's screen: \
-         answer it there (or allow ABridge under System Settings > Privacy & Security > Automation), then try \
-         again. It may still have been sent; check with messages_list_messages before retrying",
+         answer it there (or allow ABridge under System Settings > Privacy & Security > Automation). \
+         It may still have been sent; check with messages_list_messages before retrying",
       )
     }),
     ScriptOutcome::NotStarted { number: -1743, .. } => Err(osascript::automation_denied()),
@@ -212,6 +233,7 @@ pub(super) fn send_message(
         "Messages has no enabled iMessage account (sign in to iMessage in Messages); nothing was sent"
       },
     )),
+    ScriptOutcome::NotStarted { number: -1728, .. } if ctx.chat_ids.is_some() => Err(Refusal::Changed.into()),
     ScriptOutcome::NotStarted { number: -1728, .. } if matches!(request.target, Target::Chat(_)) => {
       Err(MessagesError::new(
         "chat_not_found",
@@ -229,6 +251,119 @@ pub(super) fn send_message(
          may have been sent. Check with messages_list_messages before retrying"
       ),
     )),
+  }
+}
+
+/// The one selected chat a call names. `conn` shows only the selection, so a chat outside it is simply not found. A
+/// phone number or address must be the whole handle, and several matches are refused instead of taking the newest. Text
+/// that looks like a handle but is not a full one is never taken as a group's or a contact's name.
+fn selected_chat(
+  conn: &Connection,
+  arguments: &Value,
+  names: &Names,
+  service: Option<&str>,
+) -> Result<ChatInfo, MessagesError> {
+  let to = args::optional_string(arguments, "to")?;
+  let name = args::optional_string(arguments, "chat_name")?;
+  let service = service.or(to.map(|_| "imessage"));
+  let not_found = || {
+    MessagesError::new(
+      "chat_not_found",
+      "no chat this agent can use matches this recipient and service. Pass a full number with country code, or a \
+       chat_identifier from messages_list_chats; nothing was sent",
+    )
+  };
+  let mut chats = match (to, name) {
+    (Some(to), _) => direct_chats(conn, &recipient(to)?)?,
+    (None, Some(name)) => match recipient(name) {
+      Ok(handle) => direct_chats(conn, &handle)?,
+      Err(_) if looks_like_handle(name) => return Err(not_found()),
+      Err(_) => query::selected_chats_by_name(conn, name, names)?.chats,
+    },
+    (None, None) => {
+      resolve_chat(conn, arguments, names, true)?
+        .ok_or_else(chat_not_found)?
+        .chats
+    }
+  };
+  chats.retain(|chat| {
+    !chat.participants.is_empty() && known_service(chat).is_some_and(|live| service.is_none_or(|wanted| live == wanted))
+  });
+  if chats.len() > 1 {
+    let candidates = chats.iter().map(|chat| shape::chat_header(chat, names)).collect();
+    return Err(
+      MessagesError::new(
+        "chat_name_ambiguous",
+        "this matches more than one chat; pass the chat_identifier of one candidate; nothing was sent",
+      )
+      .with_candidates(Value::Array(candidates)),
+    );
+  }
+  chats.pop().ok_or_else(not_found)
+}
+
+/// Whether a name `recipient` does not accept still reads as an address or a phone number: a leading `+`, digits
+/// without letters, a full number before other text, or a number with an extension. `2026-2027 Ski Trip` does not.
+fn looks_like_handle(text: &str) -> bool {
+  let text = text.trim();
+  if text.starts_with('+') || text.contains('@') {
+    return true;
+  }
+  let (number, rest) = text.split_at(text.find(char::is_alphabetic).unwrap_or(text.len()));
+  let (word, tail) = rest.split_at(rest.find(|c: char| !c.is_alphabetic()).unwrap_or(rest.len()));
+  let extension = matches!(word.to_lowercase().as_str(), "x" | "ext" | "extn" | "extension");
+  match number.chars().filter(|c| c.is_numeric()).count() {
+    0 => false,
+    1..=6 => rest.is_empty() || (extension && !tail.contains(char::is_alphabetic)),
+    7..=9 => rest.is_empty() || extension,
+    _ => true,
+  }
+}
+
+/// The chat's service, when it is one Messages scripting can report for a live chat.
+fn known_service(chat: &ChatInfo) -> Option<String> {
+  chat
+    .service
+    .as_deref()
+    .map(shape::service_word)
+    .filter(|word| matches!(word.as_str(), "imessage" | "sms" | "rcs"))
+}
+
+/// Direct chats whose only participant is exactly `handle`, in the form `recipient` returns.
+fn direct_chats(conn: &Connection, handle: &str) -> Result<Vec<ChatInfo>, MessagesError> {
+  let mut stmt = conn.prepare(
+    "SELECT DISTINCT c.guid, h.id FROM chat c JOIN chat_handle_join chj ON chj.chat_id = c.ROWID \
+     JOIN handle h ON h.ROWID = chj.handle_id WHERE c.style = 45",
+  )?;
+  let mut rows = stmt.query([])?;
+  let mut chats = Vec::new();
+  while let Some(row) = rows.next()? {
+    let participant: String = row.get(1)?;
+    if recipient(&participant).is_ok_and(|found| found == handle) {
+      let chat = chat_by_guid(conn, &row.get::<_, String>(0)?)?;
+      if chat.participants.len() == 1 {
+        chats.push(chat);
+      }
+    }
+  }
+  Ok(chats)
+}
+
+/// Copying files and waiting for approval take time: a selected chat must still be the same one just before the script.
+fn verify_selected(path: &Path, ctx: &Context<'_>, target: &Target) -> Result<(), MessagesError> {
+  let (Some(_), Target::Chat(expected)) = (ctx.chat_ids, target) else {
+    return Ok(());
+  };
+  let current = store::with_scoped_snapshot(path, ctx.chat_ids, |conn| chat_by_guid(conn, &expected.guid))
+    .map_err(|_| Refusal::Changed)?;
+  if current.rowid == expected.rowid
+    && current.style == expected.style
+    && current.service == expected.service
+    && current.participants == expected.participants
+  {
+    Ok(())
+  } else {
+    Err(Refusal::Changed.into())
   }
 }
 
@@ -315,12 +450,8 @@ fn check_file(path: &Path) -> Result<PathBuf, MessagesError> {
   {
     return Err(nothing_sent(format!("{shown} is not an absolute path without ..")));
   }
-  let file = crate::private_dir::open_regular(path)
-    .map_err(|_| nothing_sent(format!("{shown} is not a readable regular file on the server Mac")))?;
-  let size = file
-    .metadata()
-    .map_err(|_| nothing_sent(format!("{shown} could not be read")))?
-    .len();
+  let (file, _) = open_source(path)?;
+  let size = file.metadata().map_err(|_| refused_file())?.len();
   if size > MAX_FILE_BYTES {
     return Err(nothing_sent(format!(
       "{shown} is larger than {} MiB, the most Messages sends",
@@ -336,6 +467,30 @@ fn check_file(path: &Path) -> Result<PathBuf, MessagesError> {
     return Err(nothing_sent(format!("{shown} has no usable file name")));
   }
   Ok(path.to_path_buf())
+}
+
+/// Opens a file to send, with its resolved path. Refuses the private stores of Apple apps, also through a symlink or
+/// a hard link, and a path that changed while it was opened. A missing or unreadable file gives the same error, so it
+/// does not say what exists.
+fn open_source(path: &Path) -> Result<(File, PathBuf), MessagesError> {
+  if crate::private_dir::is_apple_store_file(path) {
+    return Err(refused_file());
+  }
+  let file = crate::private_dir::open_regular(path).map_err(|_| refused_file())?;
+  let resolved = path.canonicalize().map_err(|_| refused_file())?;
+  let opened = file.metadata().map_err(|_| refused_file())?;
+  let named = resolved.symlink_metadata().map_err(|_| refused_file())?;
+  if crate::private_dir::is_apple_store_file(&resolved)
+    || (opened.dev(), opened.ino()) != (named.dev(), named.ino())
+    || opened.nlink() != 1
+  {
+    return Err(refused_file());
+  }
+  Ok((file, resolved))
+}
+
+fn refused_file() -> MessagesError {
+  nothing_sent("file_paths has a file that cannot be sent")
 }
 
 /// A phone number (digits, with a leading + kept) or an email address, as Messages takes it.
@@ -366,11 +521,10 @@ pub(super) struct FileIdentity {
 
 // Hash exactly the bytes copied. Reopening by path after comparison would allow a substitution.
 fn fingerprint(source: &Path, mut output: impl std::io::Write) -> Result<FileIdentity, MessagesError> {
-  let path = source.canonicalize().map_err(|_| Refusal::Changed)?;
+  let (mut input, path) = open_source(source).map_err(|_| Refusal::Changed)?;
   if path.to_str().is_none() {
     return Err(Refusal::Changed.into());
   }
-  let mut input = crate::private_dir::open_regular(&path).map_err(|_| Refusal::Changed)?;
   let mut hash = Sha256::new();
   let mut bytes = 0;
   let mut buffer = [0; 32 * 1024];
@@ -440,19 +594,20 @@ fn stage_one(
   std::fs::create_dir_all(&dir).map_err(|_| staging_failed())?;
   made.push(dir.clone());
   let destination = dir.join(name);
+  let mut output = std::fs::OpenOptions::new()
+    .write(true)
+    .create_new(true)
+    .mode(0o600)
+    .open(&destination)
+    .map_err(|_| staging_failed())?;
   if let Some(expected) = expected {
-    use std::os::unix::fs::OpenOptionsExt;
-    let output = std::fs::OpenOptions::new()
-      .write(true)
-      .create_new(true)
-      .mode(0o600)
-      .open(&destination)
-      .map_err(|_| staging_failed())?;
     if fingerprint(file, output)? != *expected {
       return Err(Refusal::Changed.into());
     }
   } else {
-    std::fs::copy(file, &destination).map_err(|_| staging_failed())?;
+    // Copy from the checked handle: reopening by path would allow a substitution.
+    let (mut input, _) = open_source(file).map_err(|_| staging_failed())?;
+    std::io::copy(&mut input, &mut output).map_err(|_| staging_failed())?;
   }
   destination.into_os_string().into_string().map_err(|_| staging_failed())
 }
@@ -515,36 +670,62 @@ enum Poll {
   Done(Result<Value, MessagesError>),
 }
 
-/// A confirmation that did not succeed, and whether any new row had been seen (after a script timeout, only an
-/// unseen send may be waiting on a permission prompt).
+/// An unreadable store is not evidence that an outgoing message never appeared.
+#[derive(Clone, Copy)]
+enum ConfirmationRead {
+  Seen,
+  Absent,
+  Unavailable,
+}
+
 struct NotConfirmed {
   error: MessagesError,
-  rows_seen: bool,
+  read: ConfirmationRead,
 }
 
 /// Polls for the request's new outgoing rows after `baseline`, then waits up to the settle budget for Messages to
 /// mark them sent, delivered, or failed. Every phase ends at its deadline, whatever the reads do: rows never seen
 /// are `send_unconfirmed`; rows seen return as the last good read showed them. A part marked failed in any good
-/// read is `send_failed` at once.
-fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &Names) -> Result<Value, NotConfirmed> {
+/// read is `send_failed` at once. A file comparison the deadline cuts off proves nothing: it confirms no new row and
+/// does not reject one already matched.
+fn confirm(
+  path: &Path,
+  ctx: &Context<'_>,
+  request: &Request,
+  baseline: i64,
+  parts: usize,
+  names: &Names,
+) -> Result<Value, NotConfirmed> {
+  // The response checks attachment files only for an agent that may read them.
+  let attachment_store = ctx.read_attachments.then_some(path);
   let deadline = Instant::now() + confirm_budget();
   let mut settle_deadline: Option<Instant> = None;
   let mut last_good: Option<Value> = None;
   let mut found = 0;
   let mut matched = Vec::new();
+  let mut verified = Vec::new();
   loop {
-    let outcome = store::with_snapshot(path, |conn| {
+    let outcome = store::with_scoped_snapshot(path, ctx.chat_ids, |conn| {
+      let file_deadline = settle_deadline.unwrap_or(deadline);
+      let pinned = matched.len() == parts;
+      let mut inconclusive = false;
+      let same_file = |staged: &Path, filename: &str, transfer: Option<&str>| {
+        if !ctx.read_attachments {
+          return recorded_at(path, staged, filename);
+        }
+        match file_matches(path, staged, filename, transfer, file_deadline, &mut verified) {
+          FileMatch::Same => true,
+          FileMatch::Different => false,
+          // Keeps a row already matched; an unclaimed row is skipped, and a later one may still match.
+          FileMatch::Inconclusive => {
+            inconclusive = pinned;
+            pinned
+          }
+        }
+      };
       // Recheck the parts in this same snapshot, without replacing a pinned row with a later send.
-      let current = new_rows(
-        conn,
-        path,
-        request,
-        baseline,
-        names,
-        settle_deadline.unwrap_or(deadline),
-        &matched,
-      )?;
-      if matched.len() == parts && current != matched {
+      let current = new_rows(conn, same_file, request, baseline, names, &matched)?;
+      if pinned && current != matched {
         return Ok(Poll::Done(Err(MessagesError::new(
           "send_unconfirmed",
           "the outgoing message changed during confirmation; it may have been sent. Check with messages_list_messages before retrying",
@@ -552,11 +733,11 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
       }
       matched = current;
       found = found.max(matched.len());
-      let rows = rows::messages_by_rowid(conn, &matched)?;
+      let rows = rows::page_messages(conn, &matched, ctx)?;
       if rows.iter().any(|row| row.error != 0) {
-        return Ok(Poll::Done(finish(conn, path, rows, names)));
+        return Ok(Poll::Done(finish(conn, attachment_store, rows, names)));
       }
-      if rows.len() < parts {
+      if rows.len() < parts || inconclusive {
         return Ok(Poll::Waiting);
       }
       // SMS and RCS stop at `sent`; iMessage keeps waiting for `delivered` or a failure.
@@ -571,17 +752,23 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
         status == "sending" || (imessage && status == "sent")
       });
       let settle = *settle_deadline.get_or_insert_with(|| Instant::now() + settle_budget(imessage));
-      let shaped = finish(conn, path, rows, names);
+      let shaped = finish(conn, attachment_store, rows, names);
       if unresolved && Instant::now() < settle {
         Ok(Poll::Settling(shaped))
       } else {
         Ok(Poll::Done(shaped))
       }
     });
-    let rows_seen = found > 0 || settle_deadline.is_some();
+    let read = if found > 0 || settle_deadline.is_some() {
+      ConfirmationRead::Seen
+    } else if outcome.is_ok() {
+      ConfirmationRead::Absent
+    } else {
+      ConfirmationRead::Unavailable
+    };
     let fail = |error: MessagesError| NotConfirmed {
       error: after_accept(error),
-      rows_seen,
+      read,
     };
     match outcome {
       Ok(Poll::Done(result)) => return result.map_err(fail),
@@ -602,7 +789,7 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
             "the sent message appeared in the Messages store but could not be read back; it was most likely sent. \
              Check with messages_list_messages before retrying",
           ),
-          rows_seen: true,
+          read: ConfirmationRead::Seen,
         });
       }
       None if Instant::now() >= deadline => {
@@ -615,7 +802,7 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
               CONFIRM_BUDGET.as_secs()
             ),
           ),
-          rows_seen,
+          read,
         });
       }
       _ => {}
@@ -630,7 +817,12 @@ fn confirm(path: &Path, request: &Request, baseline: i64, parts: usize, names: &
   }
 }
 
-fn finish(conn: &Connection, path: &Path, rows: Vec<MessageRow>, names: &Names) -> Result<Value, MessagesError> {
+fn finish(
+  conn: &Connection,
+  attachment_store: Option<&Path>,
+  rows: Vec<MessageRow>,
+  names: &Names,
+) -> Result<Value, MessagesError> {
   let failed: Vec<&MessageRow> = rows.iter().filter(|row| row.error != 0).collect();
   if let Some(first) = failed.first() {
     let delivered = rows.len() - failed.len();
@@ -662,7 +854,7 @@ fn finish(conn: &Connection, path: &Path, rows: Vec<MessageRow>, names: &Names) 
   {
     object.insert("chat".into(), shape::chat_header(&chat, names));
   }
-  let messages = query::shaped_messages(conn, Some(path), &rows, names)?;
+  let messages = query::shaped_messages(conn, attachment_store, &rows, names)?;
   object.insert(
     "messages".into(),
     Value::Array(messages.into_iter().map(Value::Object).collect()),
@@ -676,11 +868,10 @@ fn finish(conn: &Connection, path: &Path, rows: Vec<MessageRow>, names: &Names) 
 /// Match the script's parts in order, ignoring other clients' outgoing messages (including their failures).
 fn new_rows(
   conn: &Connection,
-  path: &Path,
+  mut same_file: impl FnMut(&Path, &str, Option<&str>) -> bool,
   request: &Request,
   baseline: i64,
   names: &Names,
-  deadline: Instant,
   pinned: &[i64],
 ) -> Result<Vec<i64>, MessagesError> {
   let (chat, service) = match &request.target {
@@ -746,8 +937,7 @@ fn new_rows(
       let filename: Option<String> = attachment.get(0)?;
       let transfer: Option<String> = attachment.get(1)?;
       if files.next()?.is_some()
-        || !filename
-          .is_some_and(|filename| file_matches(path, Path::new(file), &filename, transfer.as_deref(), deadline))
+        || !filename.is_some_and(|filename| same_file(Path::new(file), &filename, transfer.as_deref()))
       {
         continue;
       }
@@ -761,26 +951,78 @@ fn new_rows(
   Ok(found)
 }
 
+/// Without attachment access, only the recorded path is proof: compare it with the staging path and touch no file.
+fn recorded_at(store: &Path, staged: &Path, filename: &str) -> bool {
+  match filename.strip_prefix("~/") {
+    Some(rest) => store::home_of(store).is_some_and(|home| home.join(rest) == staged),
+    None => Path::new(filename) == staged,
+  }
+}
+
+enum FileMatch {
+  Same,
+  Different,
+  /// The deadline ended the comparison before any difference.
+  Inconclusive,
+}
+
+/// Device, inode, size, and change time: any later write to the file changes it.
+type FileStamp = (u64, u64, u64, i64, i64);
+
+fn stamp(file: &File) -> std::io::Result<FileStamp> {
+  let metadata = file.metadata()?;
+  Ok((
+    metadata.dev(),
+    metadata.ino(),
+    metadata.len(),
+    metadata.ctime(),
+    metadata.ctime_nsec(),
+  ))
+}
+
 /// Messages can retain the unique staging path or copy the file into its own directory. A title alone is not proof.
-fn file_matches(store: &Path, staged: &Path, filename: &str, transfer: Option<&str>, deadline: Instant) -> bool {
-  let Ok(actual) = super::attachment::resolve_file(store, filename) else {
-    return false;
+fn file_matches(
+  store: &Path,
+  staged: &Path,
+  filename: &str,
+  transfer: Option<&str>,
+  deadline: Instant,
+  verified: &mut Vec<[FileStamp; 2]>,
+) -> FileMatch {
+  let resolve = |name: &str| super::attachment::resolve_file(store, name).ok();
+  // The staging path is built from the home folder as given, which may contain a symlink.
+  let (Some(actual), Some(staged)) = (resolve(filename), staged.to_str().and_then(resolve)) else {
+    return FileMatch::Different;
   };
   if actual == staged {
-    return true;
+    return FileMatch::Same;
   }
   let title = transfer
     .filter(|name| !name.is_empty())
     .or_else(|| actual.file_name()?.to_str());
-  title == staged.file_name().and_then(|name| name.to_str()) && same_bytes(staged, &actual, deadline).unwrap_or(false)
+  if title != staged.file_name().and_then(|name| name.to_str()) {
+    return FileMatch::Different;
+  }
+  same_bytes(&staged, &actual, deadline, verified).unwrap_or(FileMatch::Different)
 }
 
-fn same_bytes(staged: &Path, actual: &Path, deadline: Instant) -> std::io::Result<bool> {
-  let mut source = crate::private_dir::open_regular(staged)?;
-  let mut copy = crate::private_dir::open_regular(actual)?;
-  let mut left = source.metadata()?.len();
-  if left > MAX_FILE_BYTES || left != copy.metadata()?.len() {
-    return Ok(false);
+/// Both paths come from `resolve_file`, so they are canonical. `verified` holds the pairs already compared in full, so
+/// a later poll reads the bytes again only when a file changed.
+fn same_bytes(
+  staged: &Path,
+  actual: &Path,
+  deadline: Instant,
+  verified: &mut Vec<[FileStamp; 2]>,
+) -> std::io::Result<FileMatch> {
+  let mut source = crate::private_dir::open_attachment(staged)?;
+  let mut copy = crate::private_dir::open_attachment(actual)?;
+  let stamps = [stamp(&source)?, stamp(&copy)?];
+  if verified.contains(&stamps) {
+    return Ok(FileMatch::Same);
+  }
+  let mut left = stamps[0].2;
+  if left > MAX_FILE_BYTES || left != stamps[1].2 {
+    return Ok(FileMatch::Different);
   }
   let (mut a, mut b) = ([0; 16384], [0; 16384]);
   while left > 0 {
@@ -788,11 +1030,18 @@ fn same_bytes(staged: &Path, actual: &Path, deadline: Instant) -> std::io::Resul
     source.read_exact(&mut a[..count])?;
     copy.read_exact(&mut b[..count])?;
     left -= count as u64;
-    if a[..count] != b[..count] || (left > 0 && Instant::now() >= deadline) {
-      return Ok(false);
+    if a[..count] != b[..count] {
+      return Ok(FileMatch::Different);
+    }
+    if left > 0 && Instant::now() >= deadline {
+      return Ok(FileMatch::Inconclusive);
     }
   }
-  Ok(true)
+  // A file written during the comparison is compared again next time.
+  if [stamp(&source)?, stamp(&copy)?] == stamps {
+    verified.push(stamps);
+  }
+  Ok(FileMatch::Same)
 }
 
 fn confirm_budget() -> Duration {
@@ -832,3 +1081,6 @@ pub(crate) fn set_test_budget(budget: Duration) -> BudgetGuard {
   TEST_BUDGET.with(|cell| cell.set(Some(budget)));
   BudgetGuard
 }
+
+#[cfg(test)]
+mod scope_tests;

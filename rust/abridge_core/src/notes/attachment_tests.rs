@@ -6,7 +6,8 @@ use std::time::{Duration, SystemTime};
 
 use super::attachment_file;
 use super::attachment_fixture::attachment_store;
-use super::{call_output, call_with_store};
+use super::store::Source;
+use super::{call_output, call_with_store, settings_folders};
 use crate::attachment::vision::{plan_pages, recognize_pages};
 use crate::config::{ProviderRequest, ProviderResponse};
 use crate::providers::ProviderBridge;
@@ -51,7 +52,7 @@ fn assert_original_export(output: &ToolOutput, identifier: &str, file_name: &str
   assert!(source.ends_with(source_suffix), "{source}");
   let exported = PathBuf::from(output.payload["file_path"].as_str().expect("file_path"));
   let expected = crate::attachment::export::export_root()
-    .join(identifier)
+    .join(format!("notes-{identifier}"))
     .join(file_name);
   assert_eq!(exported, expected);
   assert_eq!(mode_bits(&exported), 0o600, "{identifier} file mode");
@@ -140,6 +141,76 @@ fn reads_media_scan_and_drawing_files_from_the_account_folder() {
     );
     let _ = std::fs::remove_dir_all(exported.parent().expect("dir"));
   }
+}
+
+#[test]
+fn a_scoped_attachment_reads_only_its_own_file() {
+  let _export = original_lock();
+  let (_dir, store) = attachment_store();
+  let folders: Vec<String> = settings_folders(&store)
+    .expect("folders")
+    .into_iter()
+    .filter(|choice| choice.title.contains("Archive"))
+    .map(|choice| choice.id)
+    .collect();
+  assert_eq!(folders.len(), 1);
+  let read = |identifier: &str, format: &str| {
+    let source = Source {
+      path: &store,
+      folders: Some(&folders),
+    };
+    let arguments = json!({ "attachment_identifier": identifier, "format": format });
+    attachment_file::get_attachment(source, &arguments, None, false)
+  };
+  let account = store.parent().expect("store folder").join("Accounts/acct-1");
+  let other = account.join("Media/media-2/1_GEN/Page 1.jpeg");
+  let links: [fn(&Path, &Path) -> std::io::Result<()>; 2] = [
+    |target, link| std::os::unix::fs::symlink(target, link),
+    |target, link| std::fs::hard_link(target, link),
+  ];
+  for (identifier, relative, code) in [
+    ("att-1", "Media/media-1/pic.jpg", "attachment_file_unavailable"),
+    (
+      "att-scan",
+      "FallbackPDFs/att-scan/226_GEN/FallbackPDF.pdf",
+      "attachment_file_unavailable",
+    ),
+    (
+      "att-drawing",
+      "FallbackImages/att-drawing.png",
+      "attachment_has_no_file",
+    ),
+  ] {
+    let file = account.join(relative);
+    read(identifier, "original").expect("own file");
+    for target in [&other, &store] {
+      for link in links {
+        std::fs::remove_file(&file).expect("clear file");
+        link(target, &file).expect("link");
+        let error = read(identifier, "original").expect_err("linked file");
+        assert_eq!(error.code, code, "{identifier}");
+        for part in ["Accounts", "NoteStore", "Page 1.jpeg"] {
+          assert!(!error.message.contains(part), "{part} in {}", error.message);
+        }
+        if let Ok(output) = read(identifier, "markdown") {
+          assert!(output.payload.get("source_path").is_none(), "{identifier}");
+        }
+      }
+    }
+    std::fs::remove_file(&file).expect("clear link");
+  }
+  let visible = read("att-page", "original").expect("visible file");
+  assert_eq!(visible.payload["file_size"], b"page bytes".len());
+}
+
+#[test]
+fn a_linked_media_folder_is_unavailable() {
+  let (_dir, store) = attachment_store();
+  let media = store.parent().expect("store folder").join("Accounts/acct-1/Media");
+  std::fs::rename(media.join("media-1"), media.join("moved")).expect("move folder");
+  std::os::unix::fs::symlink(media.join("moved"), media.join("media-1")).expect("link folder");
+  let error = get_attachment_as(&store, "att-1", "original").expect_err("linked folder");
+  assert_eq!(error.code, "attachment_file_unavailable");
 }
 
 #[test]
@@ -832,7 +903,7 @@ fn notes_attachment_ocr_needs_vision_text() {
   let (_dir, store) = attachment_store();
   let bridge = VisionScript::failing();
   let enabled = crate::mcp::attachment_vision_allowed(&["notes.read".into(), "vision.document".into()], true);
-  let read = |args: Value| attachment_file::get_attachment(&store, &args, Some(&bridge), enabled);
+  let read = |args: Value| attachment_file::get_attachment(Source::all(&store), &args, Some(&bridge), enabled);
   for args in [
     json!({ "attachment_identifier": "att-page", "text_source": "vision" }),
     json!({ "attachment_identifier": "att-page", "page": 1 }),
@@ -863,7 +934,7 @@ fn vision_disabled_or_failing_uses_stored_ocr() {
 
   let disabled = VisionScript::failing();
   let scan = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-scan" }),
     Some(&disabled),
     false,
@@ -877,7 +948,7 @@ fn vision_disabled_or_failing_uses_stored_ocr() {
 
   let failing = VisionScript::failing();
   let photo = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "vision" }),
     Some(&failing),
     true,
@@ -894,7 +965,7 @@ fn vision_disabled_or_failing_uses_stored_ocr() {
   assert_vision_request(&failing.calls()[0], b"jpeg bytes");
 
   let unavailable = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "vision" }),
     Some(&failing),
     false,
@@ -905,7 +976,7 @@ fn vision_disabled_or_failing_uses_stored_ocr() {
 
   let empty = VisionScript::ok(vec![""]);
   let blank = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "vision" }),
     Some(&empty),
     true,
@@ -923,7 +994,7 @@ fn vision_failure_on_a_scan_names_the_page_to_view() {
   std::fs::write(&pdf, pdf_with_pages(&[(20, 40), (40, 20)])).expect("pdf");
   let failing = VisionScript::failing();
   let scan = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-scan", "text_source": "vision" }),
     Some(&failing),
     true,
@@ -954,7 +1025,7 @@ fn automatic_vision_failure_does_not_claim_saved_text() {
 
   let photo_bridge = VisionScript::failing();
   let photo = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1" }),
     Some(&photo_bridge),
     true,
@@ -970,7 +1041,7 @@ fn automatic_vision_failure_does_not_claim_saved_text() {
 
   let scan_bridge = VisionScript::failing();
   let scan = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-scan" }),
     Some(&scan_bridge),
     true,
@@ -990,7 +1061,7 @@ fn vision_reads_a_photo_and_markdown_still_pages_characters() {
   let (_dir, store) = attachment_store();
   let bridge = VisionScript::ok(vec!["Alphabet"]);
   let output = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "vision" }),
     Some(&bridge),
     true,
@@ -1004,7 +1075,7 @@ fn vision_reads_a_photo_and_markdown_still_pages_characters() {
   assert_vision_request(&bridge.calls()[0], b"jpeg bytes");
 
   let paged = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "vision", "max_characters": 4, "offset": 0 }),
     Some(&bridge),
     true,
@@ -1026,7 +1097,7 @@ fn vision_sends_each_scan_page_as_a_one_page_pdf() {
   std::fs::write(&pdf, pdf_with_pages(&[(20, 40), (40, 20)])).expect("pdf");
   let bridge = VisionScript::ok(vec!["Receipt total", "Second page"]);
   let output = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-scan", "text_source": "vision" }),
     Some(&bridge),
     true,
@@ -1046,7 +1117,7 @@ fn vision_sends_each_scan_page_as_a_one_page_pdf() {
   assert_ne!(first, second);
 
   let page = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-scan", "page": 2 }),
     Some(&bridge),
     true,
@@ -1073,7 +1144,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   let bridge = VisionScript::ok(vec!["tiny"]);
 
   let saved = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1" }),
     Some(&bridge),
     true,
@@ -1089,7 +1160,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   assert!(bridge.calls().is_empty());
 
   let explicit_saved = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "saved" }),
     Some(&bridge),
     true,
@@ -1099,7 +1170,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   assert!(bridge.calls().is_empty());
 
   let disabled = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1" }),
     Some(&bridge),
     false,
@@ -1109,7 +1180,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   assert!(bridge.calls().is_empty());
 
   let explicit = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "vision" }),
     Some(&bridge),
     true,
@@ -1121,7 +1192,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   assert_vision_request(&bridge.calls()[0], b"jpeg bytes");
 
   let implied = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "page": 1 }),
     Some(&bridge),
     true,
@@ -1132,7 +1203,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   assert_eq!(bridge.calls().len(), 2);
 
   let notes_page = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "saved", "page": 1 }),
     Some(&bridge),
     true,
@@ -1146,7 +1217,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   );
 
   let image = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "format": "image", "text_source": "vision" }),
     Some(&bridge),
     true,
@@ -1156,7 +1227,7 @@ fn ocr_defaults_to_saved_text_and_page_implies_vision() {
   assert!(image.message.contains("markdown"), "{}", image.message);
 
   let original = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "format": "original", "text_source": "saved" }),
     Some(&bridge),
     true,
@@ -1181,7 +1252,7 @@ fn saved_is_the_default_and_vision_runs_when_nothing_is_saved() {
   drop(conn);
   let bridge = VisionScript::ok(vec!["Seen"]);
   let empty = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1" }),
     Some(&bridge),
     true,
@@ -1193,7 +1264,7 @@ fn saved_is_the_default_and_vision_runs_when_nothing_is_saved() {
 
   let held = VisionScript::ok(vec!["Should not run"]);
   let saved = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "text_source": "saved" }),
     Some(&held),
     true,
@@ -1204,7 +1275,7 @@ fn saved_is_the_default_and_vision_runs_when_nothing_is_saved() {
   assert!(held.calls().is_empty());
 
   let removed = attachment_file::get_attachment(
-    &store,
+    Source::all(&store),
     &json!({ "attachment_identifier": "att-1", "ocr": "vision" }),
     Some(&held),
     true,

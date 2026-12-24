@@ -6,9 +6,10 @@
 
 use rusqlite::{Connection, Row, params_from_iter};
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
+use super::Context;
 use super::error::MessagesError;
 use super::shape::attachment_kind;
 use super::typedstream;
@@ -126,6 +127,35 @@ pub(crate) fn messages_by_rowid(conn: &Connection, rowids: &[i64]) -> Result<Vec
   Ok(rowids.iter().filter_map(|rowid| by_rowid.remove(rowid)).collect())
 }
 
+/// [`messages_by_rowid`] for a list or search page. Under a chat selection, a reply whose target the scoped snapshot
+/// does not list as a message loses the target's guid, which would name a row the caller cannot read. An unsent
+/// target is listed, so it stays.
+pub(crate) fn page_messages(
+  conn: &Connection,
+  rowids: &[i64],
+  ctx: &Context<'_>,
+) -> Result<Vec<MessageRow>, MessagesError> {
+  let mut page = messages_by_rowid(conn, rowids)?;
+  if ctx.chat_ids.is_none() {
+    return Ok(page);
+  }
+  let targets: Vec<&str> = page.iter().filter_map(|row| row.thread_originator.as_deref()).collect();
+  if targets.is_empty() {
+    return Ok(page);
+  }
+  let mut stmt = conn.prepare(&format!(
+    "SELECT m.guid FROM message m WHERE m.guid IN ({}) AND {VISIBLE}",
+    placeholders(targets.len())
+  ))?;
+  let visible: HashSet<String> = stmt
+    .query_map(params_from_iter(targets.iter()), |row| row.get(0))?
+    .collect::<rusqlite::Result<_>>()?;
+  for row in &mut page {
+    row.thread_originator = row.thread_originator.take().filter(|guid| visible.contains(guid));
+  }
+  Ok(page)
+}
+
 pub(crate) fn placeholders(count: usize) -> String {
   vec!["?"; count].join(", ")
 }
@@ -138,7 +168,8 @@ pub(crate) struct AttachmentRow {
   pub uti: Option<String>,
   pub size: Option<u64>,
   pub kind: &'static str,
-  /// The file is on the server Mac, inside the Messages folder, where `messages_get_attachment` can read it.
+  /// The file is on the server Mac, inside `~/Library/Messages/Attachments`, where `messages_get_attachment` can
+  /// read it.
   pub available: bool,
 }
 
@@ -212,8 +243,8 @@ pub(crate) fn attachment_kinds(
 }
 
 /// Kinds of the attachments whose file is on the server Mac, for every message or the messages of the given chats. The
-/// rule is the one behind `file_unavailable` and `messages_get_attachment`: a regular file inside the Messages
-/// folder. `transfer_state` is not used, since a file can be on disk whatever it says.
+/// rule is the one behind `file_unavailable` and `messages_get_attachment`: a regular file inside
+/// `~/Library/Messages/Attachments`. `transfer_state` is not used, since a file can be on disk whatever it says.
 pub(crate) fn available_attachment_kinds(
   conn: &Connection,
   store_path: &Path,

@@ -1,7 +1,7 @@
 struct BotGrant: Codable, Equatable {
     var enabled = false
     var tools = Set<String>()
-    /// Only EventKit treats a missing scope as all current and future resources.
+    /// Nil means all current and future resources, and empty means none. Mail never treats nil as all.
     var resources: Set<String>?
     var mailAccountTools: [String: Set<String>]?
     /// Ask only narrows an existing grant. Mail choices belong to an individual account.

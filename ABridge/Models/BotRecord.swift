@@ -5,6 +5,8 @@ struct BotRecord: Codable {
     private let version: Int
     private(set) var profiles: [BotProfile]
     let remote: RemoteAccess?
+    /// Names the apps with a selection for each agent, so a lost selection is damage and never reads as all.
+    private let resourceScopes: [String: Set<String>]?
 
     init(
         validating profiles: [BotProfile], previous: [BotProfile] = [], remote: RemoteAccess? = nil,
@@ -12,7 +14,10 @@ struct BotRecord: Codable {
     ) throws {
         // An older app must refuse the record, not silently turn Ask into Allow or resume a paused computer.
         // 2 is plain, 3 has Ask, 4 has a paused computer, and 5 has both.
+        // 6 to 9 are the same four with selected chats, folders or contacts.
+        resourceScopes = Self.scopes(in: profiles)
         version = (Self.hasApprovals(profiles) ? 3 : 2) + (Self.hasPauses(remote) ? 2 : 0)
+            + (resourceScopes == nil ? 0 : 4)
         self.profiles = profiles
         self.remote = remote
         var names = Set<String>()
@@ -74,22 +79,51 @@ struct BotRecord: Codable {
         remote?.devices.contains(where: \.isPaused) == true
     }
 
+    private static func scopes(in profiles: [BotProfile]) -> [String: Set<String>]? {
+        var result: [String: Set<String>] = [:]
+        for profile in profiles {
+            for (key, grant) in profile.permissions where grant.resources != nil {
+                guard ProviderPermissionKind(rawValue: key)?.hasAgentSelection == true else { continue }
+                result[profile.id, default: []].insert(key)
+            }
+        }
+        return result.isEmpty ? nil : result
+    }
+
     /// The version states which restrictions a record carries, so a damaged record cannot lose them.
     private func validateVersion() throws {
-        guard (version == 3 || version == 5) == Self.hasApprovals(profiles),
-              (version == 4 || version == 5) == Self.hasPauses(remote)
+        let isScoped = (6 ... 9).contains(version)
+        let base = isScoped ? version - 4 : version
+        guard (base == 3 || base == 5) == Self.hasApprovals(profiles),
+              (base == 4 || base == 5) == Self.hasPauses(remote),
+              isScoped == (resourceScopes != nil),
+              !isScoped || resourceScopes == Self.scopes(in: profiles)
         else { throw BotStoreError.invalidProfile }
     }
 
+    /// Before version 6 a selection for these apps granted nothing. Keep it off instead of activating it now.
+    private mutating func disableOldSelections() -> Bool {
+        guard version < 6, let scopes = Self.scopes(in: profiles) else { return false }
+        for index in profiles.indices {
+            for key in scopes[profiles[index].id] ?? [] {
+                profiles[index].permissions[key]?.enabled = false
+                profiles[index].permissions[key]?.resources = []
+            }
+        }
+        return true
+    }
+
     /// Only versions 2 and 3 could hold several connections for one agent. Later ones are refused, not reduced.
-    private func limitingConnections(tunnels: [String: OpenAITunnel]) throws -> (record: Self, migrated: Bool) {
+    private func limitingConnections(
+        tunnels: [String: OpenAITunnel], disabledSelections: Bool
+    ) throws -> (record: Self, migrated: Bool) {
         let isLegacy = version < 4
         let valid = try Self(validating: profiles, remote: remote, allowingRepeatedOwners: isLegacy)
         let confirmed = valid.remote?.confirmed
         let kept = confirmed?.onePerAgent(profiles: valid.profiles, tunnels: tunnels)
         // A pending key alone is no reason to write. It is never published.
-        guard kept != confirmed else { return (valid, false) }
-        guard isLegacy else { throw BotStoreError.invalidProfile }
+        guard kept != confirmed || disabledSelections else { return (valid, false) }
+        guard kept == confirmed || isLegacy else { throw BotStoreError.invalidProfile }
         return try (Self(validating: valid.profiles, remote: kept), true)
     }
 
@@ -99,6 +133,7 @@ struct BotRecord: Codable {
         let data = Data(raw.utf8)
         var record = try JSONDecoder().decode(Self.self, from: data)
         try record.validateVersion()
+        let disabledSelections = record.disableOldSelections()
         switch record.version {
         case 1:
             guard record.remote == nil else { throw BotStoreError.invalidProfile }
@@ -110,11 +145,11 @@ struct BotRecord: Codable {
             }
             // BotStore validates and saves the entire upgrade before publishing any credentials.
             return (record, true)
-        case 2, 3:
-            return try record.limitingConnections(tunnels: tunnels)
-        case 4, 5:
+        case 2, 3, 6, 7:
+            return try record.limitingConnections(tunnels: tunnels, disabledSelections: disabledSelections)
+        case 4, 5, 8, 9:
             _ = try JSONDecoder().decode(PauseStates.self, from: data)
-            return try record.limitingConnections(tunnels: tunnels)
+            return try record.limitingConnections(tunnels: tunnels, disabledSelections: disabledSelections)
         default:
             throw BotStoreError.unavailable
         }
@@ -127,7 +162,7 @@ struct BotRecord: Codable {
     }
 }
 
-/// Unlike older records, versions 4 and 5 must state for every computer whether it is paused.
+/// Unlike older records, versions 4, 5, 8 and 9 must state for every computer whether it is paused.
 private struct PauseStates: Decodable {
     struct Remote: Decodable { let devices: [Device] }
     struct Device: Decodable { let isPaused: Bool }

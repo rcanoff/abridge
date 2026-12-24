@@ -15,7 +15,7 @@ pub(crate) fn mime_of_bytes(bytes: &[u8], name: &str) -> &'static str {
 /// MIME type from the file header. Extension is not consulted.
 pub(crate) fn sniff_mime(path: &Path) -> Option<&'static str> {
   let mut header = [0u8; 64];
-  let mut file = crate::private_dir::open_regular(path).ok()?;
+  let mut file = crate::private_dir::open_attachment(path).ok()?;
   let read = std::io::Read::read(&mut file, &mut header).ok()?;
   sniff_bytes(&header[..read])
 }

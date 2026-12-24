@@ -39,6 +39,9 @@ fn test_config() -> ServerConfig {
         mail_account_tools: Default::default(),
         can_send_message_files: false,
         approvals: None,
+        chat_ids: None,
+        note_folder_ids: None,
+        contact_ids: None,
       })
       .collect(),
     app_version: "test".into(),

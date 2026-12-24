@@ -47,8 +47,7 @@ fn with_contacts(bridge: &Contacts) -> Context<'_> {
   Context {
     provider: Some(bridge),
     contacts: true,
-    vision: false,
-    read_attachments: true,
+    ..Context::store_only()
   }
 }
 
@@ -189,9 +188,7 @@ fn names_participants_through_contacts_when_enabled() {
 
   let disabled = Context {
     provider: Some(&bridge),
-    contacts: false,
-    vision: false,
-    read_attachments: true,
+    ..Context::store_only()
   };
   let plain = call_with_store(&store.path, "list_chats", &json!({}), &disabled)
     .map(|output| output.payload)
@@ -566,8 +563,7 @@ fn contact_names_need_the_list_contacts_tool() {
   let gated = Context {
     provider: Some(&bridge),
     contacts: contact_names_allowed(&no_read),
-    vision: false,
-    read_attachments: true,
+    ..Context::store_only()
   };
   let plain = call_with_store(&store.path, "list_chats", &json!({}), &gated)
     .map(|output| output.payload)
@@ -626,8 +622,7 @@ fn every_list_response_says_when_names_are_unavailable() {
   let failing = Context {
     provider: Some(&Failing),
     contacts: true,
-    vision: false,
-    read_attachments: true,
+    ..Context::store_only()
   };
   let failed = call_with_store(&store.path, "list_chats", &json!({}), &failing)
     .map(|output| output.payload)

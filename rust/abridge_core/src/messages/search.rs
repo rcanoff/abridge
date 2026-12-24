@@ -1,7 +1,8 @@
 //! `messages_search_messages`: shared fuzzy ranking over message text, from an in-memory index of every message.
 //!
 //! The index is rebuilt when `chat.db` or its `-wal` sibling changes size or mtime, so repeat searches skip the
-//! store scan and the `attributedBody` decoding. Hits are shaped from a fresh snapshot.
+//! store scan and the `attributedBody` decoding. Hits are shaped from a fresh snapshot. A caller with a chat
+//! selection never touches that index: one scoped snapshot resolves, indexes, ranks, and shapes its own chats.
 
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
@@ -24,6 +25,8 @@ use crate::fuzzy::{self, Field};
 
 const DEFAULT_LIMIT: u64 = 20;
 const MAX_LIMIT: u64 = 100;
+/// Hits shaped per query round, so a large window stays under SQLite's bound-parameter limit.
+const SHAPE_CHUNK: usize = 100;
 /// Longest excerpt, in characters.
 const EXCERPT_CHARS: usize = 600;
 
@@ -64,59 +67,104 @@ struct Entry {
 static CACHE: LazyLock<Mutex<HashMap<PathBuf, Entry>>> = LazyLock::new(|| Mutex::new(HashMap::new()));
 static NEXT_GENERATION: AtomicU64 = AtomicU64::new(1);
 
-pub(crate) fn search_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -> Result<Value, MessagesError> {
-  let query_text = args::required_string(arguments, "query")?;
-  let sender = SenderFilter::read(arguments)?;
-  let kind = attachment_kind_argument(arguments)?;
-  let file_available = args::optional_bool(arguments, "file_available")?;
-  let after = args::date_bound(arguments, "after")?;
-  let before = args::date_bound(arguments, "before")?;
-  let (limit, offset) = args::page(arguments, DEFAULT_LIMIT, MAX_LIMIT)?;
-  let mut names = ctx.names();
-  let (chat, available) = store::with_snapshot(path, |conn| {
-    names.bind_handles(conn, arguments)?;
-    let chat = if arguments.get("chat_identifier").is_some() || arguments.get("chat_name").is_some() {
-      resolve_chat(conn, arguments, &names, false)?
-    } else {
-      None
-    };
-    let rowids = chat.as_ref().map(query::ChatSet::rowids);
-    let available = if file_available {
-      Some(rows::available_attachment_kinds(conn, path, rowids.as_deref())?)
-    } else {
-      None
-    };
-    Ok((chat, available))
-  })?;
-  let index = cached_index(path)?;
-  let chat_rowids: Option<Vec<i64>> = chat.as_ref().map(query::ChatSet::rowids);
-  // `from` runs the fuzzy name match once per distinct handle, not once per message.
-  let mut sender_memo: HashMap<(bool, Option<&str>), bool> = HashMap::new();
-  let mut selected: Vec<&Doc> = Vec::new();
-  for doc in &index.docs {
-    if let Some(rowids) = &chat_rowids
-      && !doc.chat_rowid.is_some_and(|rowid| rowids.contains(&rowid))
-    {
-      continue;
-    }
-    if after.is_some_and(|bound| doc.date <= bound) || before.is_some_and(|bound| doc.date >= bound) {
-      continue;
-    }
-    if let Some(available) = &available {
-      if !rows::kind_matches(available.get(&doc.rowid), kind.unwrap_or("any")) {
-        continue;
-      }
-    } else if kind.is_some_and(|kind| doc.kinds.is_empty() || (kind != "any" && !doc.kinds.contains(&kind))) {
-      continue;
-    }
-    let key = (doc.from_me, doc.handle.as_deref());
-    let keeps = *sender_memo
-      .entry(key)
-      .or_insert_with(|| sender.keeps(doc.from_me, doc.handle.as_deref(), &names));
-    if keeps {
-      selected.push(doc);
-    }
+struct Request<'a> {
+  arguments: &'a Value,
+  query: &'a str,
+  sender: SenderFilter<'a>,
+  kind: Option<&'a str>,
+  file_available: bool,
+  after: Option<i64>,
+  before: Option<i64>,
+  limit: usize,
+  offset: usize,
+}
+
+impl<'a> Request<'a> {
+  fn read(arguments: &'a Value) -> Result<Self, MessagesError> {
+    let query = args::required_string(arguments, "query")?;
+    let sender = SenderFilter::read(arguments)?;
+    let kind = attachment_kind_argument(arguments)?;
+    let file_available = args::optional_bool(arguments, "file_available")?;
+    let after = args::date_bound(arguments, "after")?;
+    let before = args::date_bound(arguments, "before")?;
+    let (limit, offset) = args::page(arguments, DEFAULT_LIMIT, MAX_LIMIT)?;
+    Ok(Self {
+      arguments,
+      query,
+      sender,
+      kind,
+      file_available,
+      after,
+      before,
+      limit,
+      offset,
+    })
   }
+
+  /// Binds `names` to the store's handles, then reads what the filters need from it.
+  fn resolve(&self, conn: &Connection, path: &Path, names: &mut Names) -> Result<Resolved, MessagesError> {
+    names.bind_handles(conn, self.arguments)?;
+    let chats = resolve_chat(conn, self.arguments, names, false)?.map(|set| set.rowids());
+    let available = if self.file_available {
+      Some(rows::available_attachment_kinds(conn, path, chats.as_deref())?)
+    } else {
+      None
+    };
+    Ok(Resolved { chats, available })
+  }
+}
+
+/// The filters whose values come from the store.
+struct Resolved {
+  chats: Option<Vec<i64>>,
+  available: Option<HashMap<i64, Vec<&'static str>>>,
+}
+
+/// One page of a ranking, best first.
+struct Ranked<'i> {
+  hits: Vec<(&'i Doc, fuzzy::Hit)>,
+  total: usize,
+  offset: usize,
+}
+
+pub(crate) fn search_messages(path: &Path, arguments: &Value, ctx: &Context<'_>) -> Result<Value, MessagesError> {
+  search(path, &Request::read(arguments)?, ctx)
+}
+
+/// The best `window` hits in the `messages_search_messages` response shape, without its page cap: the candidates
+/// `abridge_search_items` ranks against the other stores.
+pub(crate) fn search_window(
+  path: &Path,
+  query: &str,
+  window: usize,
+  ctx: &Context<'_>,
+) -> Result<Value, MessagesError> {
+  let arguments = json!({ "query": query });
+  let request = Request {
+    limit: window,
+    ..Request::read(&arguments)?
+  };
+  search(path, &request, ctx)
+}
+
+fn search(path: &Path, request: &Request<'_>, ctx: &Context<'_>) -> Result<Value, MessagesError> {
+  let mut names = ctx.names();
+  if ctx.chat_ids.is_some() {
+    return store::with_scoped_snapshot(path, ctx.chat_ids, |conn| {
+      let resolved = request.resolve(conn, path, &mut names)?;
+      let index = build_index(conn)?;
+      let ranked = rank(&index, request, &resolved, &names);
+      shape_page(conn, path, ctx, &index, &ranked, &names)
+    });
+  }
+  let resolved = store::with_snapshot(path, |conn| request.resolve(conn, path, &mut names))?;
+  let index = cached_index(path)?;
+  let ranked = rank(&index, request, &resolved, &names);
+  store::with_snapshot(path, |conn| shape_page(conn, path, ctx, &index, &ranked, &names))
+}
+
+fn rank<'i>(index: &'i Index, request: &Request<'_>, resolved: &Resolved, names: &Names) -> Ranked<'i> {
+  let selected = matching_docs(index, request, resolved, names);
   let fields: Vec<Vec<Field<'_>>> = selected
     .iter()
     .map(|doc| {
@@ -128,63 +176,100 @@ pub(crate) fn search_messages(path: &Path, arguments: &Value, ctx: &Context<'_>)
       }]
     })
     .collect();
-  let all = fuzzy::search(&fields, query_text, 0, usize::MAX);
-  let total = all.len();
-  let hits: Vec<fuzzy::Hit> = all.into_iter().skip(offset).take(limit).collect();
-  let rowids: Vec<i64> = hits.iter().map(|hit| selected[hit.index].rowid).collect();
-  let shown = store::with_snapshot(path, |conn| {
-    shape_hits(
-      conn,
-      ctx.read_attachments.then_some(path),
-      &index,
-      &hits,
-      &selected,
-      &rowids,
-      &names,
-    )
-  })?;
+  let all = fuzzy::search(&fields, request.query, 0, usize::MAX);
+  Ranked {
+    total: all.len(),
+    hits: all
+      .into_iter()
+      .skip(request.offset)
+      .take(request.limit)
+      .map(|hit| (selected[hit.index], hit))
+      .collect(),
+    offset: request.offset,
+  }
+}
+
+/// The messages every filter but the query keeps, newest first.
+fn matching_docs<'i>(index: &'i Index, request: &Request<'_>, resolved: &Resolved, names: &Names) -> Vec<&'i Doc> {
+  let kind = request.kind;
+  // `from` runs the fuzzy name match once per distinct handle, not once per message.
+  let mut sender_memo: HashMap<(bool, Option<&str>), bool> = HashMap::new();
+  let mut selected: Vec<&Doc> = Vec::new();
+  for doc in &index.docs {
+    if let Some(rowids) = &resolved.chats
+      && !doc.chat_rowid.is_some_and(|rowid| rowids.contains(&rowid))
+    {
+      continue;
+    }
+    if request.after.is_some_and(|bound| doc.date <= bound) || request.before.is_some_and(|bound| doc.date >= bound) {
+      continue;
+    }
+    if let Some(available) = &resolved.available {
+      if !rows::kind_matches(available.get(&doc.rowid), kind.unwrap_or("any")) {
+        continue;
+      }
+    } else if kind.is_some_and(|kind| doc.kinds.is_empty() || (kind != "any" && !doc.kinds.contains(&kind))) {
+      continue;
+    }
+    let key = (doc.from_me, doc.handle.as_deref());
+    let keeps = *sender_memo
+      .entry(key)
+      .or_insert_with(|| request.sender.keeps(doc.from_me, doc.handle.as_deref(), names));
+    if keeps {
+      selected.push(doc);
+    }
+  }
+  selected
+}
+
+fn shape_page(
+  conn: &Connection,
+  path: &Path,
+  ctx: &Context<'_>,
+  index: &Index,
+  ranked: &Ranked<'_>,
+  names: &Names,
+) -> Result<Value, MessagesError> {
+  let mut shown = Vec::with_capacity(ranked.hits.len());
+  for hits in ranked.hits.chunks(SHAPE_CHUNK) {
+    let rowids: Vec<i64> = hits.iter().map(|(doc, _)| doc.rowid).collect();
+    let page = rows::page_messages(conn, &rowids, ctx)?;
+    let mut shaped: HashMap<i64, Map<String, Value>> = page
+      .iter()
+      .map(|row| row.rowid)
+      .zip(query::shaped_messages(
+        conn,
+        ctx.read_attachments.then_some(path),
+        &page,
+        names,
+      )?)
+      .collect();
+    shown.extend(hits.iter().filter_map(|(doc, hit)| {
+      let object = shaped.remove(&doc.rowid)?;
+      Some(hit_json(object, index, doc, hit, names))
+    }));
+  }
   let mut object = Map::new();
   let count = shown.len();
   object.insert("hits".into(), Value::Array(shown));
-  query::page_fields(&mut object, total, offset, count, &names);
+  query::page_fields(&mut object, ranked.total, ranked.offset, count, names);
   Ok(Value::Object(object))
 }
 
-fn shape_hits(
-  conn: &Connection,
-  attachment_store: Option<&Path>,
-  index: &Index,
-  hits: &[fuzzy::Hit],
-  selected: &[&Doc],
-  rowids: &[i64],
-  names: &Names,
-) -> Result<Vec<Value>, MessagesError> {
-  let page = rows::messages_by_rowid(conn, rowids)?;
-  let mut shaped: HashMap<i64, Map<String, Value>> = page
-    .iter()
-    .map(|row| row.rowid)
-    .zip(query::shaped_messages(conn, attachment_store, &page, names)?)
-    .collect();
-  let mut out = Vec::with_capacity(hits.len());
-  for hit in hits {
-    let doc = selected[hit.index];
-    let Some(mut object) = shaped.remove(&doc.rowid) else {
-      continue;
-    };
-    if let Some(chat) = doc.chat_rowid.and_then(|rowid| index.chats.get(&rowid)) {
-      object.insert("chat".into(), chat.context(names));
-    }
-    object.insert("score".into(), json!(hit.score));
-    if !hit.matches.is_empty() {
-      let excerpts: Vec<&str> = hit.matches.iter().map(|matched| matched.excerpt.as_str()).collect();
-      object.insert(
-        "matches".into(),
-        json!([{ "field": "text", "excerpt": merged_excerpt(&doc.text, &excerpts) }]),
-      );
-    }
-    out.push(Value::Object(object));
+/// The message shape plus its chat, score, and evidence.
+fn hit_json(mut object: Map<String, Value>, index: &Index, doc: &Doc, hit: &fuzzy::Hit, names: &Names) -> Value {
+  if let Some(chat) = doc.chat_rowid.and_then(|rowid| index.chats.get(&rowid)) {
+    object.insert("chat".into(), chat.context(names));
   }
-  Ok(out)
+  object.insert("score".into(), json!(hit.score));
+  if !hit.matches.is_empty() {
+    let excerpts: Vec<&str> = hit.matches.iter().map(|matched| matched.excerpt.as_str()).collect();
+    object.insert(
+      "matches".into(),
+      json!([{ "field": "text", "excerpt": merged_excerpt(&doc.text, &excerpts) }]),
+    );
+  }
+  Value::Object(object)
 }
 
 /// One excerpt of the message with every matched term marked: the whole message when it is short, else the part

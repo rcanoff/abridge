@@ -11,6 +11,7 @@ mod error;
 mod osascript;
 mod query;
 mod rows;
+mod scope;
 mod search;
 mod send;
 mod shape;
@@ -25,6 +26,8 @@ use crate::tool_output::ToolOutput;
 
 pub use error::MessagesError;
 pub(crate) use query::ATTACHMENT_KINDS;
+pub(crate) use scope::settings_chats;
+pub(crate) use search::search_window;
 
 /// What a messages call may reach besides the store: the bridge, for contact names (when the caller may read
 /// contacts, see [`contact_names_allowed`]) and Vision text of attachments (when the vision provider is enabled).
@@ -34,6 +37,8 @@ pub struct Context<'a> {
   pub contacts: bool,
   pub vision: bool,
   pub read_attachments: bool,
+  /// The chats this agent may use, as [`settings_chats`] IDs: `None` is every chat, empty is none.
+  pub chat_ids: Option<&'a [String]>,
 }
 
 impl Context<'_> {
@@ -45,6 +50,7 @@ impl Context<'_> {
       contacts: false,
       vision: false,
       read_attachments: true,
+      chat_ids: None,
     }
   }
 
