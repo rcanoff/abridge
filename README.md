@@ -49,7 +49,7 @@ Both options install the same signed and notarized app. Manage automatic updates
 
 1. Open ABridge and choose **Start server**. Keep the app open while using it.
 2. Choose **Add Agent**, name it, then open an app under **Permissions**. An agent in ABridge is an access profile for the client you connect. Select the tools and, where applicable, the reminder lists, calendars or mail accounts it can use. New agents have no app access. **Test access** checks a choice without running a tool.
-3. Choose your client during setup or open the agent’s **Access token → Connect agent…**. ABridge supports OMP, Claude Code, Codex, Grok (CLI), Pi, Hermes, OpenClaw and Antigravity. For the cloud app, follow [Connect Grok Bot](#connect-grok-bot-experimental). For other clients, use the [manual settings](#any-other-client).
+3. Choose your client during setup or open the agent’s **Access token → Connect client…**. ABridge supports OMP, Claude Code, Codex, Grok (CLI), Pi, Hermes, OpenClaw and Antigravity. For the cloud app, follow [Connect Grok Bot](#connect-grok-bot-experimental). For other clients, use the [manual settings](#any-other-client).
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
 5. Reconnect your client, then choose **Continue** to check for a new connection using that agent’s token. Open the agent’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
 

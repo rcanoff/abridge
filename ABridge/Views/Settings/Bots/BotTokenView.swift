@@ -16,7 +16,7 @@ struct BotTokenView: View {
                 Text("Access token").font(.system(size: 14, weight: .semibold))
                 Spacer()
                 if bot.token != nil {
-                    Button("Connect agent…") { context.workspace.connecting = true }
+                    Button("Connect client…") { context.workspace.connecting = true }
                         .buttonStyle(BotButtonStyle(compact: true))
                 }
             }
