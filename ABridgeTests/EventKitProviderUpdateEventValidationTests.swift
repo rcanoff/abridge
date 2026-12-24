@@ -82,4 +82,17 @@ struct EventKitUpdateEventValidationTests {
         #expect(response.errorJson?.contains("invalid_arguments") == true)
         #expect(response.errorJson?.contains("start_date must be an ISO8601 string") == true)
     }
+
+    @Test(arguments: ["end_date", "is_all_day"])
+    @MainActor
+    func invalidUpdatesDoNotApplyOtherFields(_ field: String) {
+        let (provider, store) = providerWithEvent()
+        let response = provider.handle(
+            operation: "update_event",
+            payloadJson: #"{"event_identifier":"evt-evt-val","title":"Changed","\#(field)":null}"#
+        )
+        #expect(response.errorJson?.contains(field) == true)
+        #expect(store.events[0].title == "Original")
+        #expect(store.lastEventSpan == nil)
+    }
 }

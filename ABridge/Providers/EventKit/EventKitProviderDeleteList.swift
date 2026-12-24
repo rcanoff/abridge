@@ -27,6 +27,7 @@ extension EventKitProvider {
                 )
             }
 
+            try review?.inspectListDeletion(calendar, store: store)
             try store.removeCalendar(calendar, commit: true)
 
             let payload = try EventKitSerialization.jsonString(from: [

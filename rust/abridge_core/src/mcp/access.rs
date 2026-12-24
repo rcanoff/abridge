@@ -16,6 +16,7 @@ pub(super) struct Access {
   pub mail: HashMap<&'static str, MailRuntime>,
   inline: Vec<&'static str>,
   can_send_message_files: bool,
+  pub approvals: Option<crate::BotApprovals>,
 }
 
 impl Access {
@@ -62,6 +63,7 @@ impl Access {
       mail,
       inline,
       can_send_message_files: bot.can_send_message_files,
+      approvals: bot.approvals.clone(),
     }
   }
 
@@ -110,8 +112,33 @@ impl Access {
     schema
   }
 
+  pub fn review_policy(&self, tool: &ToolDefinition, arguments: &Value) -> Option<&crate::BotApprovals> {
+    let policy = self.approvals.as_ref()?;
+    if tool.provider == "mail" {
+      // Narrow to the actual accounts after resolving identifiers, defaults and bulk selections.
+      return policy
+        .mail_account_tools
+        .values()
+        .any(|names| names.iter().any(|id| id == tool.name))
+        .then_some(policy);
+    }
+    let asks = |name: &str| policy.tool_names.iter().any(|id| id == name);
+    (asks(tool.name)
+      || arguments.as_object().is_some_and(|fields| {
+        fields
+          .iter()
+          .any(|(key, value)| action_for_field(tool.name, key, Some(value)).is_some_and(asks))
+      }))
+    .then_some(policy)
+  }
+
   fn allows_field(&self, tool: &str, key: &str, value: Option<&Value>) -> bool {
     use tools::*;
+    if let Some(action) = action_for_field(tool, key, value) {
+      return self.inline.contains(&action)
+        || self.listed.contains(&action)
+        || (value.is_none() && action == TOOL_COMPLETE_REMINDER && self.listed.contains(&TOOL_UNCOMPLETE_REMINDER));
+    }
     let required = match (tool, key) {
       (TOOL_MESSAGES_SEND_MESSAGE, "file_paths") => return self.can_send_message_files,
       (TOOL_MESSAGES_LIST_MESSAGES | TOOL_MESSAGES_SEARCH_MESSAGES, "file_available")
@@ -119,25 +146,6 @@ impl Access {
       {
         TOOL_MESSAGES_GET_ATTACHMENT
       }
-      (TOOL_CREATE_REMINDER | TOOL_UPDATE_REMINDER, "alarms") => {
-        return self.inline.contains(&caps::EVENTKIT_REMINDERS_ALARMS);
-      }
-      (TOOL_CREATE_REMINDER | TOOL_UPDATE_REMINDER, "recurrence_rules") => {
-        return self.inline.contains(&caps::EVENTKIT_REMINDERS_RECURRENCE);
-      }
-      (TOOL_CREATE_EVENT | TOOL_UPDATE_EVENT, "alarms") => return self.inline.contains(&caps::EVENTKIT_EVENTS_ALARMS),
-      (TOOL_CREATE_EVENT | TOOL_UPDATE_EVENT, "recurrence_rules") => {
-        return self.inline.contains(&caps::EVENTKIT_EVENTS_RECURRENCE);
-      }
-      (TOOL_UPDATE_REMINDER, "calendar_identifier") => TOOL_MOVE_REMINDER,
-      (TOOL_UPDATE_EVENT, "calendar_identifier") => TOOL_MOVE_EVENT,
-      (TOOL_CREATE_REMINDER | TOOL_UPDATE_REMINDER, "is_completed" | "completion_date") => match value {
-        Some(Value::Bool(false) | Value::Null) => TOOL_UNCOMPLETE_REMINDER,
-        Some(_) => TOOL_COMPLETE_REMINDER,
-        None => {
-          return self.listed.contains(&TOOL_COMPLETE_REMINDER) || self.listed.contains(&TOOL_UNCOMPLETE_REMINDER);
-        }
-      },
       (
         TOOL_MAIL_EXPORT_MESSAGES | TOOL_MAIL_UPDATE_MESSAGES | TOOL_MAIL_MOVE_MESSAGES | TOOL_MAIL_DELETE_MESSAGES,
         "search",
@@ -164,6 +172,24 @@ impl Access {
     }
     self.listed.contains(&required)
   }
+}
+
+/// An edit can invoke an independent action. Deny and Ask must use the same dependency, even for clears.
+fn action_for_field(tool: &str, key: &str, value: Option<&Value>) -> Option<&'static str> {
+  use tools::*;
+  Some(match (tool, key) {
+    (TOOL_CREATE_REMINDER | TOOL_UPDATE_REMINDER, "alarms") => caps::EVENTKIT_REMINDERS_ALARMS,
+    (TOOL_CREATE_REMINDER | TOOL_UPDATE_REMINDER, "recurrence_rules") => caps::EVENTKIT_REMINDERS_RECURRENCE,
+    (TOOL_CREATE_EVENT | TOOL_UPDATE_EVENT, "alarms") => caps::EVENTKIT_EVENTS_ALARMS,
+    (TOOL_CREATE_EVENT | TOOL_UPDATE_EVENT, "recurrence_rules") => caps::EVENTKIT_EVENTS_RECURRENCE,
+    (TOOL_UPDATE_REMINDER, "calendar_identifier") => TOOL_MOVE_REMINDER,
+    (TOOL_UPDATE_EVENT, "calendar_identifier") => TOOL_MOVE_EVENT,
+    (TOOL_CREATE_REMINDER | TOOL_UPDATE_REMINDER, "is_completed" | "completion_date") => match value {
+      Some(Value::Bool(false) | Value::Null) => TOOL_UNCOMPLETE_REMINDER,
+      _ => TOOL_COMPLETE_REMINDER,
+    },
+    _ => return None,
+  })
 }
 
 fn in_scope(bot: &BotAccess, tool: &ToolDefinition) -> bool {

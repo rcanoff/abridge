@@ -16,7 +16,8 @@ extension ContactsProvider {
             let arguments = try parseUpdateGroupArguments(payloadJson)
             let updated = try store.updateGroup(
                 identifier: arguments.groupIdentifier,
-                fields: arguments.fields
+                fields: arguments.fields,
+                review: review
             )
             let payload = try ContactsSerialization.jsonString(
                 from: ContactsSerialization.groupJSONObject(from: updated)

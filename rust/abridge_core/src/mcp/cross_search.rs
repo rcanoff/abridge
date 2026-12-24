@@ -254,7 +254,7 @@ fn search_messages_window(
   let mut note = None;
   let items = collect_window(window, MESSAGES_CANDIDATE_PAGE, |offset, limit| {
     let arguments = json!({ "query": query, "limit": limit, "offset": offset });
-    match crate::messages::call_with_store(path, "search_messages", &arguments, ctx) {
+    match crate::messages::call_at(path, "search_messages", &arguments, ctx, None) {
       Ok(output) => {
         if let Some(text) = output.payload.get("names_note").and_then(Value::as_str) {
           note = Some(text.to_owned());
@@ -311,7 +311,7 @@ fn search_notes_window(path: &Path, query: &str, window: usize) -> Result<Vec<Va
 }
 
 fn search_notes(path: &Path, arguments: &Value) -> Result<Vec<Value>, Value> {
-  match crate::notes::call_with_store(path, "search_notes", arguments) {
+  match crate::notes::call_at(path, "search_notes", arguments, None) {
     Ok(Value::Array(items)) => Ok(items.iter().filter_map(|item| compact("notes", item)).collect()),
     Ok(_) => Err(store_error(
       "notes",

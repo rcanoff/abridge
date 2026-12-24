@@ -27,7 +27,7 @@ impl ProviderBridge for NoProvider {
 }
 
 fn call(mail: &MailRuntime, operation: &str, arguments: Value) -> Value {
-  crate::mail::tools::call(mail, operation, &arguments, &NoProvider, false)
+  crate::mail::tools::call(mail, operation, &arguments, &NoProvider, false, None)
     .unwrap()
     .payload
 }

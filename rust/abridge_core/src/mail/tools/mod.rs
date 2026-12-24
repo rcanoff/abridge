@@ -67,6 +67,7 @@ pub(crate) fn call(
   arguments: &Value,
   provider: &dyn ProviderBridge,
   vision_enabled: bool,
+  review: Option<crate::approval::Review<'_>>,
 ) -> MailResult<ToolOutput> {
   // Narrow the whole bulk call before resolving identifiers, defaults, sender suggestions or sync notes.
   let search = arguments.get("search").is_some();
@@ -89,11 +90,11 @@ pub(crate) fn call(
     "list_threads" => threads::list_threads(runtime, arguments).map(ToolOutput::json),
     "get_thread" => thread::get_thread(runtime, arguments).map(ToolOutput::json),
     "get_message" => message::get_message(runtime, arguments, provider),
-    "export_messages" => export_messages::export_messages(runtime, arguments, provider).map(ToolOutput::json),
+    "export_messages" => export_messages::export_messages(runtime, arguments, provider, review).map(ToolOutput::json),
     "search_messages" => search::search_messages(runtime, arguments).map(ToolOutput::json),
     "get_attachment" => attachment::get_attachment(runtime, arguments, provider, vision_enabled),
     "create_draft" | "delete_draft" | "send_draft" | "send_message" | "update_messages" | "move_messages"
-    | "delete_messages" => write::call(runtime, operation, arguments),
+    | "delete_messages" => write::call(runtime, operation, arguments, review),
     other => Err(MailError::new(
       "unknown_operation",
       format!("mail has no operation {other:?}; call tools/list for the mail tools"),

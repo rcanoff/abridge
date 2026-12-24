@@ -73,7 +73,7 @@ Pin these versions unless a PR explicitly upgrades them.
 | `tokio-rustls` | 0.26.6 | net | TLS streams on Tokio (`ring`, `tls12`) |
 | `rustls-platform-verifier` | 0.7.1 | net | Certificate validation against the system trust store |
 | `rusqlite` | 0.40.2 | store | The encrypted cache (`bundled-sqlcipher`, `cache`) |
-| `sha2` | 0.11.1 | store | Identity hash for a message without a `Message-ID` |
+| `sha2` | 0.11.1 | store, core | Identity hash for a message without a `Message-ID`; bind reviewed content to the approved action |
 | `xattr` | 1.7.0 | store | Time Machine exclusion attribute (macOS targets only) |
 | `tempfile` | 3.27.0 | store, core | Temporary directories in tests (dev-dependency) |
 
@@ -482,7 +482,7 @@ Messages owns its store and performs every send. ABridge reads `~/Library/Messag
 
 ### Files written
 
-- **Sent files.** Messages reads a file only where it has access, so each file is copied to `~/Library/Messages/Attachments/abridge/<new folder>/<file name>` before the script runs. When a file cannot be copied, the copies that call already made are removed and nothing is sent. Once the script runs, Messages reads the copies after it returns, so ABridge leaves them there: nothing removes the copies of a send that reached Messages.
+- **Sent files.** Messages reads a file only where it has access, so each file is copied to `~/Library/Messages/Attachments/abridge/<new folder>/<file name>` before the script runs. ABridge removes the copies if staging fails or the script confirms it refused before dispatch, including when a reviewed group changes. Messages can read files after the script returns, so copies stay if a send started or its outcome is uncertain.
 - **Exports an agent asks for.** `messages_get_attachment` with `format` `original` copies the file to `$TMPDIR/abridge-attachments/<attachment identifier>/<file name>`, the private export directory § Mail security describes: directories 0700, files 0600, entries older than 24 hours removed by the next export.
 - **Image renditions.** A JPEG rendition is written by `/usr/bin/sips` into a scratch directory that is removed when the rendition ends (§ Binary content and renditions).
 

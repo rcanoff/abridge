@@ -253,6 +253,15 @@ async fn stdin_close_cancels_a_stalled_reconnect() {
 
 #[tokio::test(start_paused = true)]
 async fn half_written_request_cannot_cross_connections() {
+  assert_interrupted_write(false).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_write_reports_the_interruption_and_resumes_without_replay() {
+  assert_interrupted_write(true).await;
+}
+
+async fn assert_interrupted_write(stall: bool) {
   let (mut agent, local) = peers();
   let (input, output) = tokio::io::split(local);
   let (mut mac, first) = peers();
@@ -263,6 +272,10 @@ async fn half_written_request_cannot_cross_connections() {
     let request = json!({"method":"tools/call","id":9,"params":{"arguments":{"text":"a".repeat(4096)}}});
     send(&mut agent, request).await;
     mac.read_exact(&mut [0; 8]).await.unwrap();
+    if stall {
+      tokio::time::sleep(DRAIN_LIMIT + Duration::from_secs(1)).await;
+      assert_eq!(mac.write_u8(1).await.unwrap_err().kind(), io::ErrorKind::BrokenPipe);
+    }
     drop(mac);
     let error = receive(&mut agent).await;
     assert_eq!(error["id"], 9);

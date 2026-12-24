@@ -18,6 +18,7 @@ fn server() -> Arc<ServerHandle> {
         calendar_ids: None,
         mail_account_tools: Default::default(),
         can_send_message_files: false,
+        approvals: None,
       })
       .collect(),
     app_version: "test".into(),

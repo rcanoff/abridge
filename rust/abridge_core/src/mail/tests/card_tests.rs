@@ -83,7 +83,7 @@ fn env(bodies: bool) -> Env {
 
 impl Env {
   fn call(&self, operation: &str, arguments: Value) -> Value {
-    crate::mail::tools::call(&self.mail, operation, &arguments, &NoProvider, false)
+    crate::mail::tools::call(&self.mail, operation, &arguments, &NoProvider, false, None)
       .unwrap()
       .payload
   }
@@ -210,6 +210,7 @@ fn threads_filter_by_date_and_size() {
     &json!({ "after": "2026-11-12T08:00:00" }),
     &NoProvider,
     false,
+    None,
   )
   .unwrap_err();
   assert_eq!(refused.code, "invalid_arguments");

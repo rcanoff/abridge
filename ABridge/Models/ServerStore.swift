@@ -14,13 +14,23 @@ final class ServerStore {
     let host = "127.0.0.1"
 
     private let serverService: any ServerServing
+    let approvals: ActionApprovalCenter
     @ObservationIgnored private var desired: ServerLaunchRequest?
     @ObservationIgnored private var worker: Task<Void, Never>?
     @ObservationIgnored private var hasHandle = false
     @ObservationIgnored weak var tunnels: OpenAITunnelStore?
 
-    init(serverService: any ServerServing = ServerService()) {
-        self.serverService = serverService
+    init(serverService: (any ServerServing)? = nil,
+         mailCredentials: any MailCredentialStoring = MailKeychainCredentialStore())
+    {
+        let approvals = ActionApprovalCenter()
+        self.approvals = approvals
+        self.serverService = serverService ?? ServerService(mailCredentials: mailCredentials, approvals: approvals)
+    }
+
+    func isServing(_ access: BotAccess, accounts: [MailAccount], remote: RemoteAccess?) -> Bool {
+        guard let desired, runState == .running, !isStarting, activePort == desired.port else { return false }
+        return desired.bots.contains(access) && desired.accounts == accounts && desired.remote == remote
     }
 
     func refreshStatus() async {
@@ -36,6 +46,7 @@ final class ServerStore {
             lastError = nil
         }
         if state != .running {
+            approvals.cancelAll()
             tunnels?.stopAll()
             activePort = nil
             clients = []
@@ -67,6 +78,7 @@ final class ServerStore {
     /// Only the worker touches the handle. While a call is suspended, a newer request replaces
     /// its target, including a stop. A stale completion is never published as a usable endpoint.
     private func apply(_ launch: ServerLaunchRequest?) async {
+        approvals.cancelAll()
         tunnels?.stopAll()
         desired = launch
         generation += 1

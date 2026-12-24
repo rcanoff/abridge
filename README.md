@@ -53,6 +53,10 @@ Both options install the same signed and notarized app. Manage automatic updates
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
 5. Reconnect your agent, then choose **Continue** to check for a new connection using that bot’s token. Open the bot’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
 
+For actions such as sending a message, editing a contact or deleting an event, choose **Deny**, **Ask** or **Allow**. **Ask** shows the bot, action and request details on the Mac running ABridge, even for a remote bot. Choose **Approve Once** for that request only or **Deny**. Closing the window, disconnecting or waiting a minute cancels a pending request. If the target or your permissions change, review a new request instead. The bot cannot approve its own request.
+
+**Ask** can review one event occurrence at a time. ABridge refuses requests that also change future occurrences because macOS can’t verify the entire series. Deleting a whole calendar offers **Deny** or **Allow** only. To review deletions individually, deny calendar deletion and set **Delete events** to **Ask**.
+
 Upgrading? ABridge keeps your previous key and access in **Default**. Clients sharing that key still share the same bot. For separate access, create one bot per client and update its connection. **Duplicate** copies permissions but generates a different token. Renaming a bot keeps its token. **Regenerate** replaces its token and forgets its paired devices. **Revoke access** forgets those devices and disables the bot until you issue a new token.
 
 To permanently remove a bot and its permissions, select it and choose **Bot actions (…) → Delete bot…**. Once you confirm, clients using its token lose access immediately. Other bots keep their permissions and tokens.
@@ -131,6 +135,7 @@ Remote Access uses [tailcat-rust](https://crates.io/crates/tailcat-rust) and the
 - **Grok Bot.** Your account’s cloud computer stores the paired device key. The Mac’s HTTP bearer token stays on the Mac. Authorized requests and their results are handled by Grok and may include personal data. [Grok’s shared computer](https://docs.grok.com/grok-bot/computer-and-apps) is not a security boundary between Bots. ABridge does not operate a service that receives your tool traffic.
 - **macOS Access** authorizes ABridge on this Mac, not individual bots. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
 - **Your choice of tools.** A bot’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every bot.
+- **Ask** doesn’t override macOS Access or share additional data. **Allow** skips the Mac prompt; **Deny** blocks the action. Existing permissions keep their behavior until you change them. Request previews stay out of notifications and activity logs. If a preview is too large to show in full, ask the bot to narrow the request.
 - **Notes and Messages.** Enable **Experimental features** in **macOS Access** to show these apps in bot permissions, presets, and Test access. Choose only the data folder for each app you want to use. **Allowed → Forget Folder** stops ABridge from using that folder until you choose it again, even if macOS still allows access. If you previously granted Full Disk Access, remove it in System Settings → Privacy & Security, quit and reopen ABridge, then choose the folders. Editing notes or sending messages also requires Automation for the respective app. Turning off Experimental features hides both apps and their macOS permissions and pauses access without erasing your choices.
 - **Email.** [Connect an account](#mail) directly over IMAP and SMTP without giving ABridge access to Apple Mail. The local cache is encrypted. Adding an account gives no bot access.
 
@@ -220,6 +225,8 @@ Open **Settings → Mail Accounts → Add account…** and choose **iCloud**, **
 While **Mail Accounts** is open, each account’s sync status, message counts and last sync time update automatically. Agents can search the text of a message once its body is cached. **Body search incomplete** means some bodies aren’t cached yet, so a search of message text can miss matches.
 
 Under **Access by bot**, select a bot to open **Permissions → Mail**. Choose **No access**, **Read-only**, **Full access**, or **Custom** for each account. For example, grant one bot search on Work and leave Personal private. Adding another account later won’t share it with that bot.
+
+Under **Custom**, set **Ask** separately for each action and account. A batch that includes an account requiring approval shows all affected accounts in one request. A dry run changes nothing and needs no approval.
 
 <details>
 <summary>Sender names, aliases, and account passwords</summary>

@@ -30,6 +30,7 @@ extension EventKitProvider {
 
             let hadRecurrenceRules = !(reminder.recurrenceRules ?? []).isEmpty
 
+            try review?.inspect(reminder: reminder)
             // EventKit: setting isCompleted adjusts completionDate; do not invent completionDate.
             reminder.isCompleted = isCompleted
             try store.saveReminder(reminder, commit: true)

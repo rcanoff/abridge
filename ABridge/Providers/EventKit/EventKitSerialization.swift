@@ -126,7 +126,7 @@ enum EventKitSerialization {
         ]
     }
 
-    private static func sourceJSONObject(from source: EKSource) -> [String: Any] {
+    static func sourceJSONObject(from source: EKSource) -> [String: Any] {
         [
             "source_identifier": source.sourceIdentifier,
             "title": jsonValue(source.title),

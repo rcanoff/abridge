@@ -5,7 +5,9 @@ use std::sync::Arc;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, DuplexStream, ReadHalf, WriteHalf};
 
 use super::FakeServer;
-use super::render::{fetch_response, flags_text, in_set, number_after, quoted, select_lines, set_text};
+use super::render::{
+  fetch_response, flags_text, in_set, labels_response, number_after, quoted, select_lines, set_text,
+};
 
 pub(super) struct Conn {
   pub(super) server: Arc<FakeServer>,
@@ -338,10 +340,40 @@ impl Conn {
     format!("{line}\r\n{tag} OK Search completed\r\n").into_bytes()
   }
 
+  /// Gmail's `UID FETCH <set> (UID X-GM-LABELS)`; `None` when the server is not in Gmail mode.
+  fn fetch_labels(&self, tag: &str, set: &str) -> Option<Vec<u8>> {
+    let state = self.server.state();
+    if !state.gmail {
+      return None;
+    }
+    let selected = self.selected.as_deref();
+    let mut out = String::new();
+    if let Some(mailbox) = state.mailboxes.iter().find(|m| Some(m.name.as_str()) == selected) {
+      for (index, message) in mailbox.messages.iter().enumerate() {
+        if in_set(set, message.uid) {
+          let labels = state
+            .mailboxes
+            .iter()
+            .filter(|m| m.name != super::gmail::ALL_MAIL)
+            .filter(|m| m.messages.iter().any(|copy| copy.gm_msgid == message.gm_msgid))
+            .map(|m| m.name.as_str());
+          out.push_str(&labels_response(index + 1, message.uid, labels));
+        }
+      }
+    }
+    out.push_str(&format!("{tag} OK Fetch completed\r\n"));
+    Some(out.into_bytes())
+  }
+
   fn fetch(&self, tag: &str, command: &str, condstore: bool) -> Vec<u8> {
     let mut parts = command.splitn(4, ' ');
     let set = parts.nth(2).unwrap_or_default().to_owned();
     let items = parts.next().unwrap_or_default().to_owned();
+    if items.eq_ignore_ascii_case("(UID X-GM-LABELS)")
+      && let Some(reply) = self.fetch_labels(tag, &set)
+    {
+      return reply;
+    }
     let since = number_after(&items, "CHANGEDSINCE");
     let vanished_wanted = self.qresync_enabled && items.to_ascii_uppercase().contains(" VANISHED)");
     let mut out = Vec::new();

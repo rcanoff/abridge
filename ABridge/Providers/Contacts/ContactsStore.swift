@@ -63,12 +63,13 @@ protocol ContactsStoreing {
         phoneNumber: String?,
         containerIdentifier: String?
     ) throws -> [CNContact]
-    func createContact(in containerIdentifier: String, contact: CNMutableContact) throws -> CNContact
-    func createGroup(in containerIdentifier: String, name: String) throws -> CNGroup
-    func updateGroup(identifier: String, fields: [String: Any]) throws -> CNGroup
-    func updateContact(identifier: String, fields: [String: Any]) throws -> CNContact
-    func deleteContact(identifier: String) throws
-    func linkContacts(fromIdentifier: String, toIdentifier: String) throws -> CNContact
-    func unlinkContact(identifier: String) throws -> CNContact
-    func deleteGroup(identifier: String) throws
+    func createContact(in containerIdentifier: String, contact: CNMutableContact, review: NativeActionReview?) throws
+        -> CNContact
+    func createGroup(in containerIdentifier: String, name: String, review: NativeActionReview?) throws -> CNGroup
+    func updateGroup(identifier: String, fields: [String: Any], review: NativeActionReview?) throws -> CNGroup
+    func updateContact(identifier: String, fields: [String: Any], review: NativeActionReview?) throws -> CNContact
+    func deleteContact(identifier: String, review: NativeActionReview?) throws
+    func linkContacts(fromIdentifier: String, toIdentifier: String, review: NativeActionReview?) throws -> CNContact
+    func unlinkContact(identifier: String, review: NativeActionReview?) throws -> CNContact
+    func deleteGroup(identifier: String, review: NativeActionReview?) throws
 }

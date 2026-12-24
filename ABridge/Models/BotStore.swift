@@ -104,8 +104,10 @@ final class BotStore {
             guard profile.mailTools[identifier] != nil else { continue }
             var tools = profile.mailTools
             tools[identifier] = nil
-            let enabled = profile.grant(for: .mail).enabled
-            updated[index].permissions[key] = tools.isEmpty ? nil : .mail(tools, enabled: enabled)
+            let grant = profile.grant(for: .mail)
+            updated[index].permissions[key] = tools.isEmpty ? nil : .mail(
+                tools, enabled: grant.enabled, asking: grant.mailAccountAsk ?? [:]
+            )
             changed = true
         }
         if changed { try replace(updated) }

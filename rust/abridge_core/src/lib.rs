@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 mod agent_shape;
+mod approval;
 mod arg_validation;
 mod attachment;
 mod auth;
@@ -28,14 +29,17 @@ mod tunnel;
 mod typed_args;
 mod usage_audit;
 
-pub use config::{BotAccess, ProviderConfig, ProviderRequest, ProviderResponse, ServerConfig, validate_config};
+pub use approval::ActionApproval;
+pub use config::{
+  BotAccess, BotApprovals, ProviderConfig, ProviderRequest, ProviderResponse, ServerConfig, validate_config,
+};
 pub use diagnostics::{ProviderStatus, ServerStatus};
 pub use error::CoreError;
 pub use mail::{
   MailAccountConfig, MailAccountState, MailAccountStatus, MailAccountVerification, MailSecret, MailSmtpSecurity,
   delete_mail_account_data, verify_mail_account,
 };
-pub use providers::ProviderBridge;
+pub use providers::{ApprovalBridge, ProviderBridge};
 pub use remote::{RemoteHost, RemotePairing, RemotePairingStatus, RemotePeer, RemoteSecret, RemoteStatus};
 pub use server::ServerHandle;
 pub use tools::{BotToolDefinition, list_bot_tools};
@@ -49,7 +53,16 @@ pub fn init_logging() {
 
 #[uniffi::export]
 pub fn create_server(config: ServerConfig, provider: Box<dyn ProviderBridge>) -> Result<Arc<ServerHandle>, CoreError> {
-  server::create_server(config, provider)
+  server::create_server(config, provider, None)
+}
+
+#[uniffi::export]
+pub fn create_server_with_approvals(
+  config: ServerConfig,
+  provider: Box<dyn ProviderBridge>,
+  owner: Box<dyn ApprovalBridge>,
+) -> Result<Arc<ServerHandle>, CoreError> {
+  server::create_server(config, provider, Some(Arc::from(owner)))
 }
 
 #[uniffi::export]

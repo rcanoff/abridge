@@ -27,8 +27,10 @@ enum LiveContactsEnvironment {
 @MainActor
 final class ContactsProvider {
     let store: any ContactsStoreing
+    let review: NativeActionReview?
 
-    init(store: any ContactsStoreing = LiveContactsStore()) {
+    init(store: any ContactsStoreing = LiveContactsStore(), review: NativeActionReview? = nil) {
+        self.review = review
         self.store = store
     }
 

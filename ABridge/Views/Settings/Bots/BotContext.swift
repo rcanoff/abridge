@@ -57,7 +57,7 @@ struct BotContext {
         var updated = bot
         // An unchecked app is cleared; an app hidden by experimental consent is untouched.
         for app in visibleApps {
-            updated.permissions[app.rawValue] = permissions[app.rawValue]
+            updated.permissions[app.rawValue] = permissions[app.rawValue]?.preservingAsk(from: bot.grant(for: app))
         }
         return updated
     }

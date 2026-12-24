@@ -17,7 +17,7 @@ extension ContactsProvider {
             }
 
             let deletedIdentifier = contact.identifier
-            try store.deleteContact(identifier: deletedIdentifier)
+            try store.deleteContact(identifier: deletedIdentifier, review: review)
 
             let payload = try ContactsSerialization.jsonString(from: [
                 "contact_identifier": deletedIdentifier,

@@ -11,7 +11,7 @@ struct ProductionABridgeAppStoreMaker: ABridgeAppStoreMaking {
     func makeStores() -> ABridgeAppBootstrap.Stores {
         let appSettings = AppSettings()
         let mailCredentials = MailKeychainCredentialStore()
-        let serverStore = ServerStore(serverService: ServerService(mailCredentials: mailCredentials))
+        let serverStore = ServerStore(mailCredentials: mailCredentials)
         let calendars = LiveEventKitEnvironment.calendarSharingStore
         let bots = loadCredentials ? BotStore(
             settings: appSettings,

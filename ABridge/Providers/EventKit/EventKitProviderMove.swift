@@ -29,6 +29,7 @@ extension EventKitProvider {
                 )
             }
 
+            try review?.inspect(reminder: reminder, destination: calendar)
             reminder.calendar = calendar
             try store.saveReminder(reminder, commit: true)
 

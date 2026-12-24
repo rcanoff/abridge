@@ -10,7 +10,9 @@
 //! - `compose`: [`MailAccount::save_draft`], [`MailAccount::delete_draft`]; `send`: [`MailAccount::send_message`],
 //!   [`MailAccount::send_draft`]; `filing`: storing written messages in Drafts/Sent and the cache.
 
+pub(crate) mod approval;
 pub(crate) mod compose;
+pub(crate) mod draft_review;
 mod filing;
 pub(crate) mod locate;
 mod moves;

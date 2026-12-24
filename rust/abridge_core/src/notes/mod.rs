@@ -1,5 +1,6 @@
 //! Apple Notes provider. Reads the local store; writes go through Notes JXA.
 
+mod approval;
 mod attachment_file;
 mod attributes;
 mod columns;
@@ -34,8 +35,12 @@ use crate::tool_output::ToolOutput;
 pub use error::NotesError;
 pub(crate) use resolve::{ACCOUNT_ONLY_WITH_PATH, CREATE_FOLDER_PARENT, FOLDER_EXACTLY_ONE, NOTE_EXACTLY_ONE};
 
-pub fn call(operation: &str, arguments: &Value) -> Result<ToolOutput, NotesError> {
-  call_output(&default_store_path(), operation, arguments)
+pub(crate) fn call(
+  operation: &str,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<ToolOutput, NotesError> {
+  call_at(&default_store_path(), operation, arguments, review).map(ToolOutput::json)
 }
 
 /// `notes_get_attachment` with the Vision provider. Other notes tools stay on `call`.
@@ -47,6 +52,7 @@ pub fn get_attachment(
   attachment_file::get_attachment(&default_store_path(), arguments, Some(provider), vision_enabled)
 }
 
+#[cfg(test)]
 pub(crate) fn call_output(path: &Path, operation: &str, arguments: &Value) -> Result<ToolOutput, NotesError> {
   if operation == "get_attachment" {
     return attachment_file::get_attachment(path, arguments, None, false);
@@ -54,18 +60,28 @@ pub(crate) fn call_output(path: &Path, operation: &str, arguments: &Value) -> Re
   call_with_store(path, operation, arguments).map(ToolOutput::json)
 }
 
+#[cfg(test)]
 pub fn call_with_store(path: &Path, operation: &str, arguments: &Value) -> Result<Value, NotesError> {
+  call_at(path, operation, arguments, None)
+}
+
+pub(crate) fn call_at(
+  path: &Path,
+  operation: &str,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, NotesError> {
   match operation {
     "list_folders" => query::list_folders(path, arguments),
     "list_notes" => query::list_notes(path, arguments),
     "get_note" => query::get_note(path, arguments),
     "search_notes" => search::search_notes(path, arguments),
-    "create_note" => write::create_note(path, arguments),
-    "update_note" => write::update_note(path, arguments),
-    "move_note" => write::move_note(path, arguments),
-    "delete_note" => write::delete_note(path, arguments),
-    "create_folder" => write_folder::create_folder(path, arguments),
-    "delete_folder" => write_folder::delete_folder(path, arguments),
+    "create_note" => write::create_note(path, arguments, review),
+    "update_note" => write::update_note(path, arguments, review),
+    "move_note" => write::move_note(path, arguments, review),
+    "delete_note" => write::delete_note(path, arguments, review),
+    "create_folder" => write_folder::create_folder(path, arguments, review),
+    "delete_folder" => write_folder::delete_folder(path, arguments, review),
     _ => Err(NotesError::new(
       "notes_error",
       format!("unknown notes operation: {operation}"),

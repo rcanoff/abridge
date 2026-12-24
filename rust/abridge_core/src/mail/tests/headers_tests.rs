@@ -38,7 +38,7 @@ fn headers_are_fetched_on_demand_without_marking_read() {
   let mail = MailRuntime::without_sync(vec![h.account.clone()]);
   let row = h.row(MailboxRole::Inbox, 1).unwrap();
   let call = |arguments: Value| {
-    crate::mail::tools::call(&mail, "get_message", &arguments, &NoProvider, false).map(|output| output.payload)
+    crate::mail::tools::call(&mail, "get_message", &arguments, &NoProvider, false, None).map(|output| output.payload)
   };
   let answer = call(json!({ "message_identifier": format!("acct0001.m{row}"), "format": "headers" })).unwrap();
 

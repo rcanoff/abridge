@@ -1,10 +1,6 @@
-//! Fixed Messages JXA for sending. User input arrives only as JSON on stdin:
-//! `{chat_guid?, to?, service, text?, files: [absolute paths]}`. It answers one JSON line on stdout:
-//! `{"ok": true, "sent": n}`, or `{"ok": false, "phase", "number", "sent"}` where `phase` is `not_started` (no send
-//! was attempted) or `dispatch_started` (a send was handed to Messages and its outcome is unknown), and `sent` counts
-//! the sends Messages accepted before the error.
-
-pub(crate) const SEND_SCRIPT: &str = r#"function run(argv) {
+// Fixed Messages JXA. Requests arrive as JSON on stdin. A not_started refusal means no dispatch;
+// once dispatch_started, an unconfirmed part may already be with Messages. Never retry it here.
+function run(argv) {
   var phase = 'not_started';
   var sent = 0;
   try {
@@ -40,12 +36,23 @@ pub(crate) const SEND_SCRIPT: &str = r#"function run(argv) {
       // Messages can resolve a handle directly even when enumerating participants fails.
       target = account.participants.byName(request.to);
     }
+    // The local chat snapshot can predate staging. Confirm the live audience before each part.
+    function checkAudience() {
+      if (!request.expected_handles) return;
+      var people = request.chat_guid ? target.participants() : [target];
+      var actual = people.map(function(person) { return person.handle(); }).sort();
+      if (JSON.stringify(actual) !== JSON.stringify(request.expected_handles.sort())) {
+        throw new Error('target_changed');
+      }
+    }
     if (request.text) {
+      checkAudience();
       phase = 'dispatch_started';
       app.send(request.text, {to: target});
       sent++;
     }
     for (var j = 0; j < request.files.length; j++) {
+      checkAudience();
       phase = 'dispatch_started';
       app.send(Path(request.files[j]), {to: target});
       sent++;
@@ -53,7 +60,8 @@ pub(crate) const SEND_SCRIPT: &str = r#"function run(argv) {
     return JSON.stringify({ok: true, sent: sent});
   } catch (error) {
     var number = (error && typeof error.errorNumber === 'number') ? error.errorNumber : 0;
-    return JSON.stringify({ok: false, phase: phase, number: number, sent: sent});
+    var reason = error && error.message === 'target_changed' ? 'target_changed' : undefined;
+    return JSON.stringify({ok: false, phase: phase, number: number, sent: sent, reason: reason});
   }
 }
 
@@ -69,4 +77,3 @@ function readRequest() {
   }
   return text.js;
 }
-"#;

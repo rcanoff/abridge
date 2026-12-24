@@ -9,7 +9,9 @@ extension EventKitProvider {
     }
 
     func moveEvent(_ event: EKEvent, toCalendar identifier: String) throws {
-        guard let calendar = store.eventCalendars().first(where: { $0.calendarIdentifier == identifier }) else {
+        let destination = review == nil ? store.eventCalendars().first(where: { $0.calendarIdentifier == identifier })
+            : review?.eventDestination
+        guard let calendar = destination, calendar.calendarIdentifier == identifier else {
             throw EventKitProviderError.invalidArguments("Unknown calendar_identifier: \(identifier)")
         }
         event.calendar = calendar

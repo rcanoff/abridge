@@ -138,7 +138,7 @@ impl<'a> Run<'a> {
       let ids: Vec<i64> = items[start..end].iter().map(|item| item.detail.id).collect();
       raws.extend(
         account
-          .fetch_raw_many(&ids, MAX_EXPORT_BYTES)
+          .fetch_raw_many(&ids, MAX_EXPORT_BYTES, Some(&items[start..end]))
           .into_iter()
           .map(|(_, raw)| raw),
       );

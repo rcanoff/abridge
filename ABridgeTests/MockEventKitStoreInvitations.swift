@@ -18,6 +18,7 @@ extension MockEventKitStore {
     }
 
     func acceptEventInvitation(_ event: EKEvent) throws {
+        invitationAttempts += 1
         guard canRespondToInvitation(for: event),
               let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event)
         else {
@@ -28,6 +29,7 @@ extension MockEventKitStore {
     }
 
     func declineEventInvitation(_ event: EKEvent) throws {
+        invitationAttempts += 1
         guard canRespondToInvitation(for: event),
               let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event)
         else {
@@ -38,6 +40,7 @@ extension MockEventKitStore {
     }
 
     func tentativeEventInvitation(_ event: EKEvent) throws {
+        invitationAttempts += 1
         guard canRespondToInvitation(for: event),
               let currentUser = EventKitMockParticipantSupport.currentUserAttendee(on: event)
         else {

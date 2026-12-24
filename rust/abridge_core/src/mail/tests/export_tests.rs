@@ -38,7 +38,7 @@ fn export_fetch_batches_and_reports_each_message() {
   let before = h.server.commands_matching("BODY.PEEK[]");
   let results = h
     .account
-    .fetch_raw_many(&[rows[2], rows[1], rows[0], 999_999], 1024 * 1024);
+    .fetch_raw_many(&[rows[2], rows[1], rows[0], 999_999], 1024 * 1024, None);
   assert_eq!(
     h.server.commands_matching("BODY.PEEK[]") - before,
     1,
@@ -52,7 +52,7 @@ fn export_fetch_batches_and_reports_each_message() {
   assert_eq!(results[1].1.as_ref().unwrap_err().code, "message_not_on_server");
   assert!(results[2].1.is_ok());
   assert_eq!(results[3].1.as_ref().unwrap_err().code, "message_not_found");
-  let small = h.account.fetch_raw_many(&[rows[0]], 10);
+  let small = h.account.fetch_raw_many(&[rows[0]], 10, None);
   assert_eq!(small[0].1.as_ref().unwrap_err().code, "message_too_large");
 }
 
@@ -319,6 +319,7 @@ fn export_run_stops_at_the_size_cap_and_keeps_what_it_wrote() {
     &format!("Capped {}", std::process::id()),
     std::iter::once(h.account.identifier()),
     options.include_attachments,
+    None,
   )
   .unwrap();
   let mut run = Run::new(&destination, &options, &NoBridge, items.len());

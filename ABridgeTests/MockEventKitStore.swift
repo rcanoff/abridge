@@ -18,12 +18,14 @@ final class MockEventKitStore: EventKitStoreing {
     }
 
     var authorizationStatus: EKAuthorizationStatus = .fullAccess
+    var onReminderFetch: (() -> Void)?
     var eventAuthorizationStatusValue: EKAuthorizationStatus = .fullAccess
     var calendars: [EKCalendar] = []
     var eventCalendarsList: [EKCalendar] = []
     var events: [EKEvent] = []
     var reminders: [EKReminder] = []
     var invitationRespondableEventIDs: Set<String> = []
+    var invitationAttempts = 0
     var acceptedInvitationEventIDs: Set<String> = []
     var declinedInvitationEventIDs: Set<String> = []
     var tentativeInvitationEventIDs: Set<String> = []
@@ -136,7 +138,8 @@ final class MockEventKitStore: EventKitStoreing {
     }
 
     func fetchReminder(withIdentifier id: String) throws -> EKReminder? {
-        reminders.first { $0.calendarItemIdentifier == id }
+        onReminderFetch?()
+        return reminders.first { $0.calendarItemIdentifier == id }
     }
 
     func makeReminder() -> EKReminder {

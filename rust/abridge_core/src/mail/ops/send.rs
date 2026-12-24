@@ -4,11 +4,13 @@
 use std::sync::Arc;
 
 use abridge_mail_content::{self as content, Limits};
-use abridge_mail_net::imap::Flag;
-use abridge_mail_net::{MailNetError, SendReceipt};
+use abridge_mail_net::SendReceipt;
 use abridge_mail_store::{DraftClaim, Envelope, MailboxRole};
 
-use super::compose::{SavedMessage, require_live_uid, select_draft};
+use super::approval::Destination;
+use super::compose::{SavedMessage, select_draft};
+use super::draft_review::{DraftReview, fetch_draft};
+use super::filing::Filing;
 use super::locate::draft_location;
 use super::session;
 use crate::mail::account::MailAccount;
@@ -39,16 +41,27 @@ pub(crate) struct SendOutcome {
 }
 impl MailAccount {
   /// Submits a composed message (`Purpose::Send` bytes) to `recipients`, then files the copy in Sent.
-  pub(crate) fn send_message(self: &Arc<Self>, message: &[u8], recipients: &[String]) -> MailResult<SendOutcome> {
+  pub(crate) fn send_message(
+    self: &Arc<Self>,
+    message: &[u8],
+    recipients: &[String],
+    sent: Option<&Destination>,
+  ) -> MailResult<SendOutcome> {
     self.require_send()?;
     let receipt = self.submit(&self.settings.address, recipients, message)?;
-    Ok(self.file_submission(receipt, message))
+    Ok(self.file_submission(receipt, message, sent))
   }
 
   /// Sends a saved draft exactly as saved (Bcc removed from the headers), files it in Sent, and removes it from
   /// Drafts.
-  pub(crate) fn send_draft(self: &Arc<Self>, message_id: i64) -> MailResult<(SendOutcome, Envelope)> {
+  pub(crate) fn send_draft(
+    self: &Arc<Self>,
+    message_id: i64,
+    review: Option<crate::approval::Review<'_>>,
+  ) -> MailResult<(SendOutcome, Envelope)> {
     self.require_send()?;
+    let approval = DraftReview::request(self, message_id, true, review)?;
+    let sent = approval.as_ref().and_then(|a| a.sent.as_ref());
     let _draft = self.guard_message(message_id)?;
     let detail = self.message_detail(message_id)?;
     let location = draft_location(&detail)?;
@@ -56,15 +69,14 @@ impl MailAccount {
     let raw = self.block_on(async {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
-      select_draft(session, location).await?;
-      let raw = session
-        .fetch_full(location.uid, limits.max_outgoing_bytes)
-        .await
-        .map_err(|error| match error {
-          MailNetError::MessageNotFound { .. } => MailError::not_on_server(),
-          other => MailError::net(&other),
-        })?;
-      require_live_uid(session, location.uid).await?;
+      let raw = fetch_draft(session, location).await?;
+      if let Some(approval) = &approval {
+        approval.check(self, location, &raw)?;
+        approval.check_removal(self, session).await?;
+        if let Some(sent) = sent {
+          sent.check_live(session).await?;
+        }
+      }
       Ok(raw)
     })?;
     let sendable = content::prepare_draft_for_sending(&raw, &limits).map_err(|error| MailError::content(&error))?;
@@ -85,6 +97,39 @@ impl MailAccount {
       .write(|store| store.claim_draft(message_id, location, &raw))
       .map_err(|error| error.to_mail())?;
     drop(raw);
+    let from = envelope
+      .from
+      .first()
+      .map_or(self.address(), |from| from.address.as_str());
+    let submitted = self.submit_reserved(claim, || {
+      if let Some(approval) = &approval {
+        approval.commit()?;
+      }
+      self.submit(from, &sendable.recipients, &sendable.bytes)
+    })?;
+    let mut outcome = self.file_submission(submitted, &sendable.bytes, sent);
+    outcome.draft_removed = Some(self.after_submission(async {
+      let mut guard = self.connected_session().await?;
+      let session = session(&mut guard)?;
+      if let Some(approval) = &approval {
+        let current = fetch_draft(session, location).await?;
+        approval.check(self, location, &current)?;
+      } else {
+        select_draft(session, location).await?;
+      }
+      self
+        .remove_draft(session, location.mailbox_id, location.uid, approval.as_ref())
+        .await
+    }));
+    Ok((outcome, envelope))
+  }
+
+  /// A cancellation while reserving the draft is a known non-send, like an explicit SMTP refusal.
+  pub(in crate::mail) fn submit_reserved(
+    &self,
+    claim: DraftClaim,
+    submit: impl FnOnce() -> MailResult<SendReceipt>,
+  ) -> MailResult<SendReceipt> {
     let (key, previous) = match claim {
       DraftClaim::Reserved { key, previous } => (key, previous),
       DraftClaim::Changed => return Err(draft_changed()),
@@ -96,11 +141,7 @@ impl MailAccount {
       }
       DraftClaim::Unconfirmed => return Err(unconfirmed()),
     };
-    let from = envelope
-      .from
-      .first()
-      .map_or(self.address(), |from| from.address.as_str());
-    let submitted = self.submit(from, &sendable.recipients, &sendable.bytes);
+    let submitted = submit();
     // A failed state update leaves the durable 'unconfirmed' reservation in place, never an invitation to retry.
     let recorded = match &submitted {
       Ok(_) => self.cache.write(|store| store.set_sync_value(&key, "sent")),
@@ -113,14 +154,7 @@ impl MailAccount {
     if let Err(error) = recorded {
       tracing::warn!(code = error.to_mail().code, "could not update draft submission status");
     }
-    let mut outcome = self.file_submission(submitted?, &sendable.bytes);
-    outcome.draft_removed = Some(self.after_submission(async {
-      let mut guard = self.connected_session().await?;
-      let session = session(&mut guard)?;
-      select_draft(session, location).await?;
-      self.remove_draft(session, location.mailbox_id, location.uid).await
-    }));
-    Ok((outcome, envelope))
+    submitted
   }
 
   fn submit(&self, from: &str, recipients: &[String], message: &[u8]) -> MailResult<SendReceipt> {
@@ -139,9 +173,9 @@ impl MailAccount {
     }
   }
 
-  fn file_submission(&self, receipt: SendReceipt, message: &[u8]) -> SendOutcome {
+  fn file_submission(&self, receipt: SendReceipt, message: &[u8], sent: Option<&Destination>) -> SendOutcome {
     let sent_copy = self
-      .after_submission(async { Ok(self.file_sent(message).await) })
+      .after_submission(async { Ok(self.file_sent(message, sent).await) })
       .unwrap_or_else(Filed::Failed);
     SendOutcome {
       accepted: receipt.accepted,
@@ -160,15 +194,24 @@ impl MailAccount {
     })
   }
 
-  async fn file_sent(&self, message: &[u8]) -> Filed {
+  async fn file_sent(&self, message: &[u8], expected: Option<&Destination>) -> Filed {
     if self.is_gmail() {
-      return self.gmail_sent_copy(message).await;
+      return self.gmail_sent_copy(message, expected).await;
     }
     let filed = async {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
-      let sent = self.role_mailbox(session, MailboxRole::Sent).await?;
-      self.file_message(session, &sent, message, &[Flag::Seen], true).await
+      let sent = self.role_mailbox(session, MailboxRole::Sent, expected, None).await?;
+      self
+        .file_message(
+          session,
+          &sent,
+          message,
+          Filing::Sent {
+            reviewed: expected.is_some(),
+          },
+        )
+        .await
     }
     .await;
     match filed {
@@ -176,14 +219,17 @@ impl MailAccount {
       Ok((saved, false)) => Filed::Appended(saved),
       Err(error) => {
         tracing::warn!(code = error.code, "message sent but its copy was not filed in Sent");
-        Filed::Failed(error)
+        Filed::Failed(MailError::new(
+          error.code,
+          "the message was sent, but its Sent copy could not be confirmed. Check Sent; do not resend",
+        ))
       }
     }
   }
 
   /// Gmail files the Sent copy itself: never append one. Waits up to [`GMAIL_SENT_WAIT`] for it to appear (by
   /// Message-ID) so the answer can name it; reports `ByServer` either way.
-  async fn gmail_sent_copy(&self, message: &[u8]) -> Filed {
+  async fn gmail_sent_copy(&self, message: &[u8], expected: Option<&Destination>) -> Filed {
     let limits = Limits::default();
     let message_id = content::parse_headers(message, &limits)
       .ok()
@@ -191,7 +237,7 @@ impl MailAccount {
     let found = async {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
-      let sent = self.role_mailbox(session, MailboxRole::Sent).await?;
+      let sent = self.role_mailbox(session, MailboxRole::Sent, expected, None).await?;
       let unnamed = SavedMessage {
         message_id: None,
         mailbox_path: sent.path.clone(),
@@ -202,18 +248,30 @@ impl MailAccount {
       };
       let deadline = tokio::time::Instant::now() + GMAIL_SENT_WAIT;
       loop {
-        session
+        let selected = session
           .select(&sent.path, None)
           .await
           .map_err(|error| MailError::net(&error))?;
-        let present = !session
+        if expected.is_some() && Some(selected.uidvalidity) != sent.uidvalidity {
+          return Err(crate::approval::Refusal::Changed.into());
+        }
+        let present = session
           .find_by_message_id(&message_id)
           .await
           .map_err(|error| MailError::net(&error))?
-          .is_empty();
-        if present {
+          .iter()
+          .max();
+        if let Some(uid) = present {
           return self
-            .file_message(session, &sent, message, &[Flag::Seen], true)
+            .file_message(
+              session,
+              &sent,
+              message,
+              Filing::Gmail {
+                uid,
+                reviewed: expected.is_some(),
+              },
+            )
             .await
             .map(|(saved, _)| saved);
         }
@@ -226,6 +284,10 @@ impl MailAccount {
     .await;
     match found {
       Ok(saved) => Filed::ByServer(saved),
+      Err(error) if expected.is_some() => Filed::Failed(MailError::new(
+        error.code,
+        "the message was sent, but its Gmail Sent copy could not be confirmed. Check Sent; do not resend",
+      )),
       Err(error) => {
         tracing::debug!(code = error.code, "Gmail's sent copy could not be looked up");
         Filed::ByServer(SavedMessage {

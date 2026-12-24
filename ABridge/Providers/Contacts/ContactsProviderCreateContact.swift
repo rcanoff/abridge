@@ -14,7 +14,11 @@ extension ContactsProvider {
 
         do {
             let arguments = try parseCreateContactArguments(payloadJson)
-            let saved = try store.createContact(in: arguments.containerIdentifier, contact: arguments.contact)
+            let saved = try store.createContact(
+                in: arguments.containerIdentifier,
+                contact: arguments.contact,
+                review: review
+            )
             let payload = try ContactsSerialization.jsonString(
                 from: contactJSONObject(from: saved, containerIdentifier: arguments.containerIdentifier)
             )

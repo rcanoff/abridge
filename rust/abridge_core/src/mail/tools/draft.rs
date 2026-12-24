@@ -11,10 +11,14 @@ use crate::mail::error::MailResult;
 use crate::mail::runtime::MailRuntime;
 
 /// Composes a draft and appends it to Drafts; answers its summary and recipients.
-pub(super) fn create_draft(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
-  let prepared = compose::prepare(runtime, arguments, Purpose::Draft)?;
+pub(super) fn create_draft(
+  runtime: &MailRuntime,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> MailResult<Value> {
+  let prepared = compose::prepare(runtime, arguments, Purpose::Draft, review)?;
   let account = &prepared.account;
-  let saved = account.save_draft(&prepared.composed.bytes)?;
+  let saved = account.save_draft(&prepared.composed.bytes, prepared.approval.as_ref())?;
   let fallback = json!({
     "subject": prepared.composed.subject,
     "from": [prepared.from.to_string()],
@@ -37,9 +41,13 @@ pub(super) fn create_draft(runtime: &MailRuntime, arguments: &Value) -> MailResu
 }
 
 /// Removes a draft from Drafts.
-pub(super) fn delete_draft(runtime: &MailRuntime, arguments: &Value) -> MailResult<Value> {
+pub(super) fn delete_draft(
+  runtime: &MailRuntime,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> MailResult<Value> {
   let text = args::required_string(arguments, "message_identifier")?;
   let (account, row) = ident::resolve(runtime, IdKind::Message, text)?;
-  account.delete_draft(row)?;
+  account.delete_draft(row, review)?;
   Ok(json!({ "deleted": message_identifier(&account, row) }))
 }

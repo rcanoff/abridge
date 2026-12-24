@@ -492,6 +492,51 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     Ok(out)
   }
 
+  /// Complete live Gmail label sets, by UID in the selected mailbox. Absent UIDs are not empty sets.
+  ///
+  /// # Errors
+  /// `unsupported` without X-GM-EXT-1, command failure, or ambiguous duplicate label sets.
+  pub async fn fetch_gmail_labels(&mut self, uids: &UidSet) -> Result<BTreeMap<u32, Vec<String>>> {
+    if !self.capabilities.gmail() {
+      return Err(MailNetError::Unsupported {
+        capability: "X-GM-EXT-1",
+      });
+    }
+    let mut result = BTreeMap::new();
+    let mut duplicate = false;
+    for chunk in uids.chunks(MAX_SET_CHARS) {
+      let command = format!("UID FETCH {chunk} (UID X-GM-LABELS)");
+      self
+        .run(&command, "FETCH", self.timeouts.transfer, MAX_RESPONSE_BYTES, |line| {
+          let Untagged::Parsed(Response::Fetch(_, attrs)) = line else {
+            return false;
+          };
+          let Some(uid) = uid_of(attrs) else {
+            return false;
+          };
+          let Some(labels) = attrs.iter().find_map(|attr| match attr {
+            AttributeValue::GmailLabels(labels) => Some(labels),
+            _ => None,
+          }) else {
+            return false;
+          };
+          let mut names: Vec<_> = labels
+            .iter()
+            .map(|name| utf7::decode(name).unwrap_or_else(|| name.to_string()))
+            .collect();
+          names.sort_unstable();
+          duplicate |= result.insert(uid, names).is_some();
+          true
+        })
+        .await?
+        .require_ok("FETCH")?;
+    }
+    if duplicate {
+      return Err(MailNetError::protocol("duplicate Gmail label set"));
+    }
+    Ok(result)
+  }
+
   /// UIDs in the selected mailbox of the Gmail message `gm_msgid` (`UID SEARCH X-GM-MSGID`).
   ///
   /// # Errors

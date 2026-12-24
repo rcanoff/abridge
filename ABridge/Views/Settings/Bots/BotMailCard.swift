@@ -42,8 +42,8 @@ struct BotMailCard: View {
             if choice.expanded {
                 Rectangle().fill(style.separator).frame(height: 1)
                 VStack(alignment: .leading, spacing: 10) {
-                    group("Read & search", tools: BotMailChoice.reads)
-                    group("Actions", tools: BotMailChoice.actions)
+                    group("Read & search") { reads }
+                    group("Actions") { actions }
                 }
                 .padding(.horizontal, 9).padding(.vertical, 10)
             }
@@ -77,23 +77,38 @@ struct BotMailCard: View {
         .accessibilityLabel("Access for \(account.address)").accessibilityValue(title)
     }
 
-    private func group(_ title: String, tools: [BotTool]) -> some View {
+    private var reads: some View {
+        LazyVGrid(columns: [GridItem(.flexible(), spacing: 1), GridItem(.flexible())], spacing: 1) {
+            ForEach(BotMailChoice.reads) { tool in
+                Toggle(isOn: $choice.tools.membership(tool.id)) {
+                    Text(tool.title).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .help(tool.id)
+                .frame(minHeight: 34)
+            }
+        }
+        .toggleStyle(BotChoiceStyle(chip: true))
+    }
+
+    private var actions: some View {
+        VStack(spacing: 1) {
+            ForEach(BotMailChoice.actions) { tool in
+                BotActionRow(tool: tool, tools: $choice.tools, asking: $choice.asking)
+                    .help(tool.id)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 34)
+            }
+        }
+    }
+
+    private func group(_ title: String, @ViewBuilder content: () -> some View) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(title).font(.system(size: 12.7, weight: .semibold))
                 .frame(minHeight: 17.5)
                 .accessibilityAddTraits(.isHeader).padding(.leading, 3)
-            LazyVGrid(columns: [GridItem(.flexible(), spacing: 1), GridItem(.flexible())], spacing: 1) {
-                ForEach(tools) { tool in
-                    Toggle(isOn: $choice.tools.membership(tool.id)) {
-                        Text(tool.title).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .help(tool.id)
-                    .frame(minHeight: 34)
-                }
-            }
-            .toggleStyle(BotChoiceStyle(chip: true))
-            .padding(3)
-            .background(style.panel, in: .rect(cornerRadius: 11))
+            content()
+                .padding(3)
+                .background(style.panel, in: .rect(cornerRadius: 11))
         }
     }
 }

@@ -119,7 +119,7 @@ final class LiveContactsStore: ContactsStoreing {
         return ContactsSearchSupport.intersectContacts(contactSets)
     }
 
-    func updateGroup(identifier: String, fields: [String: Any]) throws -> CNGroup {
+    func updateGroup(identifier: String, fields: [String: Any], review: NativeActionReview?) throws -> CNGroup {
         guard let existing = try fetchGroup(identifier: identifier) else {
             throw ContactsProviderError.invalidArguments("Unknown group_identifier: \(identifier)")
         }
@@ -130,6 +130,7 @@ final class LiveContactsStore: ContactsStoreing {
 
         try ContactsGroupDeserialization.applyWritableFields(from: fields, to: mutable)
 
+        try review?.inspect(ContactsSerialization.groupJSONObject(from: existing))
         let saveRequest = CNSaveRequest()
         saveRequest.update(mutable)
         do {
@@ -144,7 +145,7 @@ final class LiveContactsStore: ContactsStoreing {
         return saved
     }
 
-    func createGroup(in containerIdentifier: String, name: String) throws -> CNGroup {
+    func createGroup(in containerIdentifier: String, name: String, review: NativeActionReview?) throws -> CNGroup {
         let containers = try contactStore.containers(matching: nil)
         guard containers.contains(where: { $0.identifier == containerIdentifier }) else {
             throw ContactsProviderError.unknownContainerIdentifier(containerIdentifier)
@@ -152,6 +153,7 @@ final class LiveContactsStore: ContactsStoreing {
 
         let group = CNMutableGroup()
         group.name = name
+        try review?.inspect(container: containerIdentifier, in: self)
         let saveRequest = CNSaveRequest()
         saveRequest.add(group, toContainerWithIdentifier: containerIdentifier)
         do {
@@ -167,12 +169,15 @@ final class LiveContactsStore: ContactsStoreing {
         return saved
     }
 
-    func createContact(in containerIdentifier: String, contact: CNMutableContact) throws -> CNContact {
+    func createContact(in containerIdentifier: String, contact: CNMutableContact,
+                       review: NativeActionReview?) throws -> CNContact
+    {
         let containers = try contactStore.containers(matching: nil)
         guard containers.contains(where: { $0.identifier == containerIdentifier }) else {
             throw ContactsProviderError.unknownContainerIdentifier(containerIdentifier)
         }
 
+        try review?.inspect(container: containerIdentifier, in: self)
         let saveRequest = CNSaveRequest()
         saveRequest.add(contact, toContainerWithIdentifier: containerIdentifier)
         do {
@@ -187,7 +192,7 @@ final class LiveContactsStore: ContactsStoreing {
         return saved
     }
 
-    func deleteContact(identifier: String) throws {
+    func deleteContact(identifier: String, review: NativeActionReview?) throws {
         guard let existing = try fetchContact(identifier: identifier) else {
             throw ContactsProviderError.invalidArguments("Unknown contact_identifier: \(identifier)")
         }
@@ -196,6 +201,7 @@ final class LiveContactsStore: ContactsStoreing {
             throw ContactsProviderError.contactsError("Failed to copy contact")
         }
 
+        try review?.inspect(contacts: [existing], in: self)
         let saveRequest = CNSaveRequest()
         saveRequest.delete(mutable)
         do {
@@ -205,7 +211,7 @@ final class LiveContactsStore: ContactsStoreing {
         }
     }
 
-    func linkContacts(fromIdentifier: String, toIdentifier: String) throws -> CNContact {
+    func linkContacts(fromIdentifier: String, toIdentifier: String, review: NativeActionReview?) throws -> CNContact {
         if fromIdentifier == toIdentifier {
             throw ContactsProviderError.invalidArguments(
                 "from_contact_identifier and to_contact_identifier must differ"
@@ -230,6 +236,7 @@ final class LiveContactsStore: ContactsStoreing {
             throw ContactsProviderError.contactsError("Failed to copy contact")
         }
 
+        try review?.inspect(contacts: [fromContact, toContact], in: self)
         do {
             try executeLink(from: fromMutable, to: toMutable)
         } catch let error as ContactsProviderError {
@@ -244,7 +251,7 @@ final class LiveContactsStore: ContactsStoreing {
         return linked
     }
 
-    func deleteGroup(identifier: String) throws {
+    func deleteGroup(identifier: String, review: NativeActionReview?) throws {
         guard let existing = try fetchGroup(identifier: identifier) else {
             throw ContactsProviderError.invalidArguments("Unknown group_identifier: \(identifier)")
         }
@@ -253,6 +260,7 @@ final class LiveContactsStore: ContactsStoreing {
             throw ContactsProviderError.contactsError("Failed to copy group")
         }
 
+        try review?.inspect(ContactsSerialization.groupJSONObject(from: existing))
         let saveRequest = CNSaveRequest()
         saveRequest.delete(mutable)
         do {
@@ -262,7 +270,7 @@ final class LiveContactsStore: ContactsStoreing {
         }
     }
 
-    func updateContact(identifier: String, fields: [String: Any]) throws -> CNContact {
+    func updateContact(identifier: String, fields: [String: Any], review: NativeActionReview?) throws -> CNContact {
         guard let existing = try fetchContact(identifier: identifier) else {
             throw ContactsProviderError.invalidArguments("Unknown contact_identifier: \(identifier)")
         }
@@ -273,6 +281,7 @@ final class LiveContactsStore: ContactsStoreing {
 
         try ContactsDeserialization.applyWritableFields(from: fields, to: mutable)
 
+        try review?.inspect(contacts: [existing], in: self)
         let saveRequest = CNSaveRequest()
         saveRequest.update(mutable)
         do {
@@ -290,7 +299,7 @@ final class LiveContactsStore: ContactsStoreing {
         return saved
     }
 
-    func unlinkContact(identifier: String) throws -> CNContact {
+    func unlinkContact(identifier: String, review: NativeActionReview?) throws -> CNContact {
         guard let contact = try fetchContact(identifier: identifier) else {
             throw ContactsProviderError.invalidArguments("Unknown contact_identifier: \(identifier)")
         }
@@ -299,6 +308,7 @@ final class LiveContactsStore: ContactsStoreing {
             throw ContactsProviderError.contactsError("Failed to copy contact")
         }
 
+        try review?.inspect(contacts: [contact], in: self)
         do {
             try executeUnlink(mutable)
         } catch let error as ContactsProviderError {

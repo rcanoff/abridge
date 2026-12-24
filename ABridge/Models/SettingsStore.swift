@@ -53,6 +53,24 @@ final class SettingsStore {
         self.makeStorage = makeStorage
         tunnels = OpenAITunnelStore(settings: appSettings, bots: bots, server: serverStore)
         serverStore.tunnels = tunnels
+        serverStore.approvals.resolveBot = { [weak self] id, tool in
+            self?.botRequestingApproval(id: id, tool: tool)
+        }
+    }
+
+    /// Ask is a restriction on an existing grant. Never substitute a new credential or stale OS grant.
+    private func botRequestingApproval(id: String, tool: String) -> String? {
+        guard canConfigureAgent, bots.loadError == nil else { return nil }
+        appStore.refreshStatus()
+        let experimental = appSettings.experimentalFeaturesEnabled
+        let accounts = appSettings.mailAccounts
+        let remote = experimental && appSettings.remoteAccessEnabled ? bots.remote ?? RemoteAccess() : nil
+        guard let bot = bots.profiles.first(where: { $0.id == id }),
+              let current = BotPolicy.access(for: bot, grants: OSAccessGrantSnapshot(from: appStore),
+                                             experimental: experimental, accounts: accounts),
+              current.approvals != nil, current.toolNames.contains(tool),
+              serverStore.isServing(current, accounts: accounts, remote: remote) else { return nil }
+        return bot.name
     }
 
     var endpointURL: String {

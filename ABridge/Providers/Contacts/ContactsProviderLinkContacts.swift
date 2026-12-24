@@ -16,7 +16,8 @@ extension ContactsProvider {
             let arguments = try parseLinkContactsArguments(payloadJson)
             let linked = try store.linkContacts(
                 fromIdentifier: arguments.fromContactIdentifier,
-                toIdentifier: arguments.toContactIdentifier
+                toIdentifier: arguments.toContactIdentifier,
+                review: review
             )
             let payload = try ContactsSerialization.jsonString(from: contactJSONObject(from: linked))
             return ProviderResponse(ok: true, payloadJson: payload, errorJson: nil)

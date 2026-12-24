@@ -25,6 +25,7 @@ fn server_config(accounts: Vec<crate::mail::MailAccountConfig>, dir: &str) -> Se
         .map(|account| (account.identifier.clone(), vec!["mail_list_accounts".into()]))
         .collect(),
       can_send_message_files: false,
+      approvals: None,
     }],
     app_version: "test".into(),
     enabled_providers: vec![ProviderConfig {
@@ -190,7 +191,7 @@ fn stopped_server_reports_offline_accounts() {
     vec![account_config("acct0001", SECRET_PASSWORD, KEY_HEX)],
     "/tmp/abridge-mail",
   );
-  let handle = crate::server::create_server(config, Box::new(Stub)).unwrap();
+  let handle = crate::server::create_server(config, Box::new(Stub), None).unwrap();
   let statuses = handle.mail_account_statuses();
   assert_eq!(statuses.len(), 1);
   assert_eq!(statuses[0].identifier, "acct0001");

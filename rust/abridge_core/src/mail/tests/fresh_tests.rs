@@ -55,7 +55,7 @@ fn synced(server: std::sync::Arc<FakeServer>, tuning: SyncTuning) -> Harness {
 }
 
 fn call(mail: &MailRuntime, operation: &str, arguments: Value) -> Value {
-  crate::mail::tools::call(mail, operation, &arguments, &NoProvider, false)
+  crate::mail::tools::call(mail, operation, &arguments, &NoProvider, false, None)
     .unwrap()
     .payload
 }

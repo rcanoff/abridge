@@ -9,7 +9,7 @@ extension ContactsProvider {
 
         do {
             let contactIdentifier = try parseContactIdentifierArguments(payloadJson)
-            let unlinked = try store.unlinkContact(identifier: contactIdentifier)
+            let unlinked = try store.unlinkContact(identifier: contactIdentifier, review: review)
             let payload = try ContactsSerialization.jsonString(from: contactJSONObject(from: unlinked))
             return ProviderResponse(ok: true, payloadJson: payload, errorJson: nil)
         } catch let error as ContactsProviderError {

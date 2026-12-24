@@ -7,6 +7,7 @@ mod protocol;
 mod tool_content;
 mod trip;
 
+use crate::approval::Deadline;
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -18,6 +19,7 @@ use axum::{
 use serde_json::Value;
 
 use crate::{
+  approval::{ActionApproval, Registry, Review},
   config::{BotAccess, ProviderRequest, ServerConfig},
   providers::{ProviderBridge, ScopedProvider},
   tools::{self, ToolDefinition},
@@ -31,8 +33,10 @@ pub struct McpState {
   app_version: String,
   access: access::Access,
   provider: ScopedProvider,
+  owner: Option<Arc<dyn crate::ApprovalBridge>>,
   audit_store: Arc<UsageAuditStore>,
   vision_text: bool,
+  pub(crate) approvals: Registry,
 }
 
 impl McpState {
@@ -40,10 +44,15 @@ impl McpState {
     &self.bot_id
   }
 
+  pub(crate) fn has_approvals(&self) -> bool {
+    self.access.approvals.is_some()
+  }
+
   pub fn new(
     bot: &BotAccess,
     config: &ServerConfig,
     bridge: Arc<dyn ProviderBridge>,
+    owner: Option<Arc<dyn crate::ApprovalBridge>>,
     audit_store: Arc<UsageAuditStore>,
     mail: Option<&Arc<crate::mail::MailRuntime>>,
   ) -> Self {
@@ -56,6 +65,7 @@ impl McpState {
       bot_id: bot.bot_id.clone(),
       app_version: config.app_version.clone(),
       access,
+      owner,
       provider: ScopedProvider {
         bridge,
         reminder_list_ids: bot.reminder_list_ids.clone(),
@@ -63,6 +73,7 @@ impl McpState {
       },
       audit_store,
       vision_text,
+      approvals: Registry::inactive(),
     }
   }
 }
@@ -76,14 +87,27 @@ pub(crate) async fn handle_mcp(
   traffic: Option<Extension<Arc<TunnelTraffic>>>,
   body: axum::body::Bytes,
 ) -> Response {
-  dispatch_request(state, &body, traffic.map(|Extension(value)| value)).await
+  dispatch_request(
+    state,
+    &body,
+    traffic.map(|Extension(value)| value),
+    None,
+    Deadline::new(),
+  )
+  .await
 }
 
-pub(crate) async fn dispatch(state: Arc<McpState>, body: &[u8]) -> Response {
-  dispatch_request(state, body, None).await
+pub(crate) async fn dispatch(state: Arc<McpState>, body: &[u8], stream: &Registry, deadline: Deadline) -> Response {
+  dispatch_request(state, body, None, Some(stream), deadline).await
 }
 
-async fn dispatch_request(state: Arc<McpState>, body: &[u8], traffic: Option<Arc<TunnelTraffic>>) -> Response {
+async fn dispatch_request(
+  state: Arc<McpState>,
+  body: &[u8],
+  traffic: Option<Arc<TunnelTraffic>>,
+  stream: Option<&Registry>,
+  deadline: Deadline,
+) -> Response {
   let parsed: Value = match serde_json::from_slice(body) {
     Ok(value) => value,
     Err(_) => {
@@ -108,6 +132,7 @@ async fn dispatch_request(state: Arc<McpState>, body: &[u8], traffic: Option<Arc
     );
   }
 
+  let transport = stream.or_else(|| traffic.as_ref().map(|lease| &lease.approvals));
   match method {
     "initialize" => handle_initialize(id, &parsed["params"], &state),
     "tools/list" => {
@@ -123,12 +148,34 @@ async fn dispatch_request(state: Arc<McpState>, body: &[u8], traffic: Option<Arc
     "tools/call" => {
       let params = parsed.get("params").cloned().unwrap_or(Value::Null);
       let call_id = id.clone();
-      tokio::task::spawn_blocking(move || handle_tools_call(call_id, params, &state, traffic.as_deref()))
-        .await
-        .unwrap_or_else(|_| match id {
-          Some(id) => tool_error_response(id, "provider_error", "provider call failed"),
-          None => StatusCode::NO_CONTENT.into_response(),
-        })
+      let pending = if state.has_approvals() {
+        id.as_ref()
+          .zip(params.get("name").and_then(Value::as_str).and_then(tools::resolve_tool))
+          .map(|(id, tool)| {
+            state
+              .approvals
+              .register(state.bot_id(), tool.name, id, transport, deadline)
+          })
+      } else {
+        None
+      };
+      let ticket = pending.as_ref().map(|guard| guard.0.clone());
+      tokio::task::spawn_blocking(move || {
+        handle_tools_call(call_id, params, &state, traffic.as_deref(), ticket.as_ref())
+      })
+      .await
+      .unwrap_or_else(|_| match id {
+        Some(id) => tool_error_response(id, "provider_error", "provider call failed"),
+        None => StatusCode::NO_CONTENT.into_response(),
+      })
+    }
+    "notifications/cancelled" if id.is_none() => {
+      if let Some(target) = parsed.pointer("/params/requestId") {
+        transport
+          .unwrap_or(&state.approvals)
+          .cancel(target, transport.is_none());
+      }
+      StatusCode::NO_CONTENT.into_response()
     }
     "ping" | "notifications/initialized" => empty_result(id),
     _ if id.is_none() => StatusCode::NO_CONTENT.into_response(),
@@ -191,7 +238,13 @@ fn handle_tools_list(id: Option<Value>, state: &McpState) -> Response {
   )
 }
 
-fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic: Option<&TunnelTraffic>) -> Response {
+fn handle_tools_call(
+  id: Option<Value>,
+  params: Value,
+  state: &McpState,
+  traffic: Option<&TunnelTraffic>,
+  ticket: Option<&Arc<ActionApproval>>,
+) -> Response {
   let started = Instant::now();
 
   let Some(id) = id else {
@@ -260,6 +313,20 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic
     );
   }
 
+  let review = if let Some(policy) = state.access.review_policy(tool, &arguments) {
+    let (Some(ticket), Some(bridge)) = (ticket, state.owner.as_deref()) else {
+      record_tool_call(tool.name, false);
+      return tool_error_response(
+        id,
+        "approval_cancelled",
+        "Approval unavailable. Nothing was changed or sent.",
+      );
+    };
+    Some(Review { ticket, bridge, policy })
+  } else {
+    None
+  };
+
   let abridge_outcome = match tool.name {
     tools::TOOL_GET_SKILL_GUIDE => {
       let topic = arguments.get("topic").and_then(Value::as_str);
@@ -312,7 +379,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic
     tools::TOOL_ESTIMATE_TRAVEL_TIME if has_waypoints => {
       Some(trip::legs(trip::LegKind::TravelTime, &arguments, &state.provider))
     }
-    tools::TOOL_OPEN_NAVIGATION => Some(trip::open_navigation(&arguments, &state.provider)),
+    tools::TOOL_OPEN_NAVIGATION => Some(trip::open_navigation(&arguments, &state.provider, review)),
     _ => None,
   };
   if let Some(outcome) = trip_outcome {
@@ -339,7 +406,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic
     let outcome = if tool.operation == "get_attachment" {
       crate::notes::get_attachment(&arguments, &state.provider, attachment_vision)
     } else {
-      crate::notes::call(tool.operation, &arguments)
+      crate::notes::call(tool.operation, &arguments, review)
     };
     record_tool_call(tool.name, outcome.is_ok());
     let (is_error, content) = tool_content::content(outcome.map_err(|error| error.json_text()));
@@ -362,7 +429,7 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic
       vision: attachment_vision,
       read_attachments: state.access.listed.contains(&tools::TOOL_MESSAGES_GET_ATTACHMENT),
     };
-    let outcome = crate::messages::call(tool.operation, &arguments, &ctx);
+    let outcome = crate::messages::call(tool.operation, &arguments, &ctx, review);
     record_tool_call(tool.name, outcome.is_ok());
     let (is_error, content) = tool_content::content(outcome.map_err(|error| error.json_text()));
     return json_response(
@@ -379,8 +446,15 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic
 
   if tool.provider == "mail" {
     let outcome = match state.access.mail.get(tool.name) {
-      Some(mail) => crate::mail::tools::call(mail, tool.operation, &arguments, &state.provider, attachment_vision)
-        .map_err(|error| error.json_text()),
+      Some(mail) => crate::mail::tools::call(
+        mail,
+        tool.operation,
+        &arguments,
+        &state.provider,
+        attachment_vision,
+        review,
+      )
+      .map_err(|error| error.json_text()),
       None => Err(crate::mail::MailError::no_accounts().json_text()),
     };
     record_tool_call(tool.name, outcome.is_ok());
@@ -425,13 +499,25 @@ fn handle_tools_call(id: Option<Value>, params: Value, state: &McpState, traffic
   }
 
   let prepared = crate::agent_shape::prepare(tool, &arguments);
-  let response = state.provider.call_provider(ProviderRequest {
+  let request = ProviderRequest {
     provider: tool.provider.into(),
     operation: prepared.operation.clone(),
     payload_json: prepared.payload_json.clone(),
     reminder_list_ids: None,
     calendar_ids: None,
-  });
+  };
+  let response = match review {
+    Some(review) => match review.ticket.admit() {
+      Ok(_slot) => review
+        .bridge
+        .call_with_approval(state.provider.scoped(request), review.ticket.clone()),
+      Err(reason) => {
+        record_tool_call(tool.name, false);
+        return tool_error_response(id, reason.code(), reason.message());
+      }
+    },
+    None => state.provider.call_provider(request),
+  };
 
   record_tool_call(tool.name, response.ok);
 
@@ -496,7 +582,7 @@ pub(crate) fn attachment_vision_allowed(capabilities: &[String], recognize_text_
       .any(|enabled| enabled == crate::capabilities::VISION_TEXT)
 }
 
-fn tool_error_response(id: Value, code: &str, message: &str) -> Response {
+pub(crate) fn tool_error_response(id: Value, code: &str, message: &str) -> Response {
   let text = serde_json::json!({ "code": code, "message": message }).to_string();
   json_response(
     StatusCode::OK,
@@ -543,6 +629,7 @@ mod tests {
         calendar_ids: None,
         mail_account_tools: Default::default(),
         can_send_message_files: false,
+        approvals: None,
       };
       let config = ServerConfig {
         host: "127.0.0.1".into(),
@@ -567,6 +654,7 @@ mod tests {
         &bot,
         &config,
         Arc::new(NoVision),
+        None,
         Arc::new(UsageAuditStore::new()),
         None,
       );

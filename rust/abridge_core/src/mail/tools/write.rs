@@ -13,15 +13,20 @@ use crate::tool_output::ToolOutput;
 
 /// Runs a write operation (`create_draft`, `delete_draft`, `send_draft`, `send_message`, `update_messages`,
 /// `move_messages`, `delete_messages`).
-pub(crate) fn call(runtime: &MailRuntime, operation: &str, arguments: &Value) -> MailResult<ToolOutput> {
+pub(crate) fn call(
+  runtime: &MailRuntime,
+  operation: &str,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> MailResult<ToolOutput> {
   let payload = match operation {
-    "create_draft" => draft::create_draft(runtime, arguments)?,
-    "delete_draft" => draft::delete_draft(runtime, arguments)?,
-    "send_message" => send::send_message(runtime, arguments)?,
-    "send_draft" => send::send_draft(runtime, arguments)?,
-    "update_messages" => batch::update_messages(runtime, arguments)?,
-    "move_messages" => batch::move_messages(runtime, arguments)?,
-    "delete_messages" => batch::delete_messages(runtime, arguments)?,
+    "create_draft" => draft::create_draft(runtime, arguments, review)?,
+    "delete_draft" => draft::delete_draft(runtime, arguments, review)?,
+    "send_message" => send::send_message(runtime, arguments, review)?,
+    "send_draft" => send::send_draft(runtime, arguments, review)?,
+    "update_messages" => batch::update_messages(runtime, arguments, review)?,
+    "move_messages" => batch::move_messages(runtime, arguments, review)?,
+    "delete_messages" => batch::delete_messages(runtime, arguments, review)?,
     other => {
       return Err(MailError::new(
         "unknown_operation",

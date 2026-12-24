@@ -11,7 +11,6 @@ mod error;
 mod osascript;
 mod query;
 mod rows;
-mod script;
 mod search;
 mod send;
 mod shape;
@@ -59,22 +58,38 @@ pub fn contact_names_allowed(listed: &[&str]) -> bool {
   listed.contains(&crate::tools::TOOL_LIST_CONTACTS)
 }
 
-pub fn call(operation: &str, arguments: &Value, ctx: &Context<'_>) -> Result<ToolOutput, MessagesError> {
-  call_with_store(&default_store_path(), operation, arguments, ctx)
+pub(crate) fn call(
+  operation: &str,
+  arguments: &Value,
+  ctx: &Context<'_>,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<ToolOutput, MessagesError> {
+  call_at(&default_store_path(), operation, arguments, ctx, review)
 }
 
+#[cfg(test)]
 pub(crate) fn call_with_store(
   path: &Path,
   operation: &str,
   arguments: &Value,
   ctx: &Context<'_>,
 ) -> Result<ToolOutput, MessagesError> {
+  call_at(path, operation, arguments, ctx, None)
+}
+
+pub(crate) fn call_at(
+  path: &Path,
+  operation: &str,
+  arguments: &Value,
+  ctx: &Context<'_>,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<ToolOutput, MessagesError> {
   match operation {
     "list_chats" => query::list_chats(path, arguments, ctx).map(ToolOutput::json),
     "list_messages" => query::list_messages(path, arguments, ctx).map(ToolOutput::json),
     "search_messages" => search::search_messages(path, arguments, ctx).map(ToolOutput::json),
     "get_attachment" => attachment::get_attachment(path, arguments, ctx),
-    "send_message" => send::send_message(path, arguments, ctx).map(ToolOutput::json),
+    "send_message" => send::send_message(path, arguments, ctx, review).map(ToolOutput::json),
     _ => Err(MessagesError::new(
       "messages_error",
       format!("unknown messages operation: {operation}"),

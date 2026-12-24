@@ -16,6 +16,7 @@ actor ServerService: ServerServing {
     private var remoteSetupFailed = false
 
     private let mailCredentials: any MailCredentialStoring
+    private let approvals: ActionApprovalCenter?
     private let mailDataDir: String
     private let fingerprinter = MailSecretsFingerprinter()
     /// Accounts left out of the last start because their Keychain items could not be read.
@@ -23,10 +24,12 @@ actor ServerService: ServerServing {
 
     init(
         mailCredentials: any MailCredentialStoring = MailKeychainCredentialStore(),
-        mailDataDir: String = MailDataDirectory.path
+        mailDataDir: String = MailDataDirectory.path,
+        approvals: ActionApprovalCenter? = nil
     ) {
         self.mailCredentials = mailCredentials
         self.mailDataDir = mailDataDir
+        self.approvals = approvals
     }
 
     func refreshStatus() async -> ServerRunState {
@@ -74,7 +77,8 @@ actor ServerService: ServerServing {
                 mailDataDir: mailDataDir
             )
             do {
-                handle = try createServer(config: config, provider: AppleProviderBridge())
+                let bridge = AppleProviderBridge(approvals: approvals)
+                handle = try createServerWithApprovals(config: config, provider: bridge, owner: bridge)
             } catch let error as CoreError {
                 throw ServerOperationError(message: ServerService.userMessage(for: error))
             }

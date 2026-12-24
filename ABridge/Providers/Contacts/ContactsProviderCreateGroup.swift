@@ -14,7 +14,7 @@ extension ContactsProvider {
 
         do {
             let arguments = try parseCreateGroupArguments(payloadJson)
-            let saved = try store.createGroup(in: arguments.containerIdentifier, name: arguments.name)
+            let saved = try store.createGroup(in: arguments.containerIdentifier, name: arguments.name, review: review)
             let payload = try ContactsSerialization.jsonString(
                 from: ContactsSerialization.groupJSONObject(from: saved)
             )

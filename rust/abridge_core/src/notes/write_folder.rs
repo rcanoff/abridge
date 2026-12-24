@@ -11,13 +11,16 @@ use super::query;
 use super::script::FOLDER_NOT_EMPTY;
 use super::shape;
 use super::store::{self, EntityRow, Snapshot};
-use super::write::{created_pk, is_trash_folder, uri_for, write_lock};
+use super::write::{created_pk, is_trash_folder, uri_for};
 
-pub(crate) fn create_folder(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(super) fn create_folder(
+  path: &Path,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, NotesError> {
   let name = query::required_identifier(arguments, "name")?;
   super::resolve::check_create_parent(arguments)?;
-  let _write = write_lock();
-  let snap = store::load(path)?;
+  let (_write, snap, execution) = super::approval::snapshot(path, "create_folder", arguments, review)?;
   let (parent_key, parent_entity, parent_identifier, missing) = match super::resolve::create_parent(&snap, arguments)? {
     super::resolve::FolderParent::Account(account) => ("account_id", "ICAccount", account, "account not found"),
     super::resolve::FolderParent::Folder(folder) => ("parent_id", "ICFolder", folder, "folder not found"),
@@ -29,6 +32,9 @@ pub(crate) fn create_folder(path: &Path, arguments: &Value) -> Result<Value, Not
     "name": name,
   });
   payload[parent_key] = Value::String(parent_uri);
+  if let Some(execution) = execution {
+    execution.start()?;
+  }
   let response = osascript::run(&payload)?;
   let unconfirmed = confirm::outcome_unknown(
     "Notes created the folder but has not saved it yet; list folders again shortly instead of creating it again.",
@@ -85,16 +91,22 @@ fn ensure_folder_name_free(
 /// Deletes an empty user folder. After the script returns, keeps polling the store until the row
 /// is gone or marked for deletion, then returns `{folder_identifier}`. Notes can report the
 /// folder gone while a following list still shows it.
-pub(crate) fn delete_folder(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(super) fn delete_folder(
+  path: &Path,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, NotesError> {
   super::resolve::check_folder_choice(arguments, true)?;
-  let _write = write_lock();
-  let snap = store::load(path)?;
+  let (_write, snap, execution) = super::approval::snapshot(path, "delete_folder", arguments, review)?;
   let identifier = super::resolve::required_folder(&snap, arguments)?;
   let Some(folder) = store::row_by_identifier(&snap.folders, &identifier) else {
     return Err(NotesError::new("not_found", "folder not found"));
   };
   ensure_deletable(&snap, folder)?;
   let folder_uri = uri_for(&snap, "ICFolder", &identifier, "folder not found")?;
+  if let Some(execution) = execution {
+    execution.start()?;
+  }
   osascript::run(&serde_json::json!({
     "action": "delete_folder",
     "folder_id": folder_uri,

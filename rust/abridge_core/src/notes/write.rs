@@ -22,19 +22,21 @@ pub(crate) const TRASH_FOLDER_TYPE: i64 = 1;
 /// One Notes write at a time: each write reads the store, checks it, scripts Notes, and confirms
 /// the result. Overlapping writes would act on stale checks (two deletes of one note would make
 /// the second erase it from Recently Deleted).
-static WRITES: Mutex<()> = Mutex::new(());
+pub(super) static WRITES: Mutex<()> = Mutex::new(());
 
-pub(super) fn write_lock() -> std::sync::MutexGuard<'static, ()> {
-  WRITES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-pub(crate) fn create_note(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(super) fn create_note(
+  path: &Path,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, NotesError> {
   super::resolve::check_folder_choice(arguments, true)?;
   let rendered = markdown_html::notes_html(&query::required_string(arguments, "body")?)?;
-  let _write = write_lock();
-  let snap = store::load(path)?;
+  let (_write, snap, execution) = super::approval::snapshot(path, "create_note", arguments, review)?;
   let folder_identifier = super::resolve::required_folder(&snap, arguments)?;
   let folder_uri = uri_for(&snap, "ICFolder", &folder_identifier, "folder not found")?;
+  if let Some(execution) = execution {
+    execution.start()?;
+  }
   let response = osascript::run(&serde_json::json!({
     "action": "create_note",
     "folder_id": folder_uri,
@@ -47,12 +49,15 @@ pub(crate) fn create_note(path: &Path, arguments: &Value) -> Result<Value, Notes
   presented_note(path, confirmed, rendered.warnings, 0)
 }
 
-pub(crate) fn update_note(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(super) fn update_note(
+  path: &Path,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, NotesError> {
   super::resolve::check_note_identity(arguments)?;
   super::resolve::check_folder_choice(arguments, false)?;
   let markdown = query::required_string(arguments, "body")?;
-  let _write = write_lock();
-  let snap = store::load(path)?;
+  let (_write, snap, execution) = super::approval::snapshot(path, "update_note", arguments, review)?;
   let identifier = super::resolve::note_identifier(&snap, arguments)?;
   let note =
     store::row_by_identifier(&snap.notes, &identifier).ok_or_else(|| NotesError::new("not_found", "note not found"))?;
@@ -88,6 +93,9 @@ pub(crate) fn update_note(path: &Path, arguments: &Value) -> Result<Value, Notes
     )
   })?;
   let before = query::project_note(&snap, &identifier)?;
+  if let Some(execution) = execution {
+    execution.start()?;
+  }
   osascript::run(&serde_json::json!({
     "action": "update_note",
     "note_id": note_uri,
@@ -108,15 +116,21 @@ pub(crate) fn update_note(path: &Path, arguments: &Value) -> Result<Value, Notes
   presented_note(path, confirmed, warnings, previous_tables)
 }
 
-pub(crate) fn move_note(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(super) fn move_note(
+  path: &Path,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, NotesError> {
   super::resolve::check_note_identity(arguments)?;
   super::resolve::check_folder_choice(arguments, true)?;
-  let _write = write_lock();
-  let snap = store::load(path)?;
+  let (_write, snap, execution) = super::approval::snapshot(path, "move_note", arguments, review)?;
   let folder_identifier = super::resolve::required_folder(&snap, arguments)?;
   let identifier = super::resolve::move_source_identifier(&snap, arguments)?;
   let note_uri = uri_for(&snap, "ICNote", &identifier, "note not found")?;
   let folder_uri = uri_for(&snap, "ICFolder", &folder_identifier, "folder not found")?;
+  if let Some(execution) = execution {
+    execution.start()?;
+  }
   osascript::run(&serde_json::json!({
     "action": "move_note",
     "note_id": note_uri,
@@ -137,11 +151,14 @@ pub(crate) fn move_note(path: &Path, arguments: &Value) -> Result<Value, NotesEr
 /// Notes' Delete moves a note to Recently Deleted; deleting it again there erases it for good.
 /// Only the first step is exposed. The script re-checks the note's folder at the moment of
 /// deletion, so a note trashed by anyone since this read is refused rather than erased.
-pub(crate) fn delete_note(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(super) fn delete_note(
+  path: &Path,
+  arguments: &Value,
+  review: Option<crate::approval::Review<'_>>,
+) -> Result<Value, NotesError> {
   super::resolve::check_note_identity(arguments)?;
   super::resolve::check_folder_choice(arguments, false)?;
-  let _write = write_lock();
-  let snap = store::load(path)?;
+  let (_write, snap, execution) = super::approval::snapshot(path, "delete_note", arguments, review)?;
   let identifier = super::resolve::note_identifier(&snap, arguments)?;
   let note_uri = uri_for(&snap, "ICNote", &identifier, "note not found")?;
   if note_in_trash(&snap, &identifier) {
@@ -156,6 +173,9 @@ pub(crate) fn delete_note(path: &Path, arguments: &Value) -> Result<Value, Notes
       "notes_error",
       "the store has no Recently Deleted folder, so deleting cannot be done safely",
     ));
+  }
+  if let Some(execution) = execution {
+    execution.start()?;
   }
   osascript::run(&serde_json::json!({
     "action": "delete_note",
@@ -457,6 +477,35 @@ mod tests {
   use super::super::fixture::{add_recently_deleted, sample_store};
   use super::{coredata_uri, pk_from_coredata_id, trash_folder_uris};
   use crate::notes::store;
+
+  #[test]
+  fn approving_a_title_cannot_move_a_new_note_or_an_edited_record() {
+    use super::super::osascript::set_runner_for_test;
+    use crate::approval::tests::with_review;
+    for (column, value) in [("ZIDENTIFIER", "'replacement'"), ("ZMODIFICATIONDATE1", "55")] {
+      let (_db, path) = sample_store();
+      let _runner = set_runner_for_test(|_| panic!("a stale approval reached Notes"));
+      let args = serde_json::json!({"note_title":"From suffix", "folder_identifier":"fold-2"});
+      let result = with_review(
+        "notes_move_note",
+        &[],
+        |preview| {
+          assert_eq!(preview["target"]["note"]["identifier"], "note-a");
+          assert_eq!(preview["target"]["folder"]["identifier"], "fold-2");
+          rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute(
+              &format!("UPDATE ZICCLOUDSYNCINGOBJECT SET {column} = {value} WHERE ZIDENTIFIER = 'note-a'"),
+              [],
+            )
+            .unwrap();
+          true
+        },
+        |review| super::move_note(&path, &args, Some(review)),
+      );
+      assert_eq!(result.unwrap_err().code, "approval_target_changed");
+    }
+  }
 
   #[test]
   fn names_every_recently_deleted_folder_for_the_live_check() {

@@ -561,6 +561,259 @@ fileprivate struct FfiConverterData: FfiConverterRustBuffer {
 
 
 
+/**
+ * The prepared effect stays on its original worker. This opaque handle contains no payload or credential.
+ */
+public protocol ActionApprovalProtocol: AnyObject, Sendable {
+    
+    /**
+     * Linearization point: after checking the actual targets and live access, immediately before dispatch.
+     */
+    func beginExecution()  -> Bool
+    
+    func botId()  -> String
+    
+    func cancel() 
+    
+    func decide(allow: Bool) 
+    
+    func failure()  -> ProviderResponse
+    
+    /**
+     * Remains revocable while an approved worker waits for a guarded execution slot.
+     */
+    func isLive()  -> Bool
+    
+    func isPending()  -> Bool
+    
+    /**
+     * Rust has revalidated the actual targets. Recheck live access now, then begin or refuse.
+     */
+    func isReadyForExecution()  -> Bool
+    
+    func targetChanged() 
+    
+    func tooLarge() 
+    
+    func toolName()  -> String
+    
+    /**
+     * Only the originating blocking worker may wait. Never call this on the main actor.
+     */
+    func waitForDecision()  -> Bool
+    
+}
+/**
+ * The prepared effect stays on its original worker. This opaque handle contains no payload or credential.
+ */
+open class ActionApproval: ActionApprovalProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_abridge_core_fn_clone_actionapproval(self.handle, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_abridge_core_fn_free_actionapproval(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * Linearization point: after checking the actual targets and live access, immediately before dispatch.
+     */
+open func beginExecution() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_begin_execution(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+open func botId() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_bot_id(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+open func cancel()  {try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_cancel(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+open func decide(allow: Bool)  {try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_decide(
+            self.uniffiCloneHandle(),
+        FfiConverterBool.lower(allow),$0
+    )
+}
+}
+    
+open func failure() -> ProviderResponse  {
+    return try!  FfiConverterTypeProviderResponse_lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_failure(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Remains revocable while an approved worker waits for a guarded execution slot.
+     */
+open func isLive() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_is_live(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+open func isPending() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_is_pending(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Rust has revalidated the actual targets. Recheck live access now, then begin or refuse.
+     */
+open func isReadyForExecution() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_is_ready_for_execution(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+open func targetChanged()  {try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_target_changed(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+open func tooLarge()  {try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_too_large(
+            self.uniffiCloneHandle(),$0
+    )
+}
+}
+    
+open func toolName() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_tool_name(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * Only the originating blocking worker may wait. Never call this on the main actor.
+     */
+open func waitForDecision() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_abridge_core_fn_method_actionapproval_wait_for_decision(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeActionApproval: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = ActionApproval
+
+    public static func lift(_ handle: UInt64) throws -> ActionApproval {
+        return ActionApproval(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: ActionApproval) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ActionApproval {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: ActionApproval, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeActionApproval_lift(_ handle: UInt64) throws -> ActionApproval {
+    return try FfiConverterTypeActionApproval.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeActionApproval_lower(_ value: ActionApproval) -> UInt64 {
+    return FfiConverterTypeActionApproval.lower(value)
+}
+
+
+
+
+
+
 public protocol RemotePairingProtocol: AnyObject, Sendable {
     
     func approve(peerKey: String) async throws  -> RemoteHost
@@ -1163,6 +1416,7 @@ public struct BotAccess: Equatable, Hashable {
      * Sending text only needs Messages and Automation. File staging also needs the Attachments folder.
      */
     public var canSendMessageFiles: Bool
+    public var approvals: BotApprovals?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -1172,7 +1426,7 @@ public struct BotAccess: Equatable, Hashable {
          */mailAccountTools: [String: [String]], 
         /**
          * Sending text only needs Messages and Automation. File staging also needs the Attachments folder.
-         */canSendMessageFiles: Bool = false) {
+         */canSendMessageFiles: Bool = false, approvals: BotApprovals? = nil) {
         self.botId = botId
         self.bearerToken = bearerToken
         self.toolNames = toolNames
@@ -1180,6 +1434,7 @@ public struct BotAccess: Equatable, Hashable {
         self.calendarIds = calendarIds
         self.mailAccountTools = mailAccountTools
         self.canSendMessageFiles = canSendMessageFiles
+        self.approvals = approvals
     }
 
     
@@ -1204,7 +1459,8 @@ public struct FfiConverterTypeBotAccess: FfiConverterRustBuffer {
                 reminderListIds: FfiConverterOptionSequenceString.read(from: &buf), 
                 calendarIds: FfiConverterOptionSequenceString.read(from: &buf), 
                 mailAccountTools: FfiConverterDictionaryStringSequenceString.read(from: &buf), 
-                canSendMessageFiles: FfiConverterBool.read(from: &buf)
+                canSendMessageFiles: FfiConverterBool.read(from: &buf), 
+                approvals: FfiConverterOptionTypeBotApprovals.read(from: &buf)
         )
     }
 
@@ -1216,6 +1472,7 @@ public struct FfiConverterTypeBotAccess: FfiConverterRustBuffer {
         FfiConverterOptionSequenceString.write(value.calendarIds, into: &buf)
         FfiConverterDictionaryStringSequenceString.write(value.mailAccountTools, into: &buf)
         FfiConverterBool.write(value.canSendMessageFiles, into: &buf)
+        FfiConverterOptionTypeBotApprovals.write(value.approvals, into: &buf)
     }
 }
 
@@ -1232,6 +1489,63 @@ public func FfiConverterTypeBotAccess_lift(_ buf: RustBuffer) throws -> BotAcces
 #endif
 public func FfiConverterTypeBotAccess_lower(_ value: BotAccess) -> RustBuffer {
     return FfiConverterTypeBotAccess.lower(value)
+}
+
+
+/**
+ * An additional restriction, never a source of tool or account access.
+ */
+public struct BotApprovals: Equatable, Hashable {
+    public var toolNames: [String]
+    public var mailAccountTools: [String: [String]]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(toolNames: [String], mailAccountTools: [String: [String]]) {
+        self.toolNames = toolNames
+        self.mailAccountTools = mailAccountTools
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension BotApprovals: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeBotApprovals: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> BotApprovals {
+        return
+            try BotApprovals(
+                toolNames: FfiConverterSequenceString.read(from: &buf), 
+                mailAccountTools: FfiConverterDictionaryStringSequenceString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: BotApprovals, into buf: inout [UInt8]) {
+        FfiConverterSequenceString.write(value.toolNames, into: &buf)
+        FfiConverterDictionaryStringSequenceString.write(value.mailAccountTools, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotApprovals_lift(_ buf: RustBuffer) throws -> BotApprovals {
+    return try FfiConverterTypeBotApprovals.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeBotApprovals_lower(_ value: BotApprovals) -> RustBuffer {
+    return FfiConverterTypeBotApprovals.lower(value)
 }
 
 
@@ -2813,6 +3127,182 @@ public func FfiConverterTypeRemoteStatus_lower(_ value: RemoteStatus) -> RustBuf
 
 
 
+/**
+ * Kept separate from read-only providers. A server without this trusted callback cannot
+ * perform Ask actions. UniFFI requires explicit implementations of every callback method.
+ */
+public protocol ApprovalBridge: AnyObject, Sendable {
+    
+    /**
+     * Present on the server Mac. After approval, begin execution only once this ticket is ready
+     * and the host has rechecked live access; cancel on revocation or shutdown.
+     */
+    func requestApproval(ticket: ActionApproval, previewJson: String) 
+    
+    /**
+     * Native targets must be resolved, reviewed and checked at the point of mutation by the same adapter.
+     */
+    func callWithApproval(request: ProviderRequest, ticket: ActionApproval)  -> ProviderResponse
+    
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceApprovalBridge {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // Store the vtable directly.
+    static let vtable: UniffiVTableCallbackInterfaceApprovalBridge = UniffiVTableCallbackInterfaceApprovalBridge(
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            do {
+                try FfiConverterCallbackInterfaceApprovalBridge.handleMap.remove(handle: uniffiHandle)
+            } catch {
+                print("Uniffi callback interface ApprovalBridge: handle missing in uniffiFree")
+            }
+        },
+        uniffiClone: { (uniffiHandle: UInt64) -> UInt64 in
+            do {
+                return try FfiConverterCallbackInterfaceApprovalBridge.handleMap.clone(handle: uniffiHandle)
+            } catch {
+                fatalError("Uniffi callback interface ApprovalBridge: handle missing in uniffiClone")
+            }
+        },
+        requestApproval: { (
+            uniffiHandle: UInt64,
+            ticket: UInt64,
+            previewJson: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceApprovalBridge.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.requestApproval(
+                     ticket: try FfiConverterTypeActionApproval_lift(ticket),
+                     previewJson: try FfiConverterString.lift(previewJson)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        callWithApproval: { (
+            uniffiHandle: UInt64,
+            request: RustBuffer,
+            ticket: UInt64,
+            uniffiOutReturn: UnsafeMutablePointer<RustBuffer>,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> ProviderResponse in
+                guard let uniffiObj = try? FfiConverterCallbackInterfaceApprovalBridge.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.callWithApproval(
+                     request: try FfiConverterTypeProviderRequest_lift(request),
+                     ticket: try FfiConverterTypeActionApproval_lift(ticket)
+                )
+            }
+
+            
+            let writeReturn = { uniffiOutReturn.pointee = FfiConverterTypeProviderResponse_lower($0) }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        }
+    )
+
+    // Rust stores this pointer for future callback invocations, so it must live
+    // for the process lifetime (not just for the init function call).
+    //
+    // `nonisolated(unsafe)` is needed under Swift 6 strict concurrency.
+    // This is safe because the pointee is initialized once during static init
+    // and never mutated by either side of the FFI.  Its fields are C function pointers.
+    nonisolated(unsafe) static let vtablePtr: UnsafePointer<UniffiVTableCallbackInterfaceApprovalBridge> = {
+        let ptr = UnsafeMutablePointer<UniffiVTableCallbackInterfaceApprovalBridge>.allocate(capacity: 1)
+        ptr.initialize(to: vtable)
+        return UnsafePointer(ptr)
+    }()
+}
+
+private func uniffiCallbackInitApprovalBridge() {
+    uniffi_abridge_core_fn_init_callback_vtable_approvalbridge(UniffiCallbackInterfaceApprovalBridge.vtablePtr)
+}
+
+// FfiConverter protocol for callback interfaces
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterCallbackInterfaceApprovalBridge {
+    fileprivate static let handleMap = UniffiHandleMap<ApprovalBridge>()
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+extension FfiConverterCallbackInterfaceApprovalBridge : FfiConverter {
+    typealias SwiftType = ApprovalBridge
+    typealias FfiType = UInt64
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lift(_ handle: UInt64) throws -> SwiftType {
+        try handleMap.get(handle: handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func lower(_ v: SwiftType) -> UInt64 {
+        return handleMap.insert(obj: v)
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public static func write(_ v: SwiftType, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(v))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceApprovalBridge_lift(_ handle: UInt64) throws -> ApprovalBridge {
+    return try FfiConverterCallbackInterfaceApprovalBridge.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterCallbackInterfaceApprovalBridge_lower(_ v: ApprovalBridge) -> UInt64 {
+    return FfiConverterCallbackInterfaceApprovalBridge.lower(v)
+}
+
+
+
+
 public protocol ProviderBridge: AnyObject, Sendable {
     
     func callProvider(request: ProviderRequest)  -> ProviderResponse
@@ -2988,6 +3478,30 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
         switch try readInt(&buf) as Int8 {
         case 0: return nil
         case 1: return try FfiConverterString.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterOptionTypeBotApprovals: FfiConverterRustBuffer {
+    typealias SwiftType = BotApprovals?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeBotApprovals.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeBotApprovals.read(from: &buf)
         default: throw UniffiInternalError.unexpectedOptionalTag
         }
     }
@@ -3509,6 +4023,15 @@ public func createServer(config: ServerConfig, provider: ProviderBridge)throws  
     )
 })
 }
+public func createServerWithApprovals(config: ServerConfig, provider: ProviderBridge, owner: ApprovalBridge)throws  -> ServerHandle  {
+    return try  FfiConverterTypeServerHandle_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_abridge_core_fn_func_create_server_with_approvals(
+        FfiConverterTypeServerConfig_lower(config),
+        FfiConverterCallbackInterfaceProviderBridge_lower(provider),
+        FfiConverterCallbackInterfaceApprovalBridge_lower(owner),$0
+    )
+})
+}
 public func initLogging()  {try! rustCall() {
     uniffi_abridge_core_fn_func_init_logging($0
     )
@@ -3602,6 +4125,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_abridge_core_checksum_func_create_server() != 7116) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_abridge_core_checksum_func_create_server_with_approvals() != 32569) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_abridge_core_checksum_func_init_logging() != 2913) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -3627,6 +4153,42 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_func_list_bot_tools() != 49981) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_begin_execution() != 6550) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_bot_id() != 4374) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_cancel() != 19167) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_decide() != 13273) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_failure() != 6746) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_is_live() != 16370) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_is_pending() != 34093) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_is_ready_for_execution() != 38521) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_target_changed() != 58851) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_too_large() != 18617) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_tool_name() != 37855) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_actionapproval_wait_for_decision() != 35327) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_remotepairing_approve() != 13933) {
@@ -3695,10 +4257,17 @@ private let initializationResult: InitializationResult = {
     if (uniffi_abridge_core_checksum_method_tunnelsession_last_list_micros() != 45545) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_abridge_core_checksum_method_approvalbridge_request_approval() != 63363) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_approvalbridge_call_with_approval() != 8688) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_abridge_core_checksum_method_providerbridge_call_provider() != 32234) {
         return InitializationResult.apiChecksumMismatch
     }
 
+    uniffiCallbackInitApprovalBridge()
     uniffiCallbackInitProviderBridge()
     return InitializationResult.ok
 }()

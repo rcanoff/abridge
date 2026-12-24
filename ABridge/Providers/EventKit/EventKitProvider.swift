@@ -64,25 +64,28 @@ extension EventKitStoreing {
 @MainActor
 final class EventKitProvider {
     let store: any EventKitStoreing
+    let review: NativeActionReview?
     private let scope: [CalendarSharingKind: Set<String>]
 
     init(store: any EventKitStoreing = LiveEventKitStore()) {
         self.store = store
+        review = nil
         scope = [:]
     }
 
-    private init(base: any EventKitStoreing, scope: [CalendarSharingKind: Set<String>]) {
+    private init(base: any EventKitStoreing, scope: [CalendarSharingKind: Set<String>], review: NativeActionReview?) {
+        self.review = review
         store = SharedCalendarsEventKitStore(base: base, sharing: scope)
         self.scope = scope
     }
 
     /// Never change the shared provider: EventKit can reenter the main run loop during a fetch.
-    func scoped(for request: ProviderRequest) -> EventKitProvider {
-        guard request.reminderListIds != nil || request.calendarIds != nil else { return self }
+    func scoped(for request: ProviderRequest, review: NativeActionReview? = nil) -> EventKitProvider {
+        guard review != nil || request.reminderListIds != nil || request.calendarIds != nil else { return self }
         var selection: [CalendarSharingKind: Set<String>] = [:]
         selection[.reminderLists] = request.reminderListIds.map(Set.init)
         selection[.eventCalendars] = request.calendarIds.map(Set.init)
-        return EventKitProvider(base: store, scope: selection)
+        return EventKitProvider(base: store, scope: selection, review: review)
     }
 
     func isRestricted(_ kind: CalendarSharingKind) -> Bool {

@@ -21,6 +21,7 @@ extension EventKitProvider {
                 )
             }
 
+            try review?.inspect(reminder: reminder)
             reminder.recurrenceRules = arguments.recurrenceRules
             try store.saveReminder(reminder, commit: true)
 

@@ -1,6 +1,7 @@
 //! The mail write tools end to end against the fake IMAP/SMTP server: drafts, replies, forwards, sending, batch
 //! writes, argument rules, and account permissions.
 
+mod approvals;
 mod bot_scope;
 mod draft;
 
@@ -84,7 +85,7 @@ impl Env {
   }
 
   fn call(&self, operation: &str, arguments: Value) -> Result<Value, MailError> {
-    crate::mail::tools::call(&self.mail, operation, &arguments, &NoProvider, false).map(|output| output.payload)
+    crate::mail::tools::call(&self.mail, operation, &arguments, &NoProvider, false, None).map(|output| output.payload)
   }
 
   /// `acct0001.m<row>` of the INBOX message at `uid`.

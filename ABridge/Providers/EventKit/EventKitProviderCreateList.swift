@@ -28,6 +28,7 @@ extension EventKitProvider {
             let source = try resolveReminderSource(sourceIdentifier: arguments.sourceIdentifier)
             calendar.source = source
 
+            try review?.inspect(["source": EventKitSerialization.sourceJSONObject(from: source)])
             try store.saveCalendar(calendar, commit: true)
 
             let payload = try EventKitSerialization.jsonString(

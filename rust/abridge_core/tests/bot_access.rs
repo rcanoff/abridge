@@ -1,4 +1,6 @@
 //! Real HTTP requests against a shared listener. Only the Apple callback is a fixture.
+#[path = "bot_access/approvals.rs"]
+mod approvals;
 mod support;
 
 use abridge_core::{BotAccess, ProviderConfig, ServerConfig, create_server, list_bot_tools, validate_config};
@@ -23,6 +25,7 @@ fn bot(id: &str, key: &str, names: &[&str]) -> BotAccess {
     calendar_ids: None,
     mail_account_tools: Default::default(),
     can_send_message_files: false,
+    approvals: None,
   }
 }
 

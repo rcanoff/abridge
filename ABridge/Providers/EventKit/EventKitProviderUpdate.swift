@@ -60,18 +60,17 @@ extension EventKitProvider {
         from arguments: UpdateReminderArguments,
         to reminder: EKReminder
     ) throws {
-        switch arguments.calendarIdentifier {
-        case .absent:
-            return
-        case let .present(calendarIdentifier):
-            guard let calendarIdentifier else { return }
+        if case let .present(calendarIdentifier?) = arguments.calendarIdentifier {
             let calendars = try reminderCalendars(calendarIdentifier: calendarIdentifier)
             guard let calendar = calendars.first else {
                 throw EventKitProviderError.invalidArguments(
                     "Unknown calendar_identifier: \(calendarIdentifier)"
                 )
             }
+            try review?.inspect(reminder: reminder, destination: calendar)
             reminder.calendar = calendar
+        } else {
+            try review?.inspect(reminder: reminder)
         }
     }
 

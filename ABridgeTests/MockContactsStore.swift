@@ -135,7 +135,7 @@ final class MockContactsStore: ContactsStoreing {
         }
     }
 
-    func updateGroup(identifier: String, fields: [String: Any]) throws -> CNGroup {
+    func updateGroup(identifier: String, fields: [String: Any], review: NativeActionReview? = nil) throws -> CNGroup {
         if let fetchError {
             throw fetchError
         }
@@ -149,11 +149,14 @@ final class MockContactsStore: ContactsStoreing {
         }
 
         try ContactsGroupDeserialization.applyWritableFields(from: fields, to: mutable)
+        try review?.inspect(ContactsSerialization.groupJSONObject(from: groups[index]))
         groups[index] = mutable
         return mutable
     }
 
-    func createGroup(in containerIdentifier: String, name: String) throws -> CNGroup {
+    func createGroup(in containerIdentifier: String, name: String,
+                     review: NativeActionReview? = nil) throws -> CNGroup
+    {
         if let fetchError {
             throw fetchError
         }
@@ -164,12 +167,15 @@ final class MockContactsStore: ContactsStoreing {
 
         let group = CNMutableGroup()
         group.name = name
+        try review?.inspect(container: containerIdentifier, in: self)
         groups.append(group)
         lastCreatedGroupContainerIdentifier = containerIdentifier
         return group
     }
 
-    func createContact(in containerIdentifier: String, contact: CNMutableContact) throws -> CNContact {
+    func createContact(in containerIdentifier: String, contact: CNMutableContact,
+                       review: NativeActionReview? = nil) throws -> CNContact
+    {
         if let fetchError {
             throw fetchError
         }
@@ -182,12 +188,13 @@ final class MockContactsStore: ContactsStoreing {
             throw ContactsProviderError.contactsError("Failed to copy contact")
         }
 
+        try review?.inspect(container: containerIdentifier, in: self)
         contacts.append(saved)
         contactContainers[saved.identifier] = containerIdentifier
         return saved
     }
 
-    func deleteContact(identifier: String) throws {
+    func deleteContact(identifier: String, review: NativeActionReview? = nil) throws {
         if let fetchError {
             throw fetchError
         }
@@ -196,10 +203,11 @@ final class MockContactsStore: ContactsStoreing {
             throw ContactsProviderError.invalidArguments("Unknown contact_identifier: \(identifier)")
         }
 
+        try review?.inspect(contacts: [contacts[index]], in: self)
         contacts.remove(at: index)
     }
 
-    func deleteGroup(identifier: String) throws {
+    func deleteGroup(identifier: String, review: NativeActionReview? = nil) throws {
         if let fetchError {
             throw fetchError
         }
@@ -208,10 +216,13 @@ final class MockContactsStore: ContactsStoreing {
             throw ContactsProviderError.invalidArguments("Unknown group_identifier: \(identifier)")
         }
 
+        try review?.inspect(ContactsSerialization.groupJSONObject(from: groups[index]))
         groups.remove(at: index)
     }
 
-    func updateContact(identifier: String, fields: [String: Any]) throws -> CNContact {
+    func updateContact(identifier: String, fields: [String: Any],
+                       review: NativeActionReview? = nil) throws -> CNContact
+    {
         if let fetchError {
             throw fetchError
         }
@@ -225,11 +236,14 @@ final class MockContactsStore: ContactsStoreing {
         }
 
         try ContactsDeserialization.applyWritableFields(from: fields, to: mutable)
+        try review?.inspect(contacts: [contacts[index]], in: self)
         contacts[index] = mutable
         return mutable
     }
 
-    func linkContacts(fromIdentifier: String, toIdentifier: String) throws -> CNContact {
+    func linkContacts(fromIdentifier: String, toIdentifier: String,
+                      review: NativeActionReview? = nil) throws -> CNContact
+    {
         if let fetchError {
             throw fetchError
         }
@@ -256,11 +270,12 @@ final class MockContactsStore: ContactsStoreing {
             )
         }
 
+        try review?.inspect(contacts: [contacts[fromIndex], toContact], in: self)
         contacts.remove(at: fromIndex)
         return toContact
     }
 
-    func unlinkContact(identifier: String) throws -> CNContact {
+    func unlinkContact(identifier: String, review: NativeActionReview? = nil) throws -> CNContact {
         if let fetchError {
             throw fetchError
         }
@@ -273,6 +288,7 @@ final class MockContactsStore: ContactsStoreing {
             throw ContactsProviderError.invalidArguments("Unknown contact_identifier: \(identifier)")
         }
 
+        try review?.inspect(contacts: [contact], in: self)
         return contact
     }
 }

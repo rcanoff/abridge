@@ -154,18 +154,59 @@ pub(crate) fn check_destination(requested: &str, home: &Path) -> MailResult<Path
   Ok(canonical)
 }
 
+/// Plan without creating anything. A reviewed destination cannot be silently replaced or renamed.
+pub(in crate::mail) struct ExportPath {
+  pub path: PathBuf,
+  parent_id: Option<(u64, u64)>,
+}
+
+fn parent_id(path: &Path) -> MailResult<(u64, u64)> {
+  use std::os::unix::fs::MetadataExt;
+  let metadata = path.metadata().map_err(|error| write_failed(&error))?;
+  Ok((metadata.dev(), metadata.ino()))
+}
+
+pub(super) fn plan(requested: Option<&str>, name: &str) -> MailResult<ExportPath> {
+  if let Some(requested) = requested {
+    let home = std::env::home_dir().ok_or_else(|| refused(requested, "cannot be checked: no home folder"))?;
+    let parent = check_destination(requested, &home)?;
+    return Ok(ExportPath {
+      path: parent.join(name),
+      parent_id: Some(parent_id(&parent)?),
+    });
+  }
+  let mut bytes = [0; 16];
+  getrandom::fill(&mut bytes).map_err(|_| {
+    MailError::new(
+      "export_failed",
+      "Cannot prepare a private export folder. Nothing was written",
+    )
+  })?;
+  let random = u128::from_be_bytes(bytes);
+  Ok(ExportPath {
+    path: export_root().join(format!("mail-export-{random:x}-0")).join(name),
+    parent_id: None,
+  })
+}
+
 /// Creates the export folder `name` (already a clean name) in `requested`, or in the private export root.
-pub(crate) fn create<'a>(
+pub(in crate::mail) fn create<'a>(
   requested: Option<&str>,
   name: &str,
   accounts: impl Iterator<Item = &'a str>,
   include_attachments: bool,
+  planned: Option<ExportPath>,
 ) -> MailResult<Destination> {
   match requested {
     Some(requested) => {
       let home = std::env::home_dir().ok_or_else(|| refused(requested, "cannot be checked: no home folder"))?;
       let parent = check_destination(requested, &home)?;
       let path = parent.join(name);
+      if let Some(planned) = planned
+        && (planned.path != path || planned.parent_id != Some(parent_id(&parent)?))
+      {
+        return Err(crate::approval::Refusal::Changed.into());
+      }
       let dir = new_dir(&path).map_err(|error| match error.kind() {
         ErrorKind::AlreadyExists => MailError::new(
           "destination_exists",
@@ -195,10 +236,14 @@ pub(crate) fn create<'a>(
         ids.push('\n');
       }
       for attempt in 0..16u32 {
-        let stamp = std::time::SystemTime::now()
-          .duration_since(std::time::UNIX_EPOCH)
-          .map_or(0, |elapsed| elapsed.as_nanos());
-        let path = root.join(format!("mail-export-{stamp:x}-{attempt}")).join(name);
+        let path = if let Some(plan) = &planned {
+          plan.path.clone()
+        } else {
+          let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+          root.join(format!("mail-export-{stamp:x}-{attempt}")).join(name)
+        };
         let Some(holder) = path.parent() else { continue };
         match new_dir(holder) {
           Ok(parent) => {
@@ -206,7 +251,7 @@ pub(crate) fn create<'a>(
               .write_bytes(ACCOUNT_FILE, ids.as_bytes())
               .map_err(|error| write_failed(&error))?;
           }
-          Err(error) if error.kind() == ErrorKind::AlreadyExists => continue,
+          Err(error) if planned.is_none() && error.kind() == ErrorKind::AlreadyExists => continue,
           Err(error) => return Err(write_failed(&error)),
         }
         let dir = new_dir(&path).map_err(|error| write_failed(&error))?;

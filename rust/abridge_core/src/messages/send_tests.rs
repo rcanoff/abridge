@@ -638,7 +638,7 @@ fn a_failed_staging_removes_the_copies_already_made() {
   let store = sample_store();
   let first = home_file(&store, "first.txt", b"one");
   let gone = store.path.with_file_name("missing-second.txt");
-  let error = super::send::stage_files(&store.path, &[first, gone]).expect_err("second copy fails");
+  let error = super::send::stage_files(&store.path, &[first, gone], None).expect_err("second copy fails");
   assert_eq!(error.code, "send_failed");
   assert!(error.message.contains("nothing was sent"));
   let root = store
@@ -899,4 +899,99 @@ fn a_timeout_after_rows_appeared_does_not_blame_a_permission_prompt() {
   assert_eq!(error.code, "send_unconfirmed");
   assert!(!error.message.contains("permission prompt"), "{}", error.message);
   assert!(error.message.contains("1 of 2 part(s)"), "{}", error.message);
+}
+
+#[test]
+fn approval_binds_group_participants_and_file_bytes_before_send() {
+  use crate::approval::tests::with_review;
+  for case in ["deny", "participants", "file", "send"] {
+    let store = sample_store();
+    let runner = fake(&store, Fake::Deliver);
+    let file = home_file(&store, "report.txt", b"public");
+    let args = json!({"chat_name":"Trip Crew", "text":"Review me", "file_paths":[file]});
+    let result = with_review(
+      "messages_send_message",
+      &[],
+      |preview| {
+        assert_eq!(preview["recipient"]["chat_identifier"], super::fixture::GROUP);
+        assert_eq!(preview["recipient"]["participants"].as_array().unwrap().len(), 3);
+        assert_eq!(preview["files"][0]["bytes"], 6);
+        assert_eq!(preview["text"], "Review me");
+        assert!(!store.path.with_file_name("Attachments").join("abridge").exists());
+        if case == "participants" {
+          store
+            .connection()
+            .execute("INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (2,3)", [])
+            .unwrap();
+        } else if case == "file" {
+          std::fs::write(&file, b"secret").unwrap();
+        }
+        case != "deny"
+      },
+      |review| super::send::send_message(&store.path, &args, &Context::store_only(), Some(review)),
+    );
+    if case == "send" {
+      assert_eq!(result.unwrap()["messages"][0]["status"], "delivered");
+      assert_eq!(runner.request()["expected_handles"].as_array().unwrap().len(), 3);
+      assert_eq!(runner.calls(), 1);
+      assert_eq!(runner.request()["chat_guid"], super::fixture::GROUP);
+      assert_eq!(
+        std::fs::read(runner.request()["files"][0].as_str().unwrap()).unwrap(),
+        b"public"
+      );
+    } else {
+      assert_eq!(
+        result.unwrap_err().code,
+        if case == "deny" {
+          "approval_denied"
+        } else {
+          "approval_target_changed"
+        }
+      );
+      assert_eq!(runner.calls(), 0);
+    }
+  }
+}
+
+#[test]
+fn staged_files_are_removed_only_for_definite_pre_dispatch_failures() {
+  use crate::approval::tests::with_review;
+  for (phase, sent, code) in [
+    ("launch_failed", 0, "send_failed"),
+    ("unknown", 0, "send_unconfirmed"),
+    ("not_started", 0, "approval_target_changed"),
+    ("dispatch_started", 0, "send_unconfirmed"),
+    ("dispatch_started", 1, "send_unconfirmed"),
+  ] {
+    let store = sample_store();
+    let original = home_file(&store, "report.txt", b"private");
+    let args = json!({"chat_name":"Trip Crew", "text":"Review me", "file_paths":[original]});
+    let _runner = set_runner_for_test(move |request| {
+      assert_eq!(
+        std::fs::read(request["files"][0].as_str().unwrap()).unwrap(),
+        b"private"
+      );
+      match phase {
+        "launch_failed" => return Err(MessagesError::new("send_failed", "osascript could not be started")),
+        "unknown" => return super::osascript::parse_outcome(""),
+        _ => {}
+      }
+      super::osascript::parse_outcome(&json!({"phase":phase, "sent":sent, "reason":"target_changed"}).to_string())
+    });
+    let result = with_review(
+      "messages_send_message",
+      &[],
+      |_| true,
+      |review| super::send::send_message(&store.path, &args, &Context::store_only(), Some(review)),
+    );
+    assert_eq!(result.unwrap_err().code, code);
+    let root = store.path.with_file_name("Attachments").join("abridge");
+    let mut copies = std::fs::read_dir(root).unwrap();
+    if code == "send_unconfirmed" {
+      let copy = copies.next().unwrap().unwrap().path().join("report.txt");
+      assert_eq!(std::fs::read(copy).unwrap(), b"private");
+    }
+    assert!(copies.next().is_none());
+    assert_eq!(std::fs::read(original).unwrap(), b"private");
+  }
 }
