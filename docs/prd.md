@@ -86,6 +86,7 @@ The application stores only:
 - operational state
 - local usage audit logs (operational metadata only, not Apple framework data or mail)
 - the encrypted mail cache, one database per account
+- private group-selection records for Messages: group fingerprints and revisions only, never raw IDs, names, handles, or message content
 - files an agent exports (messages or attachments): in a private temporary directory that later exports clear after 24 hours, or in a new folder inside a folder the caller names in the user's home
 - copies of the files an agent sends through Messages, in Messages' own attachments folder (`~/Library/Messages/Attachments/abridge/`), where they stay after the send
 
@@ -344,7 +345,7 @@ Requirements:
 - Contact selections cover individual cards, not other cards linked to the same person. Unshared contacts are not used to find or name people in Messages.
 - An item that is missing or cannot be matched exactly gives no access. Settings marks it unavailable until the user removes or reselects it; ABridge never substitutes a similar item.
 - Limits apply to the shared items, not to what people wrote inside them.
-- Presets keep existing selections and **Ask** choices for retained actions. They cannot add one of these apps before the user sets it up. Apps that are already paused stay paused unless the user changes them.
+- Presets keep existing selections and **Ask** choices for retained actions. They cannot add one of these apps before the user sets it up. Unchecked apps are cleared, except that Contacts, Messages and Notes stay paused with their choices if they were already paused.
 - Duplicating an agent copies its selections. Upgrading keeps **All** and **Ask** for agents that already use these apps.
 - **Test access** checks a specific current item, or both folders for a move, and reports when an action would **Ask**. It never runs the action.
 
@@ -391,7 +392,7 @@ Authorization: Bearer <key>
 | Format | Prefixed identifier, e.g. `ab_live_<random>` |
 | Storage | macOS Keychain (Swift); Rust receives at runtime only |
 | UI | Masked by default (e.g. `ab_live_••••••••3f9a`); Copy reveals full key |
-| Rotation | User-initiated reset; server restarts with new key |
+| Rotation | User-initiated reset; the new key applies live, without a server restart. Endpoint or transport changes may still rebuild the server |
 | Logging | Bearer tokens and API keys must never appear in logs |
 
 `/health` does not require authentication. All MCP routes require a valid Bearer token. A client whose setup command cannot send a header may put the key in the address instead, as the last path segment: `POST /mcp/<key>`.
@@ -469,6 +470,7 @@ ABridge stores only:
 - operational state
 - local usage audit logs (metadata only)
 - the mail cache: one encrypted database per account
+- private group-selection records for Messages: group fingerprints and revisions only, never raw IDs, names, handles, or message content
 
 Apple data remains owned by Apple frameworks or, for providers without a public framework, the Apple app. Mail remains owned by each account's server.
 

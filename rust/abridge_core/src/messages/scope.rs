@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 use std::path::Path;
+use std::time::Instant;
 
 use super::error::MessagesError;
 use super::rows::VISIBLE;
@@ -17,6 +18,9 @@ use super::store;
 use crate::AgentResourceChoice;
 
 mod revisions;
+#[cfg(test)]
+pub(super) use revisions::hold_markers;
+pub(super) use revisions::observe;
 
 const GROUP_STYLE: i64 = 43;
 const DIRECT_STYLE: i64 = 45;
@@ -102,14 +106,15 @@ type PerChat<T> = HashMap<i64, Option<BTreeSet<T>>>;
 
 /// The chats Settings offers, by label. Local only: labels hold handles and group names.
 pub(crate) fn settings_chats(path: &Path) -> Result<Vec<AgentResourceChoice>, MessagesError> {
-  let mut choices: Vec<AgentResourceChoice> = store::with_snapshot(path, |conn| revisions::current(path, conn, true))?
-    .into_iter()
-    .map(|chat| AgentResourceChoice {
-      title: chat.title(),
-      supports_selected_send: !chat.handles.is_empty() && selected_service(&chat.service).is_some(),
-      id: chat.id,
-    })
-    .collect();
+  let mut choices: Vec<AgentResourceChoice> =
+    store::with_read_transaction(path, false, |conn| revisions::current(path, conn, true, None))?
+      .into_iter()
+      .map(|chat| AgentResourceChoice {
+        title: chat.title(),
+        supports_selected_send: !chat.handles.is_empty() && selected_service(&chat.service).is_some(),
+        id: chat.id,
+      })
+      .collect();
   let mut uses: HashMap<String, usize> = HashMap::new();
   for choice in &choices {
     *uses.entry(choice.title.clone()).or_default() += 1;
@@ -126,11 +131,17 @@ pub(crate) fn settings_chats(path: &Path) -> Result<Vec<AgentResourceChoice>, Me
 
 /// Limits every later read on this snapshot to the selected chats. Only the connection's in-memory temporary schema
 /// changes; the store itself is open read-only.
-pub(super) fn apply(path: &Path, conn: &Connection, chat_ids: &[String]) -> Result<(), MessagesError> {
+pub(super) fn apply(
+  path: &Path,
+  conn: &Connection,
+  chat_ids: &[String],
+  deadline: Option<Instant>,
+) -> Result<(), MessagesError> {
   let choices = if chat_ids.is_empty() {
+    observe(path, conn, deadline)?;
     Vec::new()
   } else {
-    revisions::current(path, conn, false)?
+    revisions::current(path, conn, false, deadline)?
   };
   conn.execute_batch("PRAGMA query_only=OFF; CREATE TEMP TABLE abridge_scope_chat (id INTEGER PRIMARY KEY);")?;
   if !chat_ids.is_empty() {
@@ -685,17 +696,17 @@ mod tests {
 
   #[test]
   fn purging_a_membership_event_cannot_restore_an_old_selection() {
-    for observe_in_settings in [false, true] {
+    for observer in ["settings", "selected", "all"] {
       let store = sample_store();
       let group = grant(&store, "Trip Crew");
       let direct = grant(&store, JORDAN);
       group_event(&store, "G-EXPIRED", 1, 0);
       recover_from(&store, "G-EXPIRED", 2);
       drop_live_rows(&store, "G-EXPIRED");
-      if observe_in_settings {
-        assert_ne!(grant(&store, "Trip Crew"), group);
-      } else {
-        assert!(read(&store, Some(&group), CHATS).is_empty());
+      match observer {
+        "settings" => assert_ne!(grant(&store, "Trip Crew"), group),
+        "all" => assert!(read(&store, None, CHATS).contains(&GROUP.to_owned())),
+        _ => assert!(read(&store, Some(&group), CHATS).is_empty()),
       }
       change(
         &store,
@@ -728,6 +739,27 @@ mod tests {
     assert!(read(&store, Some(&interim), CHATS).is_empty());
     let fresh = grant(&store, "Trip Crew");
     assert_eq!(read(&store, Some(&fresh), CHATS), [GROUP]);
+  }
+
+  #[test]
+  fn an_unrestricted_reader_retires_another_agents_changed_membership() {
+    let store = sample_store();
+    let group = grant(&store, "Trip Crew");
+    let direct = grant(&store, JORDAN);
+    change(
+      &store,
+      "INSERT INTO chat_handle_join (chat_id, handle_id) VALUES (2, 3)",
+    );
+    let participants = read(
+      &store,
+      None,
+      "SELECT id FROM handle JOIN chat_handle_join ON handle.ROWID=handle_id WHERE chat_id=2",
+    );
+    assert!(participants.iter().any(|id| id == CASEY));
+    change(&store, "DELETE FROM chat_handle_join WHERE chat_id=2 AND handle_id=3");
+    assert!(read(&store, Some(&group), CHATS).is_empty());
+    assert_eq!(read(&store, Some(&direct), CHATS), [DIRECT]);
+    assert_ne!(grant(&store, "Trip Crew"), group);
   }
 
   struct NoVision;

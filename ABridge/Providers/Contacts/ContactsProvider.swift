@@ -110,15 +110,14 @@ final class ContactsProvider {
         return store.defaultContainerIdentifier()
     }
 
+    /// `container_identifier` is null when the store can't provide it, as for a selected card.
     func contactJSONObject(from contact: CNContact, containerIdentifier: String? = nil) -> [String: Any] {
         var object = ContactsSerialization.contactJSONObject(
             from: contact,
             includingRelations: !(store is SelectedContactsStore)
         )
         let resolved = store.containerIdentifiers(forContact: contact.identifier).first ?? containerIdentifier
-        if let resolved {
-            object["container_identifier"] = resolved
-        }
+        object["container_identifier"] = resolved as Any? ?? NSNull()
         return object
     }
 }

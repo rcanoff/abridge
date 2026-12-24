@@ -83,21 +83,29 @@ thread_local! {
 pub(crate) fn search_notes(source: Source<'_>, arguments: &Value) -> Result<Value, NotesError> {
   super::resolve::check_folder_choice(arguments, false)?;
   let (limit, offset) = limit_offset(arguments)?;
-  ranked(source, arguments, offset, limit)
+  ranked(source, arguments, offset, limit, Some)
 }
 
 /// The best `window` hits for the search across apps, which pages its own merged results. `window`
-/// is not held to the tool's `limit`.
+/// is not held to the tool's `limit`. `project` reduces or drops each hit as it is shaped, so a deep
+/// window never holds every full hit.
 pub(crate) fn search_window(
   path: &Path,
   query: &str,
   window: usize,
   folders: Option<&[String]>,
+  project: fn(Value) -> Option<Value>,
 ) -> Result<Value, NotesError> {
-  ranked(Source { path, folders }, &json!({ "query": query }), 0, window)
+  ranked(Source { path, folders }, &json!({ "query": query }), 0, window, project)
 }
 
-fn ranked(source: Source<'_>, arguments: &Value, offset: usize, limit: usize) -> Result<Value, NotesError> {
+fn ranked(
+  source: Source<'_>,
+  arguments: &Value,
+  offset: usize,
+  limit: usize,
+  project: fn(Value) -> Option<Value>,
+) -> Result<Value, NotesError> {
   let query_text = query::required_identifier(arguments, "query")?;
   let modified_after = optional_bound(arguments, "modified_after")?;
   let modified_before = optional_bound(arguments, "modified_before")?;
@@ -120,7 +128,7 @@ fn ranked(source: Source<'_>, arguments: &Value, offset: usize, limit: usize) ->
   let hits = fuzzy::search(&docs, &query_text, offset, limit);
   let payload = hits
     .iter()
-    .map(|hit| hit_json(path, &index.snap, selected[hit.index], hit))
+    .filter_map(|hit| project(hit_json(path, &index.snap, selected[hit.index], hit)))
     .collect();
   Ok(Value::Array(payload))
 }

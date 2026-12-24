@@ -108,7 +108,9 @@ struct ContactScopeTests {
         for operation in ["get_contact", "update_contact"] {
             let response = try call(operation, ["contact_identifier": home.identifier], ids: selected)
             #expect(response.ok)
-            #expect(response.payloadJson.contains(#""contact_relations":null"#))
+            let card = try JSONSerialization.jsonObject(with: Data(response.payloadJson.utf8)) as? [String: Any]
+            #expect(card?["contact_relations"] is NSNull)
+            #expect(card?["container_identifier"] is NSNull)
             #expect(response.payloadJson.contains("Hidden") == false)
             #expect(response.payloadJson.contains("container-1") == false)
         }
@@ -297,11 +299,7 @@ extension ContactScopeTests {
         #expect(update.prepare() == nil)
         #expect(store.cards.map(\.givenName) == ["Riley", "Riley"])
         let response = update.execute { authorized }
-        if authorized {
-            #expect(response?.ok == true)
-        } else {
-            #expect(response == nil)
-        }
+        #expect(response?.ok == (authorized ? true : nil))
         #expect(store.cards.map(\.identifier) == [home.identifier, work.identifier])
         #expect(store.cards.map(\.givenName) == [authorized ? "Morgan" : "Riley", "Riley"])
         let after = try #require(store.cards.last)

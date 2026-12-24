@@ -3,7 +3,7 @@
 
 use rusqlite::{Connection, ErrorCode, OpenFlags};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::error::MessagesError;
 use super::scope;
@@ -28,19 +28,42 @@ pub(crate) fn with_scoped_snapshot<T>(
   chat_ids: Option<&[String]>,
   read: impl FnOnce(&Connection) -> Result<T, MessagesError>,
 ) -> Result<T, MessagesError> {
+  with_snapshot_until(path, chat_ids, None, read)
+}
+
+/// Confirmation and settling must not wait on another caller's registry lock beyond their remaining budget.
+pub(super) fn with_snapshot_until<T>(
+  path: &Path,
+  chat_ids: Option<&[String]>,
+  deadline: Option<Instant>,
+  read: impl FnOnce(&Connection) -> Result<T, MessagesError>,
+) -> Result<T, MessagesError> {
+  with_read_transaction(path, chat_ids.is_some(), |conn| {
+    if let Some(ids) = chat_ids {
+      scope::apply(path, conn, ids, deadline)?;
+    } else {
+      scope::observe(path, conn, deadline)?;
+    }
+    read(conn)
+  })
+}
+
+/// Settings handles group issuance and retirement together on its own first read.
+pub(super) fn with_read_transaction<T>(
+  path: &Path,
+  projection: bool,
+  read: impl FnOnce(&Connection) -> Result<T, MessagesError>,
+) -> Result<T, MessagesError> {
   #[cfg(test)]
   if take_snapshot_fault() {
     return Err(MessagesError::new("messages_error", "database is locked"));
   }
   let conn = open_read_only(path)?;
-  if chat_ids.is_some() {
+  if projection {
     // Keep the entire private projection in memory. This must precede the transaction.
     conn.execute_batch("PRAGMA temp_store=MEMORY")?;
   }
   let tx = conn.unchecked_transaction()?;
-  if let Some(ids) = chat_ids {
-    scope::apply(path, &tx, ids)?;
-  }
   let result = read(&tx);
   tx.rollback()?;
   result

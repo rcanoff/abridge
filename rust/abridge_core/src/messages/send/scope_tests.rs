@@ -304,6 +304,10 @@ fn a_send_only_agent_confirms_files_from_the_store_alone() {
   for (recorded, selected, read_attachments, confirmed) in [
     (Recorded::Staged, true, false, true),
     (Recorded::Tilde, true, false, true),
+    (Recorded::Staged, true, true, true),
+    (Recorded::Tilde, true, true, true),
+    (Recorded::Staged, false, true, true),
+    (Recorded::Tilde, false, true, true),
     (Recorded::Copy, true, false, false),
     (Recorded::Copy, true, true, true),
     (Recorded::Copy, false, false, false),
@@ -366,62 +370,72 @@ fn a_send_only_agent_confirms_files_from_the_store_alone() {
 
 #[test]
 fn an_unreadable_copy_does_not_hide_the_next_staged_file() {
-  for (selected, second_fails) in [(true, false), (false, false), (true, true), (false, true)] {
-    let store = sample_store();
-    let path = store.path.clone();
-    let (requests, _guard) = runner(move |request| {
-      let conn = Connection::open(&path).unwrap();
-      let copy = path.with_file_name("Attachments").join("first.txt");
-      std::fs::copy(request["files"][0].as_str().unwrap(), &copy).unwrap();
-      let second = request["files"][1].as_str().unwrap();
-      for (guid, name, filename) in [
-        ("FIRST", "first.txt", copy.to_str().unwrap()),
-        ("SECOND", "second.txt", second),
-      ] {
-        let failed = second_fails && guid == "SECOND";
-        let row = insert_message(
-          &conn,
-          &Msg {
-            guid,
-            chat: 1,
-            minute: 500,
-            text: Some("\u{fffc}"),
-            from_me: true,
-            delivered: !failed,
-            error: if failed { 22 } else { 0 },
-            ..Msg::default()
-          },
-        );
-        insert_attachment(&conn, row, guid, filename, name, None);
+  // Whether the agent may read attachments, and whether the copy Messages recorded for the first file exists.
+  for (read_attachments, copy_exists) in [(false, true), (true, false), (true, true)] {
+    for (selected, second_fails) in [(true, false), (false, false), (true, true), (false, true)] {
+      let store = sample_store();
+      let path = store.path.clone();
+      let (requests, _guard) = runner(move |request| {
+        let conn = Connection::open(&path).unwrap();
+        let copy = path.with_file_name("Attachments").join("first.txt");
+        if copy_exists {
+          std::fs::copy(request["files"][0].as_str().unwrap(), &copy).unwrap();
+        }
+        // The recorded staging path is proof even after Messages removes the file.
+        let second = request["files"][1].as_str().unwrap();
+        std::fs::remove_file(second).unwrap();
+        for (guid, name, filename) in [
+          ("FIRST", "first.txt", copy.to_str().unwrap()),
+          ("SECOND", "second.txt", second),
+        ] {
+          let failed = second_fails && guid == "SECOND";
+          let row = insert_message(
+            &conn,
+            &Msg {
+              guid,
+              chat: 1,
+              minute: 500,
+              text: Some("\u{fffc}"),
+              from_me: true,
+              delivered: !failed,
+              error: if failed { 22 } else { 0 },
+              ..Msg::default()
+            },
+          );
+          insert_attachment(&conn, row, guid, filename, name, None);
+        }
+        Ok(ScriptOutcome::Accepted { sent: 2 })
+      });
+      let _budget = set_test_budget(Duration::ZERO);
+      let ids = [id_of(&store.path, DIRECT)];
+      let ctx = Context {
+        read_attachments,
+        chat_ids: selected.then_some(&ids),
+        ..Context::store_only()
+      };
+      let arguments = json!({
+        "chat_identifier": DIRECT,
+        "file_paths": [home_file(&store, "first.txt"), home_file(&store, "second.txt")],
+      });
+      let result = send_message(&store.path, &arguments, &ctx, None);
+      let first_confirmed = read_attachments && copy_exists;
+      if first_confirmed && !second_fails {
+        let sent = result.expect("both files confirmed");
+        assert_eq!(sent["messages"].as_array().map(Vec::len), Some(2));
+      } else {
+        let error = result.expect_err("a file failed or is unconfirmed");
+        let (code, words) = match (second_fails, first_confirmed) {
+          (true, true) => ("send_failed", "Confirmed sent: 1. Unconfirmed: 0."),
+          (true, false) => ("send_failed", "Confirmed sent: 0. Unconfirmed: 1."),
+          (false, _) => ("send_unconfirmed", "confirmed 1 of 2"),
+        };
+        assert_eq!(error.code, code);
+        assert!(error.message.contains(words), "{}", error.message);
+        assert_eq!(error.message.contains("1 of 2 as not delivered"), second_fails);
+        assert!(error.message.contains("Check Messages before retrying"));
       }
-      Ok(ScriptOutcome::Accepted { sent: 2 })
-    });
-    let _budget = set_test_budget(Duration::ZERO);
-    let ids = [id_of(&store.path, DIRECT)];
-    let ctx = Context {
-      read_attachments: false,
-      chat_ids: selected.then_some(&ids),
-      ..Context::store_only()
-    };
-    let arguments = json!({
-      "chat_identifier": DIRECT,
-      "file_paths": [home_file(&store, "first.txt"), home_file(&store, "second.txt")],
-    });
-    let error = send_message(&store.path, &arguments, &ctx, None).expect_err("first file unconfirmed");
-    if second_fails {
-      assert_eq!(error.code, "send_failed");
-      assert!(error.message.contains("1 of 2 as not delivered"), "{}", error.message);
-      assert!(
-        error.message.contains("Confirmed sent: 0. Unconfirmed: 1."),
-        "{}",
-        error.message
-      );
-    } else {
-      assert_eq!(error.code, "send_unconfirmed");
-      assert!(error.message.contains("confirmed 1 of 2"), "{}", error.message);
+      assert_eq!(requests.lock().unwrap().len(), 1);
     }
-    assert!(error.message.contains("Check Messages before retrying"));
-    assert_eq!(requests.lock().unwrap().len(), 1);
   }
 }
 
@@ -589,6 +603,54 @@ fn confirmation_stays_inside_the_selection() {
 }
 
 #[test]
+fn a_busy_group_registry_cannot_pin_confirmation_or_settling() {
+  use super::super::scope::hold_markers;
+  use crate::private_dir::OpenDir;
+
+  thread_local! {
+    static HELD: std::cell::Cell<Option<(OpenDir, std::time::Instant)>> = const { std::cell::Cell::new(None) };
+  }
+  fn hold(path: &Path) {
+    HELD.set(Some((hold_markers(path), std::time::Instant::now())));
+  }
+
+  for settling in [false, true] {
+    let store = sample_store();
+    let ids = [id_of(&store.path, DIRECT)];
+    let path = store.path.clone();
+    let (requests, _guard) = runner(move |request| {
+      deliver(&path, request)?;
+      if settling {
+        Connection::open(&path)
+          .unwrap()
+          .execute(
+            "UPDATE message SET is_sent = 0, is_delivered = 0, date_delivered = 0 WHERE guid = 'SCOPED-SEND'",
+            [],
+          )
+          .unwrap();
+        RUN_ON_SETTLE.set(Some(hold));
+      } else {
+        hold(&path);
+      }
+      Ok(ScriptOutcome::Accepted { sent: 1 })
+    });
+    let _budget = set_test_budget(Duration::from_millis(100));
+    let result = send(&store, &ids, &json!({ "to": JORDAN, "text": "Hello" }));
+    let (_, start) = HELD.take().expect("lock held through the deadline");
+    assert!(
+      start.elapsed() < Duration::from_millis(450),
+      "registry wait ignored the 100 ms budget"
+    );
+    if settling {
+      assert_eq!(result.unwrap()["messages"][0]["status"], "sending");
+    } else {
+      assert_eq!(result.unwrap_err().code, "send_unconfirmed");
+    }
+    assert_eq!(requests.lock().unwrap().len(), 1);
+  }
+}
+
+#[test]
 fn a_timed_out_send_whose_membership_changed_does_not_ask_for_permission() {
   fn add_member(path: &Path) {
     Connection::open(path)
@@ -623,6 +685,7 @@ fn a_timed_out_send_whose_membership_changed_does_not_ask_for_permission() {
     assert!(error.message.contains("may have been sent"), "{}", error.message);
     assert!(error.message.contains("before retrying"), "{}", error.message);
     assert!(!error.message.contains("permission"), "{}", error.message);
+    assert!(!error.message.contains("accepted"), "{}", error.message);
     assert_eq!(requests.lock().unwrap().len(), 1);
   }
 }

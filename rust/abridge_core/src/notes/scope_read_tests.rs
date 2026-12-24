@@ -532,15 +532,18 @@ fn search_window_ranks_like_search_without_its_limit() {
   let ids = archive(&path);
   let public = call_with_store(&path, "search_notes", &json!({ "query": "archive", "limit": 100 })).unwrap();
   assert_eq!(public.as_array().unwrap().len(), 3);
-  assert_eq!(search_window(&path, "archive", usize::MAX, None).unwrap(), public);
-  let first = search_window(&path, "archive", 1, None).unwrap();
+  assert_eq!(search_window(&path, "archive", usize::MAX, None, Some).unwrap(), public);
+  let first = search_window(&path, "archive", 1, None, Some).unwrap();
   assert_eq!(first.as_array().unwrap(), &public.as_array().unwrap()[..1]);
   let over_limit = call_with_store(&path, "search_notes", &json!({ "query": "archive", "limit": 101 }));
   assert_eq!(over_limit.unwrap_err().code, "notes_error");
 
   let selected = scoped(&path, "search_notes", json!({ "query": "archive" }), &ids).unwrap();
-  assert_eq!(search_window(&path, "archive", 500, Some(&ids)).unwrap(), selected);
-  assert_eq!(search_window(&path, "alpha", 500, Some(&ids)).unwrap(), json!([]));
+  assert_eq!(
+    search_window(&path, "archive", 500, Some(&ids), Some).unwrap(),
+    selected
+  );
+  assert_eq!(search_window(&path, "alpha", 500, Some(&ids), Some).unwrap(), json!([]));
 }
 
 #[test]
@@ -556,7 +559,7 @@ fn search_window_passes_the_public_limit() {
   let public = scoped(&path, "search_notes", json!({ "query": "lantern", "limit": 100 }), &ids).unwrap();
   assert_eq!(public.as_array().unwrap().len(), 100);
   for folders in [None, Some(ids.as_slice())] {
-    let window = search_window(&path, "lantern", 500, folders).unwrap();
+    let window = search_window(&path, "lantern", 500, folders, Some).unwrap();
     assert_eq!(window.as_array().unwrap().len(), 101);
   }
 }

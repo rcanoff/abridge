@@ -15,6 +15,7 @@ use crate::approval::{Refusal, Review};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::fs::File;
 use std::io::Read;
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
@@ -202,14 +203,13 @@ pub(super) fn send_message(
   }
   match outcome? {
     ScriptOutcome::Accepted { .. } => {
-      confirm(path, ctx, &request, baseline, parts, &names).map_err(|not| not.error)
+      confirm(path, ctx, &request, baseline, &names, false).map_err(|not| not.error)
     }
-    ScriptOutcome::TimedOut => confirm(path, ctx, &request, baseline, parts, &names).map_err(|not| {
+    ScriptOutcome::TimedOut => confirm(path, ctx, &request, baseline, &names, true).map_err(|not| {
       if matches!(not.read, ConfirmationRead::Seen) || not.error.code != "send_unconfirmed" {
         return not.error;
       }
-      // The chat may have left the selection, or a copied file could not be verified in time.
-      if matches!(not.read, ConfirmationRead::Unavailable) || ctx.chat_ids.is_some() || !request.files.is_empty() {
+      if matches!(not.read, ConfirmationRead::Unavailable) {
         return MessagesError::new(
           "send_unconfirmed",
           format!(
@@ -217,6 +217,10 @@ pub(super) fn send_message(
              The message may have been sent. Check Messages before retrying"
           ),
         );
+      }
+      // The chat may have left the selection, or a copied file could not be verified in time.
+      if ctx.chat_ids.is_some() || !request.files.is_empty() {
+        return not.error;
       }
       MessagesError::new(
         "send_unconfirmed",
@@ -632,16 +636,17 @@ fn before_send(mut error: MessagesError) -> MessagesError {
   error
 }
 
-/// An error after Messages accepted the send: the outcome is unknown unless Messages marked a part as failed.
-fn after_accept(error: MessagesError) -> MessagesError {
+/// An error after the script ran: the outcome is unknown unless Messages marked a part as failed. `answer` says
+/// whether Messages accepted the send or the script timed out.
+fn after_dispatch(error: MessagesError, answer: &str) -> MessagesError {
   if error.code == "send_failed" || error.code == "send_unconfirmed" {
     return error;
   }
   MessagesError::new(
     "send_unconfirmed",
     format!(
-      "Messages accepted the send, but reading the Messages store to confirm it failed ({}: {}); it may have been \
-       sent. Check with messages_list_messages before retrying",
+      "{answer}, but ABridge could not read the Messages store to confirm it ({}: {}); it may have been sent. Check \
+       with messages_list_messages before retrying",
       error.code, error.message
     ),
   )
@@ -690,34 +695,43 @@ struct NotConfirmed {
 /// mark them sent, delivered, or failed. Every phase ends at its deadline, whatever the reads do: rows never seen
 /// are `send_unconfirmed`; rows seen return as the last good read showed them. A part marked failed in any good
 /// read is `send_failed` at once. A file comparison that the deadline cuts off, or whose files change meanwhile, proves
-/// nothing: it confirms no new row and does not reject one already matched.
+/// nothing: it confirms no new row and does not reject one already matched. After `timed_out`, no error claims that
+/// Messages accepted the send.
 fn confirm(
   path: &Path,
   ctx: &Context<'_>,
   request: &Request,
   baseline: i64,
-  parts: usize,
   names: &Names,
+  timed_out: bool,
 ) -> Result<Value, NotConfirmed> {
+  let parts = request.parts();
+  let answer = if timed_out {
+    "Messages did not answer within 60 seconds"
+  } else {
+    "Messages accepted the send"
+  };
   // The response checks attachment files only for an agent that may read them.
   let attachment_store = ctx.read_attachments.then_some(path);
   let deadline = Instant::now() + confirm_budget();
   let mut settle_deadline: Option<Instant> = None;
   let mut last_good: Option<Value> = None;
-  let mut found = 0;
+  // A row that appeared may still be pending, so rows seen and parts marked sent are counted apart.
+  let (mut found, mut sent) = (0, 0);
   let mut matched = Vec::new();
   let mut verified = Vec::new();
   loop {
-    let outcome = store::with_scoped_snapshot(path, ctx.chat_ids, |conn| {
-      let file_deadline = settle_deadline.unwrap_or(deadline);
+    let file_deadline = settle_deadline.unwrap_or(deadline);
+    let outcome = store::with_snapshot_until(path, ctx.chat_ids, Some(file_deadline), |conn| {
       let pinned = matched.len() == parts;
       let mut inconclusive = false;
       let file_offset = |remaining: &[String], filename: &str, transfer: Option<&str>| {
-        if !ctx.read_attachments {
-          // A copy we cannot read must not hide a later exact staging path. Count only what is proven.
-          return remaining
-            .iter()
-            .position(|file| recorded_at(path, Path::new(file), filename));
+        // The staging path is unique to one part, so it is proof without touching a file, and an earlier copy that
+        // cannot be verified must not hide it.
+        let recorded = recorded_path(path, filename)?;
+        let exact = remaining.iter().position(|file| Path::new(file) == recorded);
+        if exact.is_some() || !ctx.read_attachments {
+          return exact;
         }
         let staged = Path::new(remaining.first()?);
         let matched = match file_matches(path, staged, filename, transfer, file_deadline, &mut verified) {
@@ -742,7 +756,11 @@ fn confirm(
       matched = current;
       found = found.max(matched.len());
       let rows = rows::page_messages(conn, &matched, ctx)?;
-      if let Some(error) = failed_parts(&rows, parts) {
+      sent = sent.max(sent_parts(&rows));
+      if let Some(mut error) = failed_parts(&rows, parts) {
+        if timed_out {
+          error.message = format!("{answer}. {}", error.message);
+        }
         return Ok(Poll::Done(Err(error)));
       }
       if rows.len() < parts || inconclusive {
@@ -775,7 +793,7 @@ fn confirm(
       ConfirmationRead::Unavailable
     };
     let fail = |error: MessagesError| NotConfirmed {
-      error: after_accept(error),
+      error: after_dispatch(error, answer),
       read,
     };
     match outcome {
@@ -805,8 +823,8 @@ fn confirm(
           error: MessagesError::new(
             "send_unconfirmed",
             format!(
-              "Messages accepted the send. Of the requested parts, ABridge confirmed {found} of {parts} in {} seconds. \
-               The rest may have been sent. Check Messages before retrying",
+              "{answer}. In {} seconds, ABridge found {found} of {parts} requested parts in the Messages store and \
+               confirmed {sent} of {parts} as sent. The rest may have been sent. Check Messages before retrying",
               CONFIRM_BUDGET.as_secs()
             ),
           ),
@@ -825,15 +843,20 @@ fn confirm(
   }
 }
 
+/// Parts Messages marked sent, delivered, or read; a pending row is not one.
+fn sent_parts(rows: &[MessageRow]) -> usize {
+  rows
+    .iter()
+    .filter(|row| matches!(shape::status(row), "sent" | "delivered" | "read"))
+    .count()
+}
+
 /// An exact failure does not settle a missing, pending or unverifiable part of the same request.
 fn failed_parts(rows: &[MessageRow], parts: usize) -> Option<MessagesError> {
   let mut failures = rows.iter().filter(|row| row.error != 0);
   let first = failures.next()?;
   let failed = 1 + failures.count();
-  let sent = rows
-    .iter()
-    .filter(|row| matches!(shape::status(row), "sent" | "delivered" | "read"))
-    .count();
+  let sent = sent_parts(rows);
   let unknown = parts - sent - failed;
   Some(MessagesError::new(
     "send_failed",
@@ -968,11 +991,11 @@ fn new_rows(
   Ok(found)
 }
 
-/// Without attachment access, only the recorded path is proof: compare it with the staging path and touch no file.
-fn recorded_at(store: &Path, staged: &Path, filename: &str) -> bool {
+/// The path Messages recorded for an attachment, with `~/` expanded. Touches no file.
+fn recorded_path<'a>(store: &Path, filename: &'a str) -> Option<Cow<'a, Path>> {
   match filename.strip_prefix("~/") {
-    Some(rest) => store::home_of(store).is_some_and(|home| home.join(rest) == staged),
-    None => Path::new(filename) == staged,
+    Some(rest) => store::home_of(store).map(|home| Cow::Owned(home.join(rest))),
+    None => Some(Cow::Borrowed(Path::new(filename))),
   }
 }
 

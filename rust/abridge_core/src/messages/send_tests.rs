@@ -30,8 +30,8 @@ enum Fake {
   SentOnly,
   /// The first part waits to be sent; every later part is marked failed.
   FirstPendingRestFailed,
-  /// osascript times out after only the first part reached the store.
-  TimeoutPartial,
+  /// osascript times out after only the first part reached the store, in this state.
+  TimeoutPartial(RowState),
   /// osascript times out and nothing reaches the store (an unanswered consent prompt).
   TimeoutSilent,
   /// osascript times out, but the rows appear.
@@ -108,8 +108,8 @@ fn fake(store: &Fixture, behavior: Fake) -> Runner {
       Fake::Pending => write_rows(&path, request, parts, RowState::Pending),
       Fake::SentOnly => write_rows(&path, request, parts, RowState::Sent),
       Fake::FirstPendingRestFailed => write_rows(&path, request, parts, RowState::FirstPendingRestFailed),
-      Fake::TimeoutPartial => {
-        write_rows(&path, request, 1, RowState::Pending);
+      Fake::TimeoutPartial(state) => {
+        write_rows(&path, request, 1, state);
         return Ok(ScriptOutcome::TimedOut);
       }
     }
@@ -1112,19 +1112,55 @@ fn a_failed_part_in_any_good_read_wins() {
 }
 
 #[test]
-fn a_timeout_after_rows_appeared_does_not_blame_a_permission_prompt() {
+fn a_failed_part_after_a_timeout_reports_both() {
   let store = sample_store();
-  let _runner = fake(&store, Fake::TimeoutPartial);
+  let runner = fake(&store, Fake::TimeoutPartial(RowState::Failed));
   let _budget = set_test_budget(Duration::ZERO);
   let file = home_file(&store, "card.txt", b"card");
   let error = send(
     &store,
     json!({ "chat_identifier": DIRECT, "text": "Hello", "file_paths": [file] }),
   )
-  .expect_err("one part missing");
-  assert_eq!(error.code, "send_unconfirmed");
-  assert!(!error.message.contains("permission prompt"), "{}", error.message);
-  assert!(error.message.contains("confirmed 1 of 2"), "{}", error.message);
+  .expect_err("one part failed, one missing");
+  assert_eq!(error.code, "send_failed");
+  for words in [
+    "Messages did not answer",
+    "1 of 2 as not delivered",
+    "Confirmed sent: 0. Unconfirmed: 1.",
+    "Check Messages before retrying",
+  ] {
+    assert!(error.message.contains(words), "{words}: {}", error.message);
+  }
+  assert_eq!(runner.calls(), 1);
+}
+
+#[test]
+fn a_timeout_after_rows_appeared_does_not_blame_a_permission_prompt() {
+  for (state, sent) in [(RowState::Pending, 0), (RowState::Sent, 1)] {
+    let store = sample_store();
+    let runner = fake(&store, Fake::TimeoutPartial(state));
+    let _budget = set_test_budget(Duration::ZERO);
+    let file = home_file(&store, "card.txt", b"card");
+    let error = send(
+      &store,
+      json!({ "chat_identifier": DIRECT, "text": "Hello", "file_paths": [file] }),
+    )
+    .expect_err("one part missing");
+    assert_eq!(error.code, "send_unconfirmed");
+    for words in [
+      "Messages did not answer",
+      "found 1 of 2",
+      format!("confirmed {sent} of 2").as_str(),
+      "may have been sent",
+      "Check Messages before retrying",
+    ] {
+      assert!(error.message.contains(words), "{words}: {}", error.message);
+    }
+    for words in ["permission", "accepted"] {
+      assert!(!error.message.contains(words), "{words}: {}", error.message);
+    }
+    assert_eq!(runner.calls(), 1);
+  }
 }
 
 #[test]

@@ -36,6 +36,7 @@ struct ContactsProviderGetContactTests {
         "social_profiles",
         "instant_message_addresses",
         "dates",
+        "container_identifier",
     ]
 
     @Test

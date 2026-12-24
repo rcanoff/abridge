@@ -308,8 +308,8 @@ fn search_notes_window(
   window: usize,
   folders: Option<&[String]>,
 ) -> Result<Vec<Value>, Value> {
-  match crate::notes::search_window(path, query, window, folders) {
-    Ok(Value::Array(items)) => Ok(items.iter().filter_map(|item| compact("notes", item)).collect()),
+  match crate::notes::search_window(path, query, window, folders, |hit| compact("notes", &hit)) {
+    Ok(Value::Array(items)) => Ok(items),
     Ok(_) => Err(store_error(
       "notes",
       "notes_error",
@@ -674,6 +674,55 @@ mod tests {
       result.get("items").is_none() && !result.to_string().contains("Trip Crew"),
       "{result}"
     );
+  }
+
+  #[test]
+  fn deep_notes_window_matches_compacted_direct_hits() {
+    let (_db, path) = crate::notes::test_sample_store();
+    // More hits than one direct page (100) in Archive, plus one in its parent, outside the selection.
+    rusqlite::Connection::open(&path)
+      .expect("fixture db")
+      .execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 130) \
+         INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZACCOUNT, ZFOLDER) \
+         SELECT 1000 + i, 3, 'many-' || i, 'Lantern ' || i, 1, 3 FROM n; \
+         INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZACCOUNT, ZFOLDER) \
+         VALUES (2000, 3, 'many-hidden', 'Lantern hidden', 1, 2);",
+      )
+      .expect("insert notes");
+    let archive = crate::notes::settings_folders(&path)
+      .expect("picker folders")
+      .into_iter()
+      .find(|folder| folder.title.contains("Archive"))
+      .expect("child folder");
+    let provider = Scripted::ok(json!([]), json!([]));
+    for (folders, total) in [(None, 131), (Some(std::slice::from_ref(&archive.id)), 130)] {
+      let window =
+        |project| crate::notes::search_window(&path, "lantern", usize::MAX, folders, project).expect("notes window");
+      let full = window(Some);
+      let full_hits = full.as_array().expect("full hits");
+      assert!(full_hits.iter().all(|hit| hit["folder"].is_object()));
+      let expected: Vec<Value> = full_hits.iter().filter_map(|hit| compact("notes", hit)).collect();
+      assert_eq!(expected.len(), total);
+
+      let projected = window(|hit| compact("notes", &hit));
+      assert_eq!(projected.as_array().expect("projected hits"), &expected);
+      assert_eq!(projected.to_string().contains("many-hidden"), folders.is_none());
+
+      let deep = search(
+        &json!({ "query": "lantern", "offset": 95, "limit": 20 }),
+        &["notes_search_notes"],
+        &provider,
+        NativeStores {
+          notes: Some(&path),
+          note_folder_ids: folders,
+          ..Default::default()
+        },
+        None,
+      )
+      .expect("deep search");
+      assert_eq!(items(&deep).as_slice(), &expected[95..115]);
+    }
   }
 
   #[test]

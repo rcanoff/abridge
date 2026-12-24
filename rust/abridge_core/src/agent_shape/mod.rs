@@ -585,11 +585,17 @@ mod tests {
 
   #[test]
   fn contact_relations_are_exposed_only_when_fetched() {
-    let mut card = json!({"identifier":"one","given_name":"Riley","contact_relations": null});
+    let mut card = json!({
+      "identifier": "one",
+      "given_name": "Riley",
+      "contact_relations": null,
+      "container_identifier": null
+    });
     for tool in [tools::TOOL_GET_CONTACT, tools::TOOL_UPDATE_CONTACT] {
       let detail = shaped(tool, card.clone());
       assert_eq!(detail["identifier"], "one");
       assert!(detail.get("contact_relations").is_none());
+      assert!(detail.get("container_identifier").is_none());
     }
     card["contact_relations"] = json!([{"label":"friend","value":{"name":"Robin"}}]);
     let visible = shaped(tools::TOOL_GET_CONTACT, card);

@@ -127,6 +127,11 @@ fn c_name(name: &str) -> io::Result<CString> {
 
 fn set_mode(file: &File, mode: u32) -> io::Result<()> {
   let mut permissions = file.metadata()?.permissions();
+  if permissions.mode() & 0o7777 == mode {
+    return Ok(());
+  }
+  #[cfg(test)]
+  require_writable()?;
   permissions.set_mode(mode);
   file.set_permissions(permissions)
 }
@@ -226,10 +231,24 @@ pub(crate) struct OpenDir {
   path: PathBuf,
 }
 
+#[cfg(test)]
+fn require_writable() -> io::Result<()> {
+  if READ_ONLY_MARKERS.get() {
+    return Err(ErrorKind::ReadOnlyFilesystem.into());
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+  pub(crate) static FAIL_MARKER_UNLINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  pub(crate) static READ_ONLY_MARKERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl OpenDir {
-  /// Serializes read-modify-write access to this directory until the handle is dropped.
-  pub(crate) fn lock(&self) -> io::Result<()> {
-    self.file.lock()
+  /// Never wait inside the OS file lock. The caller owns the deadline and any retry.
+  pub(crate) fn try_lock(&self) -> io::Result<()> {
+    self.file.try_lock().map_err(io::Error::from)
   }
 
   /// Open an existing real directory, or create it mode 0700. A symlink or non-directory is an error.
@@ -243,6 +262,8 @@ impl OpenDir {
         })
       }
       Err(err) if err.kind() == ErrorKind::NotFound => {
+        #[cfg(test)]
+        require_writable()?;
         let mut builder = DirBuilder::new();
         builder.mode(0o700);
         match builder.create(path) {
@@ -335,24 +356,45 @@ impl OpenDir {
     self.write_reader(name, &mut io::Cursor::new(bytes))
   }
 
-  /// Publish a complete replacement in one operation. Until then, readers see the previous file.
-  pub(crate) fn replace_contents(&self, name: &str, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
-    let dest = c_name(name)?;
-    let temp = c_name(&format!(".pending-{}", random_hex()?))?;
-    let mut file = create_exclusive(&self.file, &temp)?;
-    let publish = || {
-      set_mode(&file, 0o600)?;
-      write(&mut file)?;
-      file.sync_all()?;
-      let fd = self.file.as_raw_fd();
-      // Safety: both paths are single components of this open directory. A destination symlink is replaced.
-      cvt(unsafe { renameat(fd, temp.as_ptr(), fd, dest.as_ptr()) }).map(|_| ())
-    };
-    let result = publish();
-    if result.is_err() {
-      let _ = unlink_entry(&self.file, &temp, false);
+  /// One empty marker per live revision. Its complete name, not a second file write, publishes it.
+  pub(crate) fn create_marker(&self, name: &str) -> io::Result<()> {
+    #[cfg(test)]
+    require_writable()?;
+    let name = c_name(name)?;
+    let file = create_exclusive(&self.file, &name)?;
+    set_mode(&file, 0o600)
+  }
+
+  pub(crate) fn markers(&self) -> io::Result<Vec<String>> {
+    Ok(
+      list_dir(&self.file)?
+        .into_iter()
+        .filter(|(_, kind)| matches!(kind, Kind::File))
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect(),
+    )
+  }
+
+  /// Retiring one marker must not require writing a new registry or replacing other markers.
+  pub(crate) fn retire_marker(&self, name: &str) -> io::Result<()> {
+    #[cfg(test)]
+    require_writable()?;
+    let name = c_name(name)?;
+    #[cfg(test)]
+    if FAIL_MARKER_UNLINK.take() {
+      return self.quarantine_marker(&name);
     }
-    result
+    match unlink_entry(&self.file, &name, false) {
+      Ok(()) => Ok(()),
+      Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+      Err(_) => self.quarantine_marker(&name),
+    }
+  }
+
+  fn quarantine_marker(&self, name: &CStr) -> io::Result<()> {
+    let fd = self.file.as_raw_fd();
+    // Safety: both are single components of this open directory. The reserved name is never a live marker.
+    cvt(unsafe { renameat(fd, name.as_ptr(), fd, c".retired".as_ptr()) }).map(|_| ())
   }
 
   /// Read `name` without following a symlink, and refuse anything that is not a regular file
