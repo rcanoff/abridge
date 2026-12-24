@@ -23,6 +23,12 @@ struct AgentConnections: View {
         settings.tunnels.record(for: bot.id) != nil || settings.tunnels.isRemoving(bot.id)
     }
 
+    /// A blocked Dot or saved tunnel gets a way back from Settings. Other agents keep the plain links.
+    private var guidesDot: Bool {
+        !context.remoteReady && context.canOwnTunnel(bot)
+            && (bot.client == "dot" || settings.tunnels.record(for: bot.id) != nil)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             heading("Local connection")
@@ -38,11 +44,18 @@ struct AgentConnections: View {
             if settings.appSettings.experimentalFeaturesEnabled {
                 remote
             } else {
+                let connectsDot = guidesDot && bot.client == "dot"
                 DotCard {
-                    DotRow(icon: "checkmark.shield", title: "Remote connections are hidden",
-                           detail: "Turn on experimental features in macOS Access to manage them.", compact: true)
+                    DotRow(icon: "checkmark.shield",
+                           title: connectsDot ? "Connect a Dot to this Mac" : "Remote connections are hidden",
+                           detail: connectsDot
+                               ? "First, turn on Experimental features in macOS Access. ABridge will guide you back."
+                               : "Turn on experimental features in macOS Access to manage them.",
+                           compact: true)
                     {
-                        Button("macOS Access", action: context.openMacAccess)
+                        Button("macOS Access") {
+                            if guidesDot { context.beginDotSetup(for: bot) } else { context.openMacAccess() }
+                        }
                     }
                 }
             }
@@ -61,7 +74,9 @@ struct AgentConnections: View {
         if let notice {
             DotCard {
                 DotRow(icon: "exclamationmark.triangle", title: notice.title, detail: notice.detail, compact: true) {
-                    Button("MCP Server", action: context.openServer)
+                    Button("MCP Server") {
+                        if guidesDot { context.beginDotSetup(for: bot) } else { context.openServer() }
+                    }
                 }
             }
             .padding(.bottom, 12)

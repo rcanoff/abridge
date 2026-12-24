@@ -28,15 +28,22 @@ struct AddBotView: View {
         client == "dot"
     }
 
-    private var guided: Bool {
-        isDot && context.remoteReady
+    /// Leaving or cancelling this form must not let a late save redirect the window.
+    private var active: Bool {
+        saving && context.workspace.adding && context.settings.selectedTab == .overview
     }
 
     private var subtitle: String {
-        if guided { return "Set up a private connection through OpenAI. Your Mac stays off the public internet." }
         guard isDot else { return "Create a separate profile with its own access token and permissions." }
-        return (context.remoteAllowed ? "The MCP server isn’t running." : "Remote access is off.")
-            + " Create the agent now, then set up its tunnel in Connections."
+        if context.remoteReady {
+            return "Set up a private connection through OpenAI. Your Mac stays off the public internet."
+        }
+        if !context.settings.appSettings.experimentalFeaturesEnabled {
+            return "Next, turn on Experimental features in macOS Access, then Allow remote access in MCP Server."
+        }
+        return context.remoteAllowed
+            ? "Next, ABridge opens MCP Server so you can get the server running."
+            : "Next, ABridge opens MCP Server so you can turn on Allow remote access."
     }
 
     private var trimmed: String {
@@ -49,9 +56,9 @@ struct AddBotView: View {
 
     var body: some View {
         DotJourney(
-            step: guided ? .bot : nil,
+            step: isDot ? .bot : nil,
             bot: BotProfile(id: "", name: trimmed, client: client, token: nil),
-            title: guided ? "Connect a Dot to this Mac" : "Add Agent",
+            title: isDot ? "Connect a Dot to this Mac" : "Add Agent",
             subtitle: subtitle
         ) {
             DotCard(outlined: true) {
@@ -75,16 +82,22 @@ struct AddBotView: View {
             **All app permissions start off.** You can test the connection before sharing any reminders, \
             calendars or mail.
             """)
+            if isDot {
+                DotNote(text: """
+                **You’ll need** access to OpenAI Platform and a ChatGPT workspace that allows custom MCP plugins.
+                """, icon: "info.circle")
+            }
         } footer: {
-            Label(isDot ? "You’ll need your OpenAI account." : "Local connection with an access token.",
+            Label(isDot ? "Private connection through OpenAI." : "Local connection with an access token.",
                   systemImage: "lock")
                 .font(.system(size: 12.3)).foregroundStyle(style.secondary)
             Spacer()
-            DotNext(title: "Create Agent", symbol: guided ? "arrow.right" : nil, action: create)
+            DotNext(title: "Create Agent", symbol: isDot ? "arrow.right" : nil, action: create)
                 .disabled(trimmed.isEmpty || duplicate || saving || context.settings.serverStore.isStarting)
         }
         .disabled(saving)
         .onExitCommand { if !saving { context.workspace.adding = false } }
+        .onDisappear { saving = false }
     }
 
     private func row(_ title: String, @ViewBuilder control: () -> some View) -> some View {
@@ -120,10 +133,14 @@ struct AddBotView: View {
         saving = true
         Task {
             defer { saving = false }
+            guard active else { return }
             do {
                 let bot = try await context.create(name: trimmed, client: client, copying: nil)
-                if bot.client == "dot" { context.setUpTunnel(.connect, for: bot) }
+                guard active else { return }
+                context.choose(bot)
+                if bot.client == "dot" { context.beginDotSetup(for: bot) }
             } catch {
+                guard active else { return }
                 context.workspace.error = ("Couldn’t create agent", error.localizedDescription)
             }
         }

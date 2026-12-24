@@ -92,6 +92,14 @@ struct DotConnection: View {
         context.visibleApps.filter { context.isEnabled($0, for: bot) }.map(\.title)
     }
 
+    private var discovered: Bool {
+        record?.discovered == true
+    }
+
+    private var unconfirmed: Bool {
+        tunnels.unconfirmed.contains(bot.id)
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             VStack(spacing: 0) {
@@ -154,21 +162,33 @@ struct DotConnection: View {
         case .revoked: ("Access revoked", "This agent can’t connect until you issue a new access token.")
         case .remoteOff:
             ("Remote access off", "This tunnel is saved. Turn on Allow remote access in MCP Server to use it.")
-        case .serverPaused: ("Server paused", "The local server is paused for every agent.")
+        case .serverPaused:
+            ("Server paused", "Resuming the server may reconnect other agents too.")
         case .serverOff:
-            ("Server stopped", context.settings.serverStore.lastError ?? "Start the MCP server to connect.")
+            ("Server stopped", (context.settings.serverStore.lastError ?? "Start the MCP server to connect.")
+                + "\nStarting the server may reconnect other agents.")
         case .paused: ("Tunnel paused", "\(bot.name) can’t reach this Mac. Other agents are unaffected.")
         case .rejected:
-            ("OpenAI key rejected", "The key may have expired or lack Tunnels access. "
-                + "Your plugin and permissions are saved.")
+            ("OpenAI key rejected", "The key may have expired or lack Tunnels: Read and Use. "
+                + "Your tunnel ID and permissions are saved.")
         case .missing: ("Tunnel not found", "Check the ID and make sure the key belongs to the same organization.")
         case .keychain: ("OpenAI key unavailable", "Unlock Keychain and try again, or replace the saved key.")
         case .failed: ("Couldn’t start the tunnel", "Check that ABridge can run the bundled OpenAI client.")
         case .starting: ("Connecting to OpenAI…", "Waiting for the secure tunnel to come online.")
         case .offline: ("Reconnecting…", "Keep this Mac awake and online. The tunnel will retry automatically.")
-        case .setup, .ready: ("Finish connecting", "Your setup progress is saved for this agent.")
+        case .setup: ("Finish connecting", "Your setup progress is saved for this agent.")
+        case .ready: readyMessage
         case .connected: ("Connection verified", apps.isEmpty ? "\(bot.name) can reach ABridge. No apps are shared."
                 : "\(bot.name) has access to \(apps.formatted(.list(type: .and))).")
+        }
+    }
+
+    private var readyMessage: (title: String, subtitle: String) {
+        switch (discovered, unconfirmed) {
+        case (true, true): ("Test not confirmed", "The tunnel is online, but delivery of the last test is unclear.")
+        case (true, false): ("Test your connection", "ChatGPT discovered the tools. Send the setup test to finish.")
+        case (false, true): ("Plugin not confirmed", "Refresh the plugin’s tools in ChatGPT, then continue setup.")
+        case (false, false): ("Add the ChatGPT plugin", "The tunnel is online. Create and install the plugin next.")
         }
     }
 
@@ -181,14 +201,15 @@ struct DotConnection: View {
         case .paused: Button("Resume tunnel", action: resume)
         case .rejected, .keychain, .missing:
             Button("Replace key…") { context.setUpTunnel(.replace, for: bot) }
+            Button("Try again", action: resume).buttonStyle(DotButtonStyle(.secondary))
             if state == .missing {
                 Button("Change tunnel…") { context.workspace.dialog = .disconnectTunnel }
                     .buttonStyle(DotButtonStyle(.secondary))
-            } else {
-                Button("Try again", action: resume).buttonStyle(DotButtonStyle(.secondary))
             }
         case .failed: Button("Try again", action: resume)
         case .starting, .offline: ProgressView().controlSize(.small)
+        case .ready where discovered && unconfirmed:
+            Button("Test again") { context.setUpTunnel(.test, for: bot) }
         case .setup, .ready: Button("Continue setup") { context.setUpTunnel(.connect, for: bot) }
         case .connected:
             Button("Choose permissions", action: permissions)
@@ -209,7 +230,7 @@ struct DotConnection: View {
 
     private var keySummary: String {
         if state == .removing { return "Waiting for Keychain to remove the saved key" }
-        if state == .rejected { return "Expired or missing Tunnels access" }
+        if state == .rejected { return "Expired or missing Tunnels: Read and Use" }
         if state == .keychain { return "Keychain unavailable" }
         return record == nil || record?.mode == .draft ? "Not configured" : "Keychain · Requires Tunnels: Read and Use"
     }

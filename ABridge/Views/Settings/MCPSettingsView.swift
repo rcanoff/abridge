@@ -3,6 +3,7 @@ import SwiftUI
 struct MCPSettingsView: View {
     let settingsStore: SettingsStore
     let serverStore: ServerStore
+    var forDotSetup = false
     @State private var portText = ""
 
     private var port: UInt16? {
@@ -20,6 +21,7 @@ struct MCPSettingsView: View {
 
     var body: some View {
         SettingsForm {
+            if forDotSetup { remoteAccess }
             Section {
                 Toggle("Enable server", isOn: Binding(
                     get: { settingsStore.appSettings.mcpEnabled },
@@ -66,11 +68,15 @@ struct MCPSettingsView: View {
                 Text("Set up local connections in each agent’s Access token tab. "
                     + "Restarting keeps agent access and activity.")
             }
-            if settingsStore.appSettings.experimentalFeaturesEnabled {
-                RemoteAccessSection(settings: settingsStore)
-            }
+            if !forDotSetup { remoteAccess }
         }
         .onChange(of: settingsStore.appSettings.mcpPort, initial: true) { _, value in portText = String(value) }
+    }
+
+    @ViewBuilder private var remoteAccess: some View {
+        if settingsStore.appSettings.experimentalFeaturesEnabled {
+            RemoteAccessSection(settings: settingsStore)
+        }
     }
 
     private func applyPort() {

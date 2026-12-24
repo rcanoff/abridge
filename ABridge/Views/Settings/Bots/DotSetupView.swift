@@ -13,10 +13,11 @@ struct DotSetupView: View {
     let context: BotContext
     let bot: BotProfile
     let mode: DotSetupMode
-    @State private var waitingForPaste = false
     @State private var sentPrompt = false
     @State private var openedPlugins = false
     @State private var keyReplaced = false
+    /// Outlives the rejected status, which saving a replacement clears before the tunnel starts again.
+    @State private var keyRejected = false
     @State private var confirmingAccess = false
     @State private var attempt: DotSetupAttempt?
     @Environment(\.colorScheme) private var scheme
@@ -37,8 +38,12 @@ struct DotSetupView: View {
         tunnels.status(for: bot.id)
     }
 
+    private var rejected: Bool {
+        keyRejected || status == .rejected
+    }
+
     private var replacing: Bool {
-        mode == .replace || status == .rejected
+        mode == .replace || rejected
     }
 
     private var prepared: Bool {
@@ -53,15 +58,11 @@ struct DotSetupView: View {
         context.visibleApps.filter { context.isEnabled($0, for: bot) }.map(\.title)
     }
 
-    private var pluginName: String {
-        "ABridge · " + bot.name
-    }
-
     var body: some View {
         // A stable container: the reservation must survive moving between the steps.
         ZStack {
             if let record, status == .online, !replacing {
-                if record.discovered || mode == .test { test } else { plugin(record.id) }
+                if record.discovered { test(record.id) } else { plugin(record.id) }
             } else {
                 credentials
             }
@@ -72,8 +73,12 @@ struct DotSetupView: View {
             if let current, current != previous, !replacing { finish() }
         }
         .onChange(of: status) { _, value in
-            guard mode != .replace else { return }
-            if value.needsAttention || (value == .online && mode != .test && record?.verifiedAt != nil) {
+            if value == .rejected {
+                keyRejected = true
+                keyReplaced = false
+                openedPlugins = false
+                sentPrompt = false
+            } else if value.needsAttention, mode != .replace {
                 finish()
             }
         }
@@ -95,6 +100,8 @@ struct DotSetupView: View {
             context.workspace.error = ("Couldn’t start the tunnel", TunnelSetupError.unavailable.localizedDescription)
             return
         }
+        keyRejected = false
+        keyReplaced = false
         context.workspace.tunnelSetup = DotSetup(
             botID: bot.id, mode: .connect, generation: context.settings.serverStore.generation
         )
@@ -119,17 +126,31 @@ struct DotSetupView: View {
         perform { try tunnels.disconnect(bot.id) }
         guard record == nil, !tunnels.isRemoving(bot.id) else { return }
         endAttempt()
-        waitingForPaste = false
         keyReplaced = false
         beginAttempt()
     }
 
+    private var credentialText: (title: String, subtitle: String) {
+        if replacing, prepared {
+            return ("Reconnect with the new key", "The new key is saved. Your tunnel ID hasn’t changed.")
+        }
+        if rejected {
+            return ("OpenAI rejected the key", "It may have expired or lack Tunnels: Read and Use. "
+                + "Replace it to reconnect. Your tunnel ID is saved.")
+        }
+        if replacing {
+            return ("Replace the OpenAI key", "Your tunnel ID stays the same. Replace the key to reconnect this Mac.")
+        }
+        if running {
+            return ("Connecting to OpenAI", "Keep this Mac awake and online. Your tunnel ID and key are saved.")
+        }
+        return ("Set up your OpenAI tunnel", "Use a tunnel linked to the same ChatGPT workspace as \(bot.name). "
+            + "That workspace must allow custom MCP plugins.")
+    }
+
     private var credentials: some View {
         DotJourney(
-            step: .openAI, bot: bot,
-            title: replacing ? "Replace the OpenAI key" : "Set up your OpenAI tunnel",
-            subtitle: replacing ? "Your tunnel and plugin are still in place. Replace the key to reconnect this Mac."
-                : "Create a tunnel for \(bot.name) in OpenAI Platform, then give ABridge permission to use it.",
+            step: .openAI, bot: bot, title: credentialText.title, subtitle: credentialText.subtitle,
             seal: replacing ? .warning : .locked
         ) {
             DotCard {
@@ -137,37 +158,45 @@ struct DotSetupView: View {
                 Divider()
                 credentialRow(key: true)
             }
+            credentialHint
             DotNote(text: """
             The OpenAI key stays in Keychain. Anyone who can use the plugin in this ChatGPT workspace \
             gets this agent’s permissions.
             """, icon: "lock")
-            credentialHint
         } footer: {
             later
-            DotNext(title: running ? "Connecting…" : replacing ? "Reconnect" : "Start tunnel",
-                    symbol: replacing || running ? nil : "arrow.right")
-            {
-                if sharedApps.isEmpty { startTunnel() } else { confirmingAccess = true }
+            if prepared || running {
+                DotNext(title: running ? "Connecting…" : replacing ? "Reconnect" : "Start tunnel",
+                        symbol: replacing || running ? nil : "arrow.right")
+                {
+                    if sharedApps.isEmpty { startTunnel() } else { confirmingAccess = true }
+                }
+                .disabled(!prepared)
+            } else {
+                // Not DotNext: the Return key must never read the clipboard.
+                Button { paste(key: record != nil) } label: {
+                    Text(record == nil ? "Paste ID" : "Paste key").frame(minWidth: 103)
+                }
+                .buttonStyle(DotButtonStyle())
             }
-            .disabled(!prepared)
         }
     }
 
     private func credentialRow(key: Bool) -> some View {
         let complete = key ? prepared || running : record != nil
-        let canPaste = waitingForPaste && key == (record != nil)
         let title = key ? (replacing ? "New restricted key" : "Restricted API key") : "Tunnel ID"
         let value = key ? "Saved in Keychain" : record?.id ?? ""
-        let help = key ? "Give this Mac only Tunnels: Read and Use." : "Link your own ChatGPT workspace."
+        let help = key ? "For this Mac to connect. Give it only Tunnels: Read and Use."
+            : "Use an existing tunnel, or create one if your OpenAI account has Tunnels: Read and Manage."
         return DotRow(icon: key ? "key" : "lock", title: title, detail: complete ? value : help,
                       complete: complete, monospaced: complete && !key)
         {
             if complete {
                 Text("Ready").foregroundStyle(style.green).font(.system(size: 12.5, weight: .semibold))
-            } else if canPaste {
-                Button(key ? "Paste key" : "Paste ID") { paste(key: key) }.buttonStyle(DotButtonStyle())
             } else {
-                Button { openPlatform(key: key) } label: {
+                Button {
+                    open("https://platform.openai.com/settings/organization/" + (key ? "api-keys" : "tunnels"))
+                } label: {
                     HStack(spacing: 7) {
                         Text(key ? "API keys" : "Tunnels")
                         Image(systemName: "arrow.up.right").font(.system(size: 12, weight: .semibold))
@@ -180,37 +209,41 @@ struct DotSetupView: View {
 
     private var credentialHint: some View {
         HStack(spacing: 6) {
-            if status == .offline {
-                Text("Waiting for OpenAI. ABridge will reconnect automatically.")
-            } else if running {
+            if running {
                 ProgressView().controlSize(.small)
-                Text("Waiting for OpenAI to accept the connection…")
-            } else if waitingForPaste {
-                Text(record == nil ? "Choose your ChatGPT workspace and copy the tunnel ID."
-                    : "Set only Tunnels to Use. Pasting clears the key from the clipboard.")
-                Button("Open again") { openPlatform(key: record != nil) }
-            } else if !prepared {
-                Button(record == nil ? "Paste an existing tunnel ID" : "Paste an existing restricted key") {
-                    paste(key: record != nil)
-                }
-                if record != nil, !replacing {
-                    Text("·")
-                    Button("Change ID", action: changeID)
-                }
+                Text(status == .offline ? "Waiting for OpenAI. ABridge will reconnect automatically."
+                    : "Waiting for OpenAI to accept the connection…")
+            } else if prepared {
+                Text("Key saved. Nothing connects until you choose \(replacing ? "Reconnect" : "Start tunnel").")
+            } else if record == nil {
+                Text("Copy the tunnel ID from OpenAI Platform, then choose Paste ID.")
+            } else {
+                Text("Create a key in the tunnel’s organization, copy it, then choose Paste key. "
+                    + "ABridge clears it from the clipboard after saving.")
             }
             Spacer(minLength: 0)
+            if record?.mode == .draft {
+                Button("Change ID", action: changeID).fixedSize()
+            }
         }
         .buttonStyle(.link).tint(style.link).font(.system(size: 12.3)).frame(minHeight: 18)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 5).padding(.top, 9)
     }
 
     private func plugin(_ id: String) -> some View {
-        DotJourney(
-            step: .chatGPT, bot: bot, title: "Add ABridge to ChatGPT",
-            subtitle: "Under Plugins, choose Add custom MCP server. Use these settings to connect through your tunnel."
+        let unconfirmed = tunnels.unconfirmed.contains(bot.id)
+        return DotJourney(
+            step: .chatGPT, bot: bot,
+            title: unconfirmed ? "Tool discovery not confirmed" : "Connect the ABridge plugin",
+            subtitle: unconfirmed
+                ? "Check these settings, then refresh the plugin’s tools in ChatGPT to try again."
+                : "In your Dot’s workspace, find the plugin for this tunnel ID or choose "
+                + "Plugins → + → Add custom MCP server. Install it if needed and refresh its tools.",
+            seal: unconfirmed ? .warning : .locked
         ) {
             DotCard(outlined: true) {
-                setting("Name", pluginName)
+                setting("Suggested name", "ABridge · " + bot.name)
                 Divider()
                 setting("Connection", "Tunnel")
                 Divider()
@@ -219,22 +252,15 @@ struct DotSetupView: View {
                 setting("Authentication", "No authentication")
             }
             DotNote(text: """
-            This skips extra OAuth in ChatGPT. The tunnel client still authenticates to ABridge on this Mac.
-            """)
-            DotNote(text: """
-            The plugin belongs to your ChatGPT workspace, not just one Dot. Anyone allowed to use it gets \
-            this agent’s permissions.
+            The tunnel handles authentication. **Anyone who can use this workspace plugin gets this agent’s access.**
             """, icon: "info.circle", highlighted: true)
+            if openedPlugins, !unconfirmed {
+                DotNote(text: "Tunnel ID copied. Waiting for ChatGPT to discover the tools…", icon: "clock")
+            }
         } footer: {
             later
-            if tunnels.unconfirmed.contains(bot.id) {
-                Text("Refresh tools in ChatGPT to retry.").font(.callout)
-            } else if openedPlugins {
-                Text("Waiting for tool discovery…").font(.callout).foregroundStyle(style.secondary)
-            }
             DotNext(title: "Copy ID & open ChatGPT", symbol: "arrow.up.right") {
-                open("https://chatgpt.com/plugins", copying: id)
-                openedPlugins = true
+                openedPlugins = open("https://chatgpt.com/plugins", copying: id)
             }
         }
     }
@@ -246,45 +272,46 @@ struct DotSetupView: View {
             Text(value).font(code ? .system(size: 12.2, design: .monospaced) : .system(size: 13.5, weight: .medium))
                 .multilineTextAlignment(.trailing).textSelection(.enabled)
         }
-        .frame(minHeight: 18.5).padding(.vertical, 12)
+        .frame(minHeight: 18.5).padding(.vertical, 9)
     }
 
-    private var test: some View {
+    private func test(_ id: String) -> some View {
         let count = sharedApps.count
+        let unconfirmed = tunnels.unconfirmed.contains(bot.id)
         return DotJourney(
-            step: .test, bot: bot, title: "Test with \(bot.name)",
-            subtitle: "Ask \(bot.name) to check which tools are available. This test doesn’t read your personal data.",
-            seal: .done
+            step: .test, bot: bot, title: unconfirmed ? "Test not confirmed" : "Test with \(bot.name)",
+            subtitle: unconfirmed
+                ? "Select the plugin with the tunnel ID below in your Dot, then send the guide-only test again."
+                : "Select the plugin with the tunnel ID below in your Dot. Install it first if needed, "
+                + "then paste and send the copied test. It reads only the setup guide, not your personal data.",
+            seal: unconfirmed ? .warning : .locked
         ) {
             DotCard {
                 DotRow(icon: "lock", title: "Tunnel running", detail: "This Mac is connected to OpenAI.",
-                       complete: true) { EmptyView() }
+                       complete: true, compact: true) { EmptyView() }
                 Divider()
-                DotRow(icon: "checkmark", title: "Plugin connected", detail: pluginName, complete: true) {
-                    EmptyView()
-                }
+                DotRow(icon: "checkmark", title: "Tools discovered · Tunnel ID", detail: id,
+                       complete: true, compact: true, monospaced: true) { EmptyView() }
                 Divider()
                 let summary = count == 0 ? "All off · Only the setup guide is available."
                     : "\(count) enabled in ABridge"
-                DotRow(icon: "checkmark.shield", title: "App permissions", detail: summary) { EmptyView() }
+                DotRow(icon: "checkmark.shield", title: "App permissions", detail: summary, compact: true) {
+                    EmptyView()
+                }
             }
-            DotNote(text: """
-            This Mac must be awake and online. ABridge reconnects automatically after sleep or a network change.
-            """, icon: "info.circle")
+            if sentPrompt {
+                DotNote(text: "Test copied. Paste and send it in ChatGPT.", icon: "doc.on.clipboard")
+            } else {
+                DotNote(text: "Keep this Mac awake and online. ABridge reconnects after sleep or a network change.",
+                        icon: "info.circle")
+            }
         } footer: {
             later
-            if tunnels.unconfirmed.contains(bot.id) {
-                Text("Delivery unclear. Send the test again.").font(.callout)
-            } else if sentPrompt {
-                Text("Paste the copied test in ChatGPT and send it.")
-                    .font(.system(size: 12.3)).foregroundStyle(style.secondary)
+            DotNext(title: "Copy test & open Dots", symbol: "arrow.up.right") {
+                sentPrompt = open("https://chatgpt.com/dots", copying: "Use the ABridge plugin to call only "
+                    + "abridge_get_skill_guide with no arguments. Which app categories are enabled? "
+                    + "Don’t access personal data.")
             }
-            DotNext(title: "Open \(bot.name)", symbol: "arrow.up.right") {
-                open("https://chatgpt.com/dots", copying: "Use the ABridge plugin to call only abridge_get_skill_guide "
-                    + "with no arguments. Which app categories are enabled? Don’t access personal data.")
-                sentPrompt = true
-            }
-            .help("Copy a setup-only test to paste and send in ChatGPT.")
         }
     }
 
@@ -301,12 +328,9 @@ struct DotSetupView: View {
 }
 
 extension DotSetupView {
-    private func openPlatform(key: Bool) {
-        waitingForPaste = true
-        open("https://platform.openai.com/settings/organization/" + (key ? "api-keys" : "tunnels"))
-    }
-
-    private func open(_ address: String, copying text: String? = nil) {
+    /// True only when the text was copied and the browser accepted the page.
+    @discardableResult
+    private func open(_ address: String, copying text: String? = nil) -> Bool {
         perform {
             guard let url = URL(string: address) else { throw TunnelSetupError.browser }
             if let text {
@@ -335,11 +359,17 @@ extension DotSetupView {
             } else {
                 try tunnels.saveID(value, attempt: attempt)
             }
-            waitingForPaste = false
         }
     }
 
-    private func perform(_ action: () throws -> Void) {
-        do { try action() } catch { context.workspace.error = ("Couldn’t complete setup", error.localizedDescription) }
+    @discardableResult
+    private func perform(_ action: () throws -> Void) -> Bool {
+        do {
+            try action()
+            return true
+        } catch {
+            context.workspace.error = ("Couldn’t complete setup", error.localizedDescription)
+            return false
+        }
     }
 }
