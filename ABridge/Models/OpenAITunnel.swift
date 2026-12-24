@@ -22,11 +22,15 @@ struct OpenAITunnel: Codable, Equatable {
 }
 
 enum TunnelSetupError: LocalizedError {
-    case unavailable, invalidID, invalidKey, duplicate, keychain, browser, clipboard
+    case unavailable, remoteOff, occupied, expired, invalidID, invalidKey, duplicate, keychain, browser, clipboard
 
     var errorDescription: String? {
         switch self {
         case .unavailable: "This agent can’t connect right now. Check its access token and the MCP server."
+        case .remoteOff: "Remote access is off. Turn it on in MCP Server settings, then try again."
+        case .occupied:
+            "This agent already has a remote connection or a setup in progress. Finish or disconnect it first."
+        case .expired: "This setup was interrupted. Close it and start again."
         case .invalidID: "Copy the tunnel ID starting with tunnel_ from OpenAI Platform, then paste it here."
         case .invalidKey: "Paste a restricted OpenAI key starting with sk-. Don’t use an admin key."
         case .duplicate: "That tunnel belongs to another agent. Create a separate tunnel for this agent."

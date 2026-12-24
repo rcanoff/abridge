@@ -9,14 +9,14 @@ pub struct ProviderConfig {
 }
 
 /// An additional restriction, never a source of tool or account access.
-#[derive(Clone, Default, uniffi::Record)]
+#[derive(Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct BotApprovals {
   pub tool_names: Vec<String>,
   pub mail_account_tools: std::collections::HashMap<String, Vec<String>>,
 }
 
 /// An exact grant for one credential. Absent EventKit scopes mean all; mail always requires an explicit grant.
-#[derive(Clone, uniffi::Record)]
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
 pub struct BotAccess {
   pub bot_id: String,
   pub bearer_token: String,

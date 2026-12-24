@@ -1,3 +1,6 @@
+mod access;
+pub use access::LiveAccess;
+
 use std::sync::{Arc, Condvar, Mutex};
 
 use axum::Router;
@@ -5,7 +8,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::{
-  auth::BotSession,
+  auth::{BotSession, Sessions},
   config::{ServerConfig, validate_config},
   diagnostics::{ProviderStatus, ServerStatus},
   error::CoreError,
@@ -46,7 +49,7 @@ struct ServerInner {
   runtime: Option<tokio::runtime::Runtime>,
   shutdown_tx: Option<oneshot::Sender<()>>,
   server_task: Option<JoinHandle<()>>,
-  sessions: Option<Arc<[BotSession]>>,
+  sessions: Option<Sessions>,
   remote: Option<RemoteAccess>,
   /// Mail accounts and their sync tasks, on `runtime`; present while running with mail accounts.
   mail: Option<Arc<MailRuntime>>,
@@ -147,8 +150,13 @@ fn build_runtime() -> Result<tokio::runtime::Runtime, CoreError> {
 
 fn revoke_sessions(inner: &mut ServerInner) {
   if let Some(sessions) = inner.sessions.take() {
-    for session in sessions.iter() {
-      session.state.approvals.close();
+    for session in sessions
+      .write()
+      .unwrap_or_else(std::sync::PoisonError::into_inner)
+      .drain(..)
+    {
+      session.state.approvals.retire();
+      session.tunnel.cancel();
     }
   }
 }
@@ -398,23 +406,14 @@ impl ServerHandle {
     let (sessions, audit_store) = {
       let inner = self.inner.lock().map_err(|_| CoreError::StateUnavailable)?;
       let audit_store = inner.audit_store.clone();
-      let sessions: Arc<[BotSession]> = inner
-        .config
-        .bots
-        .iter()
-        .map(|bot| BotSession {
-          token: zeroize::Zeroizing::new(bot.bearer_token.clone()),
-          tunnel: Default::default(),
-          state: Arc::new(McpState::new(
-            bot,
-            &inner.config,
-            inner.provider.clone(),
-            inner.owner.clone(),
-            audit_store.clone(),
-            mail.as_ref(),
-          )),
-        })
-        .collect();
+      let sessions: Sessions = Arc::new(std::sync::RwLock::new(
+        inner
+          .config
+          .bots
+          .iter()
+          .map(|bot| inner.new_session(bot, mail.as_ref(), None))
+          .collect(),
+      ));
       (sessions, audit_store)
     };
     let router = http::router(Arc::clone(&sessions));
@@ -438,7 +437,7 @@ impl ServerHandle {
       inner.runtime = Some(runtime);
       inner.shutdown_tx = Some(shutdown_tx);
       inner.server_task = Some(server_task);
-      for session in sessions.iter() {
+      for session in sessions.read().map_err(|_| CoreError::StateUnavailable)?.iter() {
         session.state.approvals.activate();
       }
       inner.sessions = Some(sessions);
@@ -521,6 +520,7 @@ impl ServerHandle {
       return Err(CoreError::StateUnavailable);
     }
     let sessions = inner.sessions.as_deref().ok_or(CoreError::StateUnavailable)?;
+    let sessions = sessions.read().map_err(|_| CoreError::StateUnavailable)?;
     let session = sessions
       .iter()
       .find(|bot| bot.state.bot_id() == bot_id)
@@ -536,7 +536,13 @@ impl ServerHandle {
     }
     let runtime = inner.runtime.as_ref().ok_or(CoreError::StateUnavailable)?;
     let sessions = inner.sessions.as_deref().ok_or(CoreError::StateUnavailable)?;
-    inner.remote = Some(RemoteAccess::start(runtime.handle(), host, peers, sessions)?);
+    let remote = RemoteAccess::start(
+      runtime.handle(),
+      host,
+      peers,
+      &sessions.read().map_err(|_| CoreError::StateUnavailable)?[..],
+    )?;
+    inner.remote = Some(remote);
     Ok(())
   }
 

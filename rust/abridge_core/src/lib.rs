@@ -41,7 +41,7 @@ pub use mail::{
 };
 pub use providers::{ApprovalBridge, ProviderBridge};
 pub use remote::{RemoteHost, RemotePairing, RemotePairingStatus, RemotePeer, RemoteSecret, RemoteStatus};
-pub use server::ServerHandle;
+pub use server::{LiveAccess, ServerHandle};
 pub use tools::{BotToolDefinition, list_bot_tools};
 pub use tunnel::TunnelSession;
 pub use usage_audit::{ClientHandshake, UsageAuditEntry};

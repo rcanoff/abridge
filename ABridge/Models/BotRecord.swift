@@ -6,9 +6,13 @@ struct BotRecord: Codable {
     private(set) var profiles: [BotProfile]
     let remote: RemoteAccess?
 
-    init(validating profiles: [BotProfile], previous: [BotProfile] = [], remote: RemoteAccess? = nil) throws {
-        // An older app must refuse the record, not silently turn Ask into Allow.
-        version = Self.hasApprovals(profiles) ? 3 : 2
+    init(
+        validating profiles: [BotProfile], previous: [BotProfile] = [], remote: RemoteAccess? = nil,
+        allowingRepeatedOwners: Bool = false
+    ) throws {
+        // An older app must refuse the record, not silently turn Ask into Allow or resume a paused computer.
+        // 2 is plain, 3 has Ask, 4 has a paused computer, and 5 has both.
+        version = (Self.hasApprovals(profiles) ? 3 : 2) + (Self.hasPauses(remote) ? 2 : 0)
         self.profiles = profiles
         self.remote = remote
         var names = Set<String>()
@@ -37,7 +41,7 @@ struct BotRecord: Codable {
             guard Self.isIssuedKey(token), tokens.insert(token).inserted,
                   owners[token] == nil || owners[token] == profile.id else { throw BotStoreError.invalidCredential }
         }
-        try remote?.validate(profiles: profiles)
+        try remote?.validate(profiles: profiles, allowingRepeatedOwners: allowingRepeatedOwners)
     }
 
     static func validatedName(_ name: String) throws -> String {
@@ -66,11 +70,35 @@ struct BotRecord: Codable {
         profiles.contains { $0.permissions.values.contains(where: \.requiresApproval) }
     }
 
-    static func decode(_ raw: String, accounts: [MailAccount]) throws -> (record: Self, migrated: Bool) {
-        var record = try JSONDecoder().decode(Self.self, from: Data(raw.utf8))
-        if (1 ... 3).contains(record.version), (record.version == 3) != hasApprovals(record.profiles) {
-            throw BotStoreError.invalidProfile
-        }
+    private static func hasPauses(_ remote: RemoteAccess?) -> Bool {
+        remote?.devices.contains(where: \.isPaused) == true
+    }
+
+    /// The version states which restrictions a record carries, so a damaged record cannot lose them.
+    private func validateVersion() throws {
+        guard (version == 3 || version == 5) == Self.hasApprovals(profiles),
+              (version == 4 || version == 5) == Self.hasPauses(remote)
+        else { throw BotStoreError.invalidProfile }
+    }
+
+    /// Only versions 2 and 3 could hold several connections for one agent. Later ones are refused, not reduced.
+    private func limitingConnections(tunnels: [String: OpenAITunnel]) throws -> (record: Self, migrated: Bool) {
+        let isLegacy = version < 4
+        let valid = try Self(validating: profiles, remote: remote, allowingRepeatedOwners: isLegacy)
+        let confirmed = valid.remote?.confirmed
+        let kept = confirmed?.onePerAgent(profiles: valid.profiles, tunnels: tunnels)
+        // A pending key alone is no reason to write. It is never published.
+        guard kept != confirmed else { return (valid, false) }
+        guard isLegacy else { throw BotStoreError.invalidProfile }
+        return try (Self(validating: valid.profiles, remote: kept), true)
+    }
+
+    static func decode(
+        _ raw: String, accounts: [MailAccount], tunnels: [String: OpenAITunnel] = [:]
+    ) throws -> (record: Self, migrated: Bool) {
+        let data = Data(raw.utf8)
+        var record = try JSONDecoder().decode(Self.self, from: data)
+        try record.validateVersion()
         switch record.version {
         case 1:
             guard record.remote == nil else { throw BotStoreError.invalidProfile }
@@ -83,7 +111,10 @@ struct BotRecord: Codable {
             // BotStore validates and saves the entire upgrade before publishing any credentials.
             return (record, true)
         case 2, 3:
-            return try (Self(validating: record.profiles, remote: record.remote), false)
+            return try record.limitingConnections(tunnels: tunnels)
+        case 4, 5:
+            _ = try JSONDecoder().decode(PauseStates.self, from: data)
+            return try record.limitingConnections(tunnels: tunnels)
         default:
             throw BotStoreError.unavailable
         }
@@ -94,4 +125,12 @@ struct BotRecord: Codable {
         guard let value = String(data: data, encoding: .utf8) else { throw BotStoreError.saveFailed }
         return value
     }
+}
+
+/// Unlike older records, versions 4 and 5 must state for every computer whether it is paused.
+private struct PauseStates: Decodable {
+    struct Remote: Decodable { let devices: [Device] }
+    struct Device: Decodable { let isPaused: Bool }
+
+    let remote: Remote
 }

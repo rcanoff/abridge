@@ -100,6 +100,35 @@ actor ServerService: ServerServing {
         }
     }
 
+    func updateAccess(_ request: ServerLaunchRequest) throws {
+        guard let handle, var signature = currentSignature,
+              signature.port == request.port, signature.mailAccounts == request.accounts
+        else {
+            throw ServerOperationError(message: ServerService.userMessage(for: .StateUnavailable))
+        }
+        // The running mail accounts (including any omitted at launch) have not changed.
+        // Reuse their exact scope without reading passwords or starting new sync workers.
+        let available = Set(request.accounts.map(\.identifier)).subtracting(unavailableMailIdentifiers)
+        let bots = MailLaunchAccounts.restrictingMail(in: request.bots, available: available)
+        let guards = ServerLaunchConfig.mailGuards(for: bots)
+        do {
+            try handle.updateAccess(update: LiveAccess(
+                bots: bots,
+                enabledCapabilities: BotPolicy.capabilities(for: bots),
+                writableMail: Array(guards.writable),
+                sendableMail: Array(guards.sendable),
+                remoteEnabled: request.remote != nil,
+                host: request.remote?.host,
+                peers: request.remote?.peers ?? []
+            ))
+        } catch let error as CoreError {
+            throw ServerOperationError(message: Self.userMessage(for: error))
+        }
+        signature.bots = bots
+        currentSignature = signature
+        remoteSetupFailed = false
+    }
+
     func openTunnel(for botID: String) throws -> TunnelSession {
         guard let handle, !Task.isCancelled else { throw TunnelSetupError.unavailable }
         return try handle.openTunnel(botId: botID)
@@ -109,7 +138,7 @@ actor ServerService: ServerServing {
         remoteSetupFailed ? .unavailable : handle?.remoteStatus()
     }
 
-    func beginRemotePairing() throws -> RemotePairing {
+    func beginRemotePairing() throws -> any RemotePairingProtocol {
         guard let handle, !remoteSetupFailed else { throw RemoteAccessError.unavailable }
         do {
             return try handle.beginRemotePairing()

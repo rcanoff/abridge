@@ -2,46 +2,99 @@ import SwiftUI
 
 struct RemoteListenerRow: View {
     let settings: SettingsStore
+    let bot: BotProfile
     let pair: () -> Void
     @State private var status: RemoteStatus = .starting
 
     var body: some View {
-        let hasBot = settings.bots.profiles.contains { $0.token != nil }
-        HStack {
-            VStack(alignment: .leading, spacing: 4) {
-                if settings.serverStore.isStarting {
-                    Text("Starting the server…")
-                } else if !settings.canConfigureAgent {
-                    Text("Start or resume the server to allow connections.")
-                } else {
-                    switch status {
-                    case .starting:
-                        Text("Starting remote access…")
-                    case .ready:
-                        Label("Listening for paired devices", systemImage: "lock.shield")
-                    case .unavailable:
-                        Label("Remote access unavailable. Click Restart above to retry.",
-                              systemImage: "exclamationmark.triangle")
-                            .foregroundStyle(.red).textSelection(.enabled)
+        let available = settings.remoteGeneration != nil
+        let busy = settings.bots.pairing != nil
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Tailcat (Grok Bot or another computer)").font(.headline)
+                    Text("Pair one computer with \(bot.name).").font(.callout).foregroundStyle(.secondary)
+                    if let blocker = settings.remoteBlocker {
+                        Text(blocker).textSelection(.enabled)
+                    } else {
+                        switch status {
+                        case .starting:
+                            Text("Starting remote access…")
+                        case .ready:
+                            Label("Listening for paired devices", systemImage: "lock.shield")
+                        case .unavailable:
+                            RemoteUnavailableLabel()
+                        }
+                    }
+                    if bot.token == nil {
+                        Text("Issue a new access token for this agent before pairing.")
+                            .font(.callout).foregroundStyle(.secondary)
+                    } else if busy {
+                        Text("Another pairing is in progress. Finish or cancel it first.")
+                            .font(.callout).foregroundStyle(.secondary)
                     }
                 }
-                if !hasBot {
-                    Text("Add an agent or restore an agent’s access before pairing.")
-                        .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                Button("Pair Device…", action: pair)
+                    .disabled(!available || status != .ready || bot.token == nil || busy)
+            }
+            Divider()
+            GrokBotSetup(bot: bot).disabled(!available || bot.token == nil)
+            DisclosureGroup("Set up another client") {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("On the Mac or Linux machine running your client, install Rust, then run this "
+                        + "from the ABridge source directory:")
+                    Text("cargo install --locked --path rust/abridge_remote")
+                        .monospaced().textSelection(.enabled)
+                    Text("Choose Pair Device and run `abridge-connect pair` on that machine.")
+                    Text("""
+                    Use a separate profile name for each simultaneous connection: \
+                    `abridge-connect pair work`, then `abridge-connect stdio work`.
+                    """)
+                    .textSelection(.enabled)
                 }
+                .font(.callout)
             }
-            Spacer()
-            Button("Pair Device…", action: pair)
-                .disabled(!settings.canConfigureAgent || status != .ready || !hasBot)
         }
-        .task(id: settings.canConfigureAgent) {
-            status = .starting
-            while settings.canConfigureAgent, !Task.isCancelled {
-                let latest = await settings.serverStore.remoteStatus() ?? .unavailable
-                guard !Task.isCancelled else { return }
-                if status != latest { status = latest }
-                do { try await Task.sleep(for: .seconds(status == .starting ? 1 : 5)) } catch { return }
-            }
+        .task(id: settings.remoteGeneration) { await settings.watchRemoteStatus($status) }
+    }
+}
+
+struct RemoteUnavailableLabel: View {
+    var body: some View {
+        Label("Remote access unavailable. Restart the server in MCP Server to retry.",
+              systemImage: "exclamationmark.triangle")
+            .foregroundStyle(.red).textSelection(.enabled)
+    }
+}
+
+extension SettingsStore {
+    /// The server generation that can serve remote devices. Nil while a switch or the server is off.
+    var remoteGeneration: Int? {
+        guard appSettings.experimentalFeaturesEnabled, appSettings.remoteAccessEnabled, canConfigureAgent
+        else { return nil }
+        return serverStore.generation
+    }
+
+    /// Why no remote device can connect, whatever its own state.
+    var remoteBlocker: String? {
+        if !appSettings.experimentalFeaturesEnabled || !appSettings.remoteAccessEnabled {
+            return "Remote access is off. Turn it on in MCP Server."
+        }
+        if isPaused { return "The server is paused. Resume it in MCP Server." }
+        if serverStore.isStarting { return "Starting the server…" }
+        if !canConfigureAgent { return serverStore.lastError ?? "The server is stopped. Start it in MCP Server." }
+        return nil
+    }
+
+    /// Run from `.task(id: remoteGeneration)`, so a restart or a switch starts a fresh watch.
+    func watchRemoteStatus(_ status: Binding<RemoteStatus>) async {
+        status.wrappedValue = .starting
+        while remoteGeneration != nil, !Task.isCancelled {
+            let latest = await serverStore.remoteStatus() ?? .unavailable
+            guard !Task.isCancelled else { return }
+            if status.wrappedValue != latest { status.wrappedValue = latest }
+            do { try await Task.sleep(for: .seconds(latest == .starting ? 1 : 5)) } catch { return }
         }
     }
 }

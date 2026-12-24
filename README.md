@@ -49,7 +49,7 @@ Both options install the same signed and notarized app. Manage automatic updates
 
 1. Open ABridge and choose **Start server**. Keep the app open while using it.
 2. Choose **Add Agent**, name it, then open an app under **Permissions**. An agent in ABridge is an access profile for the client you connect. Select the tools and, where applicable, the reminder lists, calendars or mail accounts it can use. New agents have no app access. **Test access** checks a choice without running a tool.
-3. Choose your client during setup or open the agent’s **Access token → Connect client…**. ABridge supports OMP, Claude Code, Codex, Grok (CLI), Pi, Hermes, OpenClaw and Antigravity. For the cloud app, follow [Connect Grok Bot](#connect-grok-bot-experimental). For other clients, use the [manual settings](#any-other-client).
+3. Choose your client during setup or open the agent’s **Access token → Connect client…**. ABridge supports OMP, Claude Code, Codex, Grok (CLI), Pi, Hermes, OpenClaw and Antigravity. Clients on this Mac don’t need remote access. For a cloud app or another computer, see [Remote connections](#remote-connections-experimental). For other local clients, use the [manual settings](#any-other-client).
 4. Copy the command and run it in Terminal, **except for OMP**, where you paste it directly into OMP. The command adds `abridge` for all projects. The preview hides the access key, but the copied command contains it. Keep it private. Hermes asks for the key separately; use **Copy access key** when prompted.
 5. Reconnect your client, then choose **Continue** to check for a new connection using that agent’s token. Open the agent’s **Activity** tab to see its requests, or **All Activity → Diagnostics** to filter or clear the log.
 
@@ -57,7 +57,7 @@ For actions such as sending a message, editing a contact or deleting an event, c
 
 **Ask** can review one event occurrence at a time. ABridge refuses requests that also change future occurrences because macOS can’t verify the entire series. Deleting a whole calendar offers **Deny** or **Allow** only. To review deletions individually, deny calendar deletion and set **Delete events** to **Ask**.
 
-Upgrading from a shared key? ABridge keeps that key and its access in **Default**. Clients sharing it still share the same agent. For separate access, create one agent per client and update its connection. **Agent actions (…) → Duplicate…** copies permissions but generates a different token. Renaming an agent keeps its token. **Regenerate** replaces its token and forgets its paired devices. **Revoke access** forgets those devices and disables the agent until you issue a new token.
+Upgrading from a shared key? ABridge keeps that key and its access in **Default**. Clients sharing it still share the same agent. For separate access, create one agent per client and update its connection. **Agent actions (…) → Duplicate…** copies permissions, including **Ask**, but generates a different token and copies no remote connection. Renaming an agent keeps its token. **Regenerate** replaces its token and removes its remote connection. **Revoke access** removes that connection too and disables the agent until you issue a new token.
 
 To permanently remove an agent and its permissions, select it and choose **Agent actions (…) → Delete agent…**. Once you confirm, clients using its token lose access immediately. Other agents keep their permissions and tokens.
 
@@ -93,25 +93,40 @@ claude mcp add --scope user --transport http abridge http://127.0.0.1:3020/mcp \
   --header "Authorization: Bearer <token>"
 ```
 
+### Remote connections (experimental)
+
+Each agent can have **one** remote connection: a computer paired through Tailcat, or an OpenAI Tunnel for Dot. Its local token keeps working alongside it.
+
+1. Turn on **macOS Access → Experimental features**.
+2. In **MCP Server**, enable or resume the server and turn on **Allow remote access**. This one switch controls both Tailcat and OpenAI Tunnel.
+3. Open **Agents → [Agent] → Connections** and set up [Grok Bot](#connect-grok-bot-experimental), [another machine](#connect-from-another-machine-experimental) or [Dot](#connect-dot-experimental).
+
+- **One agent per computer or account.** For another one, choose **Add Agent**, or **Duplicate Agent…** to start with the same permissions, then connect the new agent separately.
+- **Pause or switch.** A paused connection still occupies the agent’s slot. To set up a different one, first choose **Revoke…** for a paired device or **Disconnect…** for an OpenAI Tunnel. ABridge never replaces a connection for you.
+- **Check a saved connection.** Once an agent has a connection, its tab shows that connection instead of the setup options. For a paired device, **Listening for this device** means the Mac is ready, not that the device is connected. **Listening for paired devices** appears only before pairing.
+- **Turn everything off.** Turning off **Allow remote access** stops both connection types but keeps each connection and its paused state. Local clients keep working. Turning off **Experimental features** also turns off remote access; re-enable it separately.
+
+**Upgrading to 0.19.0?** ABridge never turns on remote access for you. If you already use Dot, turn on both settings above to reconnect it; its tunnel and key are kept. If an agent had several remote connections, ABridge keeps its valid Dot tunnel, or otherwise the first paired device, and removes the rest. Check **Connections** after upgrading, then pair each removed computer with its own agent.
+
 ### Connect Grok Bot (experimental)
 
-Grok Bot runs on a cloud computer, not on the Mac that runs ABridge. **Every Bot on your Grok account can use the current and future permissions you grant this connection.** If you need access limited to one Grok Bot, do not pair. No public server, ZIP upload, GitHub login or Rust installation is needed.
+Grok Bot runs on a cloud computer, not on the Mac that runs ABridge. **Every Bot on your Grok account shares that computer and can use the current and future permissions you grant this connection.** If you need access limited to one Grok Bot, do not pair. A different Grok account has its own computer and needs its own ABridge agent and pairing. No public server, ZIP upload, GitHub login or Rust installation is needed.
 
-1. In ABridge, create or select an agent with just the permissions you want to share. For a new Grok Bot agent, choose **Custom** as the client. The **Grok** setup command is for the local CLI, not Grok Bot. Turn on **macOS Access → Experimental features**. In **MCP Server**, enable or resume the server, turn on **Allow remote access** and wait for **Listening for paired devices**.
-2. Choose **Open Grok Bot**, then review and send the setup prompt. If the link is missing, you have no primary Bot or the message box is not empty, use **Copy Setup Prompt** and paste it into a new message. The [setup skill](skills/abridge-setup/SKILL.md) installs a verified Linux connector on the Bot computer.
-3. When Grok shows **Open secure form**, choose **Pair Device…** on the Mac. Name the device, choose the ABridge agent and use **Copy Invitation**. Paste only into Grok’s masked `ABRIDGE_INVITATION` field, never an ordinary message. The invitation expires in five minutes. Grok may retain the expired value in its vault.
-4. Compare the 16-character fingerprint Grok shows with the Mac’s. Reject any mismatch. After approval, Grok can register the Command connector. In a new message ask it to call only `abridge_get_skill_guide` to verify access.
+1. In ABridge, create or select an agent with no remote connection and just the permissions you want to share. For a new Grok Bot agent, choose **Custom** as the client. The **Grok** setup command is for the local CLI, not Grok Bot. [Turn on remote access](#remote-connections-experimental), then open the agent’s **Connections** tab and wait for **Listening for paired devices** under **Tailcat (Grok Bot or another computer)**.
+2. Check that Grok is signed in to the account you want to connect. Choose **Open Grok Bot**, then review and send the setup prompt. If the link is missing, you have no primary Bot or the message box is not empty, use **Copy Setup Prompt** and paste it into a new message. The [setup skill](skills/abridge-setup/SKILL.md) installs a verified Linux connector on the Bot computer.
+3. When Grok shows **Open secure form**, choose **Pair Device…** in that agent’s **Connections** tab. Check the agent name, name the device and use **Copy Invitation**. Paste only into Grok’s masked `ABRIDGE_INVITATION` field, never an ordinary message. The invitation expires in five minutes. Grok may retain the expired value in its vault.
+4. Compare the 16-character fingerprint Grok shows with the Mac’s. Reject any mismatch. Check it separately for each account you pair. After approval, Grok can register the Command connector. In a new message ask it to call only `abridge_get_skill_guide` to verify access.
 
-Keep ABridge running on the Mac. To disconnect all Grok Bots, **Revoke** the device in ABridge before removing the connector from Grok. Removing a plugin alone does not revoke a key on the Bot computer.
+Keep ABridge running on the Mac. To disconnect all Grok Bots on that account, choose **Revoke…** in the agent’s **Connections** tab before removing the connector from Grok. Removing a plugin alone does not revoke a key on the Bot computer.
 
-Already paired? To upgrade, use the setup skill to install the new connector and point the existing Command at the new path. Keep the same profile. Updating the Mac app alone does not update Grok’s computer.
+Already paired? If **Connections** still lists the device, you don’t need to pair again, and the pairing controls stay hidden. To upgrade the connector, ask Grok to use the [setup skill](skills/abridge-setup/SKILL.md). It installs the new version and points the existing Command at the new path. Keep the profile that Command already uses, which may not be `grok`. If the device is no longer listed, pair again with a new profile name and an agent that has no remote connection. Updating the Mac app alone does not update Grok’s computer.
 
 ### Connect from another machine (experimental)
 
 Use this when the client can run a local **stdio MCP** command on macOS or Linux. It does not create a public HTTPS URL. Leave ABridge running on the server Mac; no Tailscale account, port forwarding or ABridge-hosted service is needed.
 
 1. On the client machine, build the connector from this checkout with stable Rust 1.100.1 or later and a native C toolchain: `cargo install --locked --path rust/abridge_remote`.
-2. On the server Mac, create or select an agent with just the permissions this device needs. Turn on **macOS Access → Experimental features**. In **MCP Server**, enable or resume the server, turn on **Allow remote access** and wait for **Listening for paired devices**. Choose **Pair Device…**, name the device, select its agent and choose **Copy Invitation**.
+2. On the server Mac, create or select an agent with no remote connection and just the permissions this device needs. For a new agent, choose **Custom** as the client. [Turn on remote access](#remote-connections-experimental), open the agent’s **Connections** tab and wait for **Listening for paired devices** under **Tailcat (Grok Bot or another computer)**. Choose **Pair Device…**, check the agent name, name the device and choose **Copy Invitation**.
 3. On the client machine, run `abridge-connect pair` and paste the invitation at the private prompt. Transfer it securely, never in a command, chat or log. It is single-use and expires within five minutes. Compare all 16 fingerprint characters on the Mac and in the terminal before choosing **Approve** on the Mac. Reject any unexpected request.
 4. Configure the client’s MCP server with `abridge-connect` as the command and `stdio` as its only argument. For example:
 
@@ -119,19 +134,29 @@ Use this when the client can run a local **stdio MCP** command on macOS or Linux
 { "mcpServers": { "abridge": { "command": "abridge-connect", "args": ["stdio"] } } }
 ```
 
-One connector can use a profile at a time. For separate clients or Macs, give each profile a name: `abridge-connect pair work` and `abridge-connect stdio work`. Profiles in `~/.abridge-connect/` contain private keys. Protect them like passwords. Anyone who can read a profile can use its agent’s current and future permissions. **Revoke** the device on the server Mac before deleting its `.key` file.
+Each computer needs its own ABridge agent and pairing. One connector can use a profile at a time. For separate clients or server Macs, pair each profile with a different agent and give it a name: `abridge-connect pair work` and `abridge-connect stdio work`. Pairing never overwrites an existing profile. Profiles in `~/.abridge-connect/` contain private keys. Protect them like passwords and don’t copy them between computers. Anyone who can read a profile can use its agent’s current and future permissions. Choose **Revoke…** in the agent’s **Connections** tab on the server Mac before deleting its `.key` file.
 
 For a machine that supports secure environment injection, a secret manager can provide the five-minute invitation as `ABRIDGE_INVITATION` to `abridge-connect pair --from-env work`. The flag is explicit: ordinary pairing reads the private prompt or stdin, and `stdio` never reads the invitation. Do not put its value in shell history or in the persistent MCP configuration.
 
 When you change permissions, the connector reconnects automatically and asks the client to refresh its tools. If your client still shows the old list, refresh its tools or restart the connector. Interrupted calls are never replayed.
 
-Pausing the server or turning off Remote Access disconnects devices but keeps pairings. If the Mac stays unavailable, restart the connector after Remote Access is listening again. Turning off Experimental features also turns off Remote Access; re-enable it separately.
+Pausing the server or turning off **Allow remote access** disconnects devices but keeps pairings. If the Mac stays unavailable, restart the connector after the device’s row shows **Listening for this device** again.
 
-Remote Access uses [tailcat-rust](https://crates.io/crates/tailcat-rust) and the public Tailcat relay map. Pairing uses an encrypted relay connection; normal requests can switch to direct UDP. Relays can see connection metadata, not tool contents. Paired machines can learn each other’s network addresses. If a call is interrupted, check its outcome before retrying a change or send.
+Tailcat connections use [tailcat-rust](https://crates.io/crates/tailcat-rust) and the public Tailcat relay map. Pairing uses an encrypted relay connection; normal requests can switch to direct UDP. Relays can see connection metadata, not tool contents. Paired machines can learn each other’s network addresses. If a call is interrupted, check its outcome before retrying a change or send.
+
+### Connect Dot (experimental)
+
+Dot connects through an OpenAI Tunnel, not a paired device. **Anyone who can use the plugin in your ChatGPT workspace gets this agent’s permissions.**
+
+1. Create or select an agent with no remote connection and just the permissions you want to share. For a new agent, choose **Dot (OpenAI)** as the client. [Turn on remote access](#remote-connections-experimental).
+2. In the agent’s **Connections** tab, choose **Set Up Tunnel…** beside **OpenAI Tunnel (Dot)**. Check that you’re signed in to the intended OpenAI account and ChatGPT workspace. Follow the steps to create a tunnel, add a restricted API key with only **Tunnels: Read and Use**, and add ABridge as a ChatGPT plugin.
+3. Send the setup test. It asks Dot to call only `abridge_get_skill_guide`, without reading personal data.
+
+Use **Pause** to stop this tunnel without affecting other agents. To free the agent for another connection, choose **Disconnect…** in its **Connections** tab. Each ChatGPT workspace needs its own agent and tunnel.
 
 ## Privacy and permissions
 
-- **Local server.** HTTP stays on `127.0.0.1`. MCP requests over HTTP require a bearer token. Optional Remote Access uses a separate encrypted connection tied to the approved device and agent. It does not share the HTTP token. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
+- **Local server.** HTTP stays on `127.0.0.1`. MCP requests over HTTP require a bearer token. Optional remote connections are off by default. A Tailcat pairing is encrypted and tied to the approved device and agent, without sharing the HTTP token. An OpenAI Tunnel lets OpenAI see tool requests and results; the ABridge token stays on this Mac. Your MCP client can still send tool results to its AI provider. Only connect clients you trust.
 - **Grok Bot.** Your account’s cloud computer stores the paired device key. The Mac’s HTTP bearer token stays on the Mac. Authorized requests and their results are handled by Grok and may include personal data. [Grok’s shared computer](https://docs.grok.com/grok-bot/computer-and-apps) is not a security boundary between Bots. ABridge does not operate a service that receives your tool traffic.
 - **macOS Access** authorizes ABridge on this Mac, not individual agents. Granting access does not add any tools. Losing macOS access suspends the affected tools; previously saved choices resume if you restore access.
 - **Your choice of tools.** An agent’s **Read-only** and **Full access** presets replace its selected apps and tools without expanding existing list, calendar or account selections. Unchecked apps are cleared. Turning one app off with its switch keeps its choices. Pausing the server stops every agent.

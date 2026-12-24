@@ -35,7 +35,7 @@ pub struct RemotePeer {
   pub bot_id: String,
 }
 
-fn invalid() -> CoreError {
+pub(super) fn invalid() -> CoreError {
   CoreError::InvalidConfig {
     message: "invalid Remote Access credentials or agent assignment".into(),
   }
@@ -44,7 +44,8 @@ fn invalid() -> CoreError {
 impl RemoteHost {
   pub(super) fn restore(host: Option<Self>, has_peers: bool) -> Result<Self, CoreError> {
     match host {
-      Some(host) if host.region_id > 0 && has_peers => Ok(host),
+      // A saved host stays valid while every device is paused. Its allowlist is then empty.
+      Some(host) if host.region_id > 0 => Ok(host),
       None if !has_peers => {
         let mut secret = RemoteSecret::from(vec![0; 64]);
         secret.0[..32].copy_from_slice(&*Zeroizing::new(Identity::generate().export_secret()));
@@ -79,17 +80,18 @@ impl RemoteHost {
 pub(super) type Grants = HashMap<PeerKey, Arc<McpState>>;
 
 /// Resolve all grants before opening a network connection. Remote requests cannot supply a bot ID or an HTTP key.
+/// Each bot has at most one key, so a match consumes it.
 pub(super) fn map_grants<'a>(
   peers: Vec<RemotePeer>,
   states: impl Iterator<Item = &'a Arc<McpState>>,
 ) -> Result<Grants, CoreError> {
-  let bots: HashMap<_, _> = states.map(|state| (state.bot_id(), state)).collect();
+  let mut bots: HashMap<_, _> = states.map(|state| (state.bot_id(), state)).collect();
   let mut grants = Grants::with_capacity(peers.len());
   for peer in peers {
     let mut raw = [0; 32];
     hex::decode_to_slice(&peer.peer_key, &mut raw).map_err(|_| invalid())?;
     let key = PeerKey::from_bytes(raw).map_err(|_| invalid())?;
-    let state = bots.get(peer.bot_id.as_str()).ok_or_else(invalid)?;
+    let state = bots.remove(peer.bot_id.as_str()).ok_or_else(invalid)?;
     if grants.insert(key, Arc::clone(state)).is_some() {
       return Err(invalid());
     }

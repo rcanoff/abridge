@@ -8,16 +8,19 @@ use axum::{
   response::{IntoResponse, Response},
 };
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use zeroize::Zeroizing;
 
 use crate::mcp::McpState;
 
 pub(crate) struct BotSession {
   pub token: Zeroizing<String>,
-  pub tunnel: crate::tunnel::TunnelSlot,
+  pub tunnel: Arc<crate::tunnel::TunnelSlot>,
   pub state: Arc<McpState>,
 }
+
+/// The live credential table. Replacing its entries takes effect on the next request, without rebinding.
+pub(crate) type Sessions = Arc<RwLock<Vec<Arc<BotSession>>>>;
 
 pub fn constant_time_eq(left: &[u8], right: &[u8]) -> bool {
   if left.len() != right.len() {
@@ -72,7 +75,7 @@ fn request_token(request: &Request<axum::body::Body>) -> Option<&str> {
 }
 
 pub async fn require_bearer(
-  State(sessions): State<Arc<[BotSession]>>,
+  State(sessions): State<Sessions>,
   mut request: Request<axum::body::Body>,
   next: Next,
 ) -> Response {
@@ -80,22 +83,29 @@ pub async fn require_bearer(
     return unauthorized_response();
   };
   // Compare every key. Only the matching immutable state, never the credentials, reaches dispatch.
-  let mut selected = None;
-  let mut traffic = None;
-  let tunnel = request.uri().path() == "/mcp" && provided.starts_with(crate::tunnel::PREFIX);
-  for session in sessions.iter() {
-    if constant_time_eq(provided.as_bytes(), session.token.as_bytes()) {
-      selected = Some(&session.state);
+  // The block releases the table before dispatch, so a slow request never delays a replacement.
+  let (selected, traffic) = {
+    let Ok(sessions) = sessions.read() else {
+      return unauthorized_response();
+    };
+    let mut selected = None;
+    let mut traffic = None;
+    let tunnel = request.uri().path() == "/mcp" && provided.starts_with(crate::tunnel::PREFIX);
+    for session in sessions.iter() {
+      if constant_time_eq(provided.as_bytes(), session.token.as_bytes()) {
+        selected = Some(&session.state);
+      }
+      if tunnel && let Some(observation) = session.tunnel.authenticate(provided) {
+        selected = Some(&session.state);
+        traffic = Some(observation);
+      }
     }
-    if tunnel && let Some(observation) = session.tunnel.authenticate(provided) {
-      selected = Some(&session.state);
-      traffic = Some(observation);
-    }
-  }
+    (selected.cloned(), traffic)
+  };
   let Some(state) = selected else {
     return unauthorized_response();
   };
-  request.extensions_mut().insert(Arc::clone(state));
+  request.extensions_mut().insert(state);
   if let Some(traffic) = traffic {
     request.extensions_mut().insert(traffic);
   }

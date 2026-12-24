@@ -216,6 +216,30 @@ fn http_disconnect_withdraws_the_request_even_though_the_blocking_worker_survive
 }
 
 #[test]
+fn retiring_one_agent_cancels_only_its_pending_action() {
+  let f = Fixture::start(&[EDIT]);
+  let ((withdrawn, _), red) = f.submit(RED, edit("withdrawn"), true);
+  let ((kept, _), blue) = f.submit(BLUE, edit("kept"), false);
+  let mut remaining = bot("blue", BLUE, &[EDIT]);
+  remaining.approvals = Some(BotApprovals {
+    tool_names: vec![EDIT.into()],
+    ..Default::default()
+  });
+  let mut next = live::policy(config(vec![remaining]));
+  next.enabled_capabilities.retain(|cap| cap == "eventkit.reminders.edit");
+  f.handle.update_access(next).unwrap();
+  assert!(!withdrawn.is_pending());
+  assert!(kept.is_pending());
+  withdrawn.decide(true);
+  kept.decide(true);
+  assert_eq!(red.join().unwrap()["code"], "approval_cancelled");
+  blue.join().unwrap();
+  let effects = f.effects.lock().unwrap();
+  assert_eq!(effects.len(), 1);
+  assert!(effects[0].contains("kept"));
+}
+
+#[test]
 fn replacement_drop_revocation_and_restart_cannot_inherit_a_pending_decision() {
   let f = Fixture::start(&[EDIT]);
   for mode in ["replace", "drop", "revoke"] {

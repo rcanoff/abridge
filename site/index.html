@@ -214,7 +214,7 @@
     <section class="wrap privacy" id="privacy" aria-labelledby="privacy-title">
       <h2 id="privacy-title">Each agent, <em>its own permissions.</em></h2>
       <p>In this example, Grok Bot can add items to the Shopping list but can’t read them. OMP can read work email but can’t send it.</p>
-      <p><a class="text-link" href="https://github.com/rcanoff/abridge#connect-grok-bot-experimental">Grok Bot uses remote pairing</a>, not a local token. All Grok Bots on the same account share the selected agent’s current and future permissions.</p>
+      <p><a class="text-link" href="https://github.com/rcanoff/abridge#connect-grok-bot-experimental">Grok Bot uses remote pairing</a>, not a local token. All Grok Bots on the same account share one computer and the selected agent’s current and future permissions. A different account needs its own agent and pairing.</p>
       <p>Try <b>Test access</b>, or switch agents and change a permission. This demo uses sample data and never connects to your Mac or email provider.</p>
       <iframe id="settings-demo" title="Try ABridge agent permissions with sample data" src="demo.html" sandbox="allow-scripts" loading="lazy"></iframe>
       <noscript>Enable JavaScript for the interactive demo, or <a class="text-link" href="#setup">browse the settings screenshots</a>.</noscript>
@@ -235,7 +235,7 @@
           <ol class="steps">
             <li><h3>Set up ABridge</h3>Choose <b>Start server</b>. In <b>macOS Access</b>, allow the apps you want to use. Add email addresses in <b>Mail Accounts</b>. Neither step gives an agent access.</li>
             <li><h3>Create an agent</h3>Choose <b>Add Agent</b>, name it, and select a client. Under <b>Permissions</b>, choose tools, lists, and calendars. Open <b>Mail</b> to set access per address. Check your choices with <b>Test access</b>.</li>
-            <li><h3>Connect your client</h3>For a local client, open <b>Access token → Connect client…</b> and follow its instructions. Keep the token private. For <a class="text-link" href="https://github.com/rcanoff/abridge#connect-grok-bot-experimental">Grok Bot, pair the remote device</a> instead. Check the agent’s <b>Activity</b> tab after connecting.</li>
+            <li><h3>Connect your client</h3>For a client on this Mac, open <b>Access token → Connect client…</b> and follow its instructions. Keep the token private. For Grok Bot, Dot, or another computer, <a class="text-link" href="https://github.com/rcanoff/abridge#remote-connections-experimental">set up a remote connection</a> instead. Check the agent’s <b>Activity</b> tab after connecting.</li>
           </ol>
         </div>
         <fieldset class="screens">
@@ -294,10 +294,16 @@
         </details>
         <details>
           <summary>Can I disconnect just one agent?</summary>
-          <p>Yes, if each client has its own agent profile. Under <b>Access token</b>, choose <b>Revoke access</b> to disconnect that agent or <b>Regenerate token</b> to replace its key. Renaming an agent keeps its key. Duplicating it copies permissions but creates a different key.</p>
-          <p>Grok Bots on one account share a computer and its credentials. Revoking that device disconnects every Grok Bot on that account from this connection, not just one.</p>
+          <p>Yes, if each client has its own agent profile. Under <b>Access token</b>, choose <b>Revoke access</b> to disconnect that agent or <b>Regenerate token</b> to replace its key. Both also remove its remote connection. Renaming an agent keeps its key. Duplicating it copies permissions but creates a different key and no remote connection.</p>
+          <p>To stop only remote access for an agent, open <b>Connections</b> and choose <b>Pause</b>. To remove the connection, choose <b>Revoke…</b> for a paired device or <b>Disconnect…</b> for an OpenAI Tunnel. Grok Bots on one account share a computer and its credentials, so revoking that device disconnects all of them, not just one.</p>
           <p>To remove the agent and its permissions permanently, choose <b>Agent actions (…)</b> → <b>Delete agent…</b>. All clients using that agent’s token lose access immediately.</p>
           <p>Upgrading from a shared key? Your existing clients use the <b>Default</b> agent until you reconnect them with separate tokens.</p>
+        </details>
+        <details>
+          <summary>Can I connect from another computer?</summary>
+          <p>Yes, but it’s experimental and off by default. Turn on <b>macOS Access → Experimental features</b>, then <b>MCP Server → Allow remote access</b>. Open an agent’s <b>Connections</b> tab to pair Grok Bot or another computer through Tailcat, or set up an OpenAI Tunnel for Dot. Clients on this Mac don’t need it.</p>
+          <p>Each agent has one remote connection, even while paused. Use a separate agent for each computer or account. Turning off <b>Allow remote access</b> stops every remote connection without forgetting it. Local clients keep working.</p>
+          <p>Upgrading doesn’t turn on remote access, even if you already use Dot. <a class="text-link" href="https://github.com/rcanoff/abridge#remote-connections-experimental">Read the setup and upgrade steps</a>.</p>
         </details>
         <details>
           <summary>Does adding a mailbox give every agent access?</summary>

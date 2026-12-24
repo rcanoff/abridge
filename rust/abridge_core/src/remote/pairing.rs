@@ -3,11 +3,11 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use tailcat_rust::Address;
 use tokio::{
   runtime::Handle,
-  sync::{Notify, oneshot},
+  sync::{Notify, oneshot, watch},
 };
 use zeroize::Zeroizing;
 
-use super::RemoteHost;
+use super::{RemoteHost, admission::LiveGrants};
 use crate::error::CoreError;
 
 mod worker;
@@ -44,7 +44,9 @@ enum Phase {
     peer_key: String,
     approve: Option<Request<Saved>>,
   },
+  /// `None` while `finish` waits for the acknowledgement to be sent.
   Saved(Option<Request<()>>),
+  Complete,
   Failed,
 }
 
@@ -64,7 +66,7 @@ impl Session {
 }
 
 impl RemotePairing {
-  fn new() -> Arc<Self> {
+  pub(super) fn new() -> Arc<Self> {
     Arc::new(Self {
       session: Arc::new(Session {
         phase: Mutex::new(Phase::Waiting),
@@ -73,11 +75,21 @@ impl RemotePairing {
     })
   }
 
-  pub(crate) fn start(runtime: &Handle, host: RemoteHost, address: Address) -> Arc<Self> {
+  pub(super) fn start(
+    runtime: &Handle,
+    host: RemoteHost,
+    address: Address,
+    grants: watch::Sender<Arc<LiveGrants>>,
+  ) -> Arc<Self> {
     let pairing = Self::new();
     let session = pairing.session.clone();
-    runtime.spawn(async move { session.listen(host, address).await });
+    runtime.spawn(async move { session.listen(host, address, grants).await });
     pairing
+  }
+
+  /// Whether this invitation still holds the exclusive slot, including while `finish` waits.
+  pub(super) fn is_active(&self) -> bool {
+    !matches!(*self.session.phase(), Phase::Failed | Phase::Complete)
   }
 }
 
@@ -150,6 +162,10 @@ impl RemotePairing {
       Phase::Saved(send) => send.take().ok_or(CoreError::StateUnavailable)?,
       _ => return Err(CoreError::StateUnavailable),
     };
-    request(finish).await
+    let result = request(finish).await;
+    if result.is_err() {
+      self.cancel();
+    }
+    result
   }
 }

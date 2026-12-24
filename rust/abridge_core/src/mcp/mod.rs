@@ -108,6 +108,13 @@ async fn dispatch_request(
   stream: Option<&Registry>,
   deadline: Deadline,
 ) -> Response {
+  // HTTP authentication precedes body extraction. The connection or agent may have been
+  // revoked in the meantime, even when the requested tool never asks for approval.
+  let transport = stream.or_else(|| traffic.as_ref().map(|lease| &lease.approvals));
+  if state.approvals.is_retired() || transport.is_some_and(Registry::is_retired) {
+    return StatusCode::UNAUTHORIZED.into_response();
+  }
+
   let parsed: Value = match serde_json::from_slice(body) {
     Ok(value) => value,
     Err(_) => {
@@ -132,7 +139,6 @@ async fn dispatch_request(
     );
   }
 
-  let transport = stream.or_else(|| traffic.as_ref().map(|lease| &lease.approvals));
   match method {
     "initialize" => handle_initialize(id, &parsed["params"], &state),
     "tools/list" => {
@@ -160,7 +166,11 @@ async fn dispatch_request(
         None
       };
       let ticket = pending.as_ref().map(|guard| guard.0.clone());
+      let scope = transport.cloned();
       tokio::task::spawn_blocking(move || {
+        if state.approvals.is_retired() || scope.as_ref().is_some_and(Registry::is_retired) {
+          return StatusCode::UNAUTHORIZED.into_response();
+        }
         handle_tools_call(call_id, params, &state, traffic.as_deref(), ticket.as_ref())
       })
       .await
@@ -605,6 +615,76 @@ mod tests {
   use super::*;
   use crate::messages::{Context, call_with_store, test_sample_store};
   use serde_json::json;
+
+  #[test]
+  fn queued_non_ask_work_checks_both_scopes_again_before_dispatch() {
+    struct Unexpected;
+    impl ProviderBridge for Unexpected {
+      fn call_provider(&self, _: ProviderRequest) -> crate::ProviderResponse {
+        panic!("no provider work after retirement")
+      }
+    }
+
+    let runtime = tokio::runtime::Builder::new_current_thread()
+      .max_blocking_threads(1)
+      .build()
+      .unwrap();
+    let config = ServerConfig {
+      host: "127.0.0.1".into(),
+      port: 3020,
+      bots: vec![],
+      app_version: "test".into(),
+      enabled_providers: vec![crate::ProviderConfig {
+        name: "eventkit".into(),
+        enabled: true,
+      }],
+      enabled_capabilities: vec!["eventkit.reminders.read".into()],
+      mail_accounts: vec![],
+      mail_data_dir: String::new(),
+    };
+    let list = "eventkit_reminders_list_lists";
+    let bot = BotAccess {
+      bot_id: "reader".into(),
+      bearer_token: "test".into(),
+      tool_names: vec![list.into()],
+      reminder_list_ids: None,
+      calendar_ids: None,
+      mail_account_tools: Default::default(),
+      can_send_message_files: false,
+      approvals: None,
+    };
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":list,"arguments":{}}}).to_string();
+    for retire_stream in [true, false] {
+      let state = Arc::new(McpState::new(
+        &bot,
+        &config,
+        Arc::new(Unexpected),
+        None,
+        Arc::new(UsageAuditStore::new()),
+        None,
+      ));
+      state.approvals.activate();
+      let stream = Registry::default();
+      runtime.block_on(async {
+        let (release, blocker) = std::sync::mpsc::channel();
+        let blocked = tokio::task::spawn_blocking(move || blocker.recv());
+        let mut call = std::pin::pin!(dispatch(state.clone(), body.as_bytes(), &stream, Deadline::new()));
+        std::future::poll_fn(|cx| {
+          assert!(call.as_mut().poll(cx).is_pending());
+          std::task::Poll::Ready(())
+        })
+        .await;
+        if retire_stream {
+          stream.retire();
+        } else {
+          state.approvals.retire();
+        }
+        release.send(()).unwrap();
+        blocked.await.unwrap().unwrap();
+        assert_eq!(call.await.status(), StatusCode::UNAUTHORIZED);
+      });
+    }
+  }
 
   #[test]
   fn messages_attachment_ocr_needs_this_bots_text_tool_and_provider() {

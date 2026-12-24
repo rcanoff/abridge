@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum DotConnectionState {
-    case revoked, serverPaused, serverOff, paused, rejected, missing, keychain, failed, starting, offline
+    case revoked, remoteOff, serverPaused, serverOff, paused, rejected, missing, keychain, failed, starting, offline
     case setup, ready, connected, removing
 
     @MainActor init(context: BotContext, bot: BotProfile) {
@@ -12,6 +12,8 @@ enum DotConnectionState {
             self = .removing
         } else if bot.token == nil {
             self = .revoked
+        } else if !context.remoteAllowed {
+            self = .remoteOff
         } else if settings.isPaused {
             self = .serverPaused
         } else if settings.serverStore.isStarting {
@@ -42,6 +44,7 @@ enum DotConnectionState {
         switch self {
         case .removing: "Removal pending"
         case .revoked: "Revoked"
+        case .remoteOff: "Remote access off"
         case .serverPaused, .paused: "Paused"
         case .serverOff, .offline: "Offline"
         case .rejected: "Key rejected"
@@ -116,7 +119,8 @@ struct DotConnection: View {
                                detail: "Get skill guide · " + BotTime.ago(date, now: timeline.date).lowercased(),
                                compact: true)
                         {
-                            Button("Test again") { context.workspace.tunnelSetup = .test }.disabled(state != .connected)
+                            Button("Test again") { context.setUpTunnel(.test, for: bot) }
+                                .disabled(state != .connected || !context.canSetUpTunnel(.test, for: bot))
                         }
                     }
                 }
@@ -125,6 +129,14 @@ struct DotConnection: View {
                        detail: apps.isEmpty ? "All off" : "\(apps.count) enabled", compact: true)
                 {
                     Button("Review", action: permissions)
+                }
+                if record != nil {
+                    Divider()
+                    DotRow(icon: "link.badge.minus", title: "Disconnect tunnel",
+                           detail: "Remove this tunnel and its saved key from this Mac.", compact: true)
+                    {
+                        Button("Disconnect…") { context.workspace.dialog = .disconnectTunnel }
+                    }
                 }
             }
             .buttonStyle(DotButtonStyle(.row))
@@ -140,6 +152,8 @@ struct DotConnection: View {
         case .removing:
             ("Tunnel stopped", "Unlock Keychain and retry to remove the saved OpenAI key from this Mac.")
         case .revoked: ("Access revoked", "This agent can’t connect until you issue a new access token.")
+        case .remoteOff:
+            ("Remote access off", "This tunnel is saved. Turn on Allow remote access in MCP Server to use it.")
         case .serverPaused: ("Server paused", "The local server is paused for every agent.")
         case .serverOff:
             ("Server stopped", context.settings.serverStore.lastError ?? "Start the MCP server to connect.")
@@ -162,10 +176,11 @@ struct DotConnection: View {
         switch state {
         case .removing: Button("Retry removal…") { context.workspace.dialog = .disconnectTunnel }
         case .revoked: Button("Issue token…") { context.workspace.dialog = .confirm(.issue) }
+        case .remoteOff: EmptyView()
         case .serverPaused, .serverOff: Button(context.settings.serverActionTitle + " server") { context.resume() }
         case .paused: Button("Resume tunnel", action: resume)
         case .rejected, .keychain, .missing:
-            Button("Replace key…") { context.workspace.tunnelSetup = .replace }
+            Button("Replace key…") { context.setUpTunnel(.replace, for: bot) }
             if state == .missing {
                 Button("Change tunnel…") { context.workspace.dialog = .disconnectTunnel }
                     .buttonStyle(DotButtonStyle(.secondary))
@@ -174,7 +189,7 @@ struct DotConnection: View {
             }
         case .failed: Button("Try again", action: resume)
         case .starting, .offline: ProgressView().controlSize(.small)
-        case .setup, .ready: Button("Continue setup") { context.workspace.tunnelSetup = .connect }
+        case .setup, .ready: Button("Continue setup") { context.setUpTunnel(.connect, for: bot) }
         case .connected:
             Button("Choose permissions", action: permissions)
             Button("View activity") { context.workspace.tab = .activity }.buttonStyle(DotButtonStyle(.secondary))
@@ -182,11 +197,9 @@ struct DotConnection: View {
     }
 
     @ViewBuilder private var toggle: some View {
-        if state == .paused {
-            Button("Resume", action: resume)
-        } else if record?.mode == .active, context.settings.canConfigureAgent,
-                  !tunnels.status(for: bot.id).needsAttention
-        {
+        if record?.mode == .paused {
+            Button("Resume", action: resume).disabled(!context.remoteReady)
+        } else if record?.mode == .active {
             Button("Pause") {
                 tunnels.pause(bot.id)
                 context.record(bot, event: "Tunnel paused", detail: "OpenAI · This agent only")
@@ -206,7 +219,12 @@ struct DotConnection: View {
     }
 
     private func resume() {
+        guard context.remoteReady else { return }
         tunnels.resume(bot.id)
+        guard record?.mode == .active else {
+            context.workspace.error = ("Couldn’t resume the tunnel", TunnelSetupError.unavailable.localizedDescription)
+            return
+        }
         context.record(bot, event: "Tunnel requested", detail: "OpenAI · This agent only")
     }
 }

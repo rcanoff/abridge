@@ -103,6 +103,9 @@ struct SettingsWindowView: View {
         .onChange(of: workspace.tunnelSetup) { _, step in
             if setup != nil, step != nil { moveSetup(nil) }
         }
+        .onChange(of: context.activeSetup == nil) { _, ended in
+            if ended { workspace.tunnelSetup = nil }
+        }
         .onChange(of: settingsStore.tunnels.removalFailed, initial: true) { _, failed in
             if failed {
                 workspace.error = ("Tunnel stopped",
@@ -187,10 +190,8 @@ struct SettingsWindowView: View {
                                        description: Text(message))
             } else if workspace.adding {
                 AddBotView(context: context)
-            } else if let bot = context.selected, bot.client == "dot", bot.token != nil,
-                      let mode = workspace.tunnelSetup
-            {
-                DotSetupView(context: context, bot: bot, mode: mode).id(bot.id)
+            } else if let bot = context.selected, let setup = context.activeSetup {
+                DotSetupView(context: context, bot: bot, mode: setup.mode).id(bot.id)
             } else if let bot = context.selected {
                 BotDetail(context: context, bot: bot).id(bot.id)
             } else {

@@ -42,6 +42,21 @@ fn closing_either_scope_disarms_approved_calls_and_blocks_late_registrations() {
   }
 }
 
+#[test]
+fn a_retired_stream_cannot_reopen_after_backpressure() {
+  let bot = Registry::default();
+  let stream = Registry::default();
+  let register = || bot.register("test", "tool", &Value::from(1), Some(&stream), Deadline::new());
+  stream.close();
+  stream.activate();
+  let live = register();
+  assert!(live.0.is_pending());
+  stream.retire();
+  assert!(!live.0.is_pending());
+  stream.activate();
+  assert!(!register().0.is_pending());
+}
+
 fn isolated_registry() -> Registry {
   Registry::with_budget(true, Arc::new(Semaphore::new(PER_MAC)))
 }

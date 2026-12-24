@@ -60,98 +60,83 @@ struct OpenAITunnelTests {
     }
 
     @Test
-    func savedSetupIsScopedToOneBotAndRevocationRemovesItsCredential() throws {
-        let domain = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
-        let settings = AppSettings(defaults: defaults)
+    func savedSetupIsScopedToOneBotAndRevocationRemovesItsCredential() async throws {
         let chief = try BotStore.newProfile(name: "Chief", client: "dot")
-        let copy = try BotStore.newProfile(name: "Copy", client: "dot", copying: chief)
-        let bots = BotStore(profiles: [chief, copy])
-        let storage = MockBearerTokenStore()
-        let store = OpenAITunnelStore(
-            settings: settings, bots: bots, server: ServerStore(serverService: MockServerService())
-        ) { _, _ in storage }
-        let identifier = "tunnel_1234567890abcdef1234567890abcdef"
-        try store.saveID(identifier, for: chief.id)
-        #expect(throws: TunnelSetupError.duplicate) { try store.saveID(identifier, for: copy.id) }
-        let key = "sk-proj-" + UUID().uuidString
-        try store.saveKey(key, for: chief.id)
+        let copy = try BotStore.newProfile(name: "Copy", client: "custom", copying: chief)
+        let fixture = try TunnelFixture(chief, copy)
+        await fixture.startServer()
+        let store = fixture.store
+        let vault = fixture.vaults.storage(chief.id, TunnelFixture.firstID)
+        let attempt = try store.beginSetup(for: chief)
+        try store.saveID(TunnelFixture.firstID, attempt: attempt)
+        let other = try store.beginSetup(for: copy)
+        #expect(throws: TunnelSetupError.duplicate) { try store.saveID(TunnelFixture.firstID, attempt: other) }
+        let key = TunnelFixture.key()
+        try store.saveKey(key, attempt: attempt)
+        #expect(store.record(for: chief.id)?.mode == .prepared)
         store.resume(chief.id)
-        #expect(try storage.loadBearerToken() == key)
+        #expect(store.canOpen(chief.id))
+        #expect(try vault.loadBearerToken() == key)
         #expect(store.record(for: copy.id) == nil)
-        let persisted = try #require(defaults.data(forKey: "openAITunnels"))
+        let persisted = try #require(fixture.defaults.data(forKey: "openAITunnels"))
         #expect(persisted.range(of: Data(key.utf8)) == nil)
         store.pause(chief.id)
-        let restored = AppSettings(defaults: defaults)
+        let restored = AppSettings(defaults: fixture.defaults)
         #expect(restored.openAITunnels[chief.id]?.mode == .paused)
-        #expect(restored.openAITunnels[chief.id]?.id == identifier)
-        try store.saveKey("sk-proj-" + UUID().uuidString, for: chief.id)
-        #expect(try storage.loadBearerToken() != key)
+        #expect(restored.openAITunnels[chief.id]?.id == TunnelFixture.firstID)
+        try store.saveKey(TunnelFixture.key(), attempt: attempt)
+        #expect(try vault.loadBearerToken() != key)
         var revoked = chief
         revoked.token = nil
-        try bots.replace([revoked, copy])
+        try fixture.bots.replace([revoked, copy])
         store.profilesChanged()
-        #expect(try storage.loadBearerToken() == nil)
+        #expect(try vault.loadBearerToken() == nil)
         #expect(store.record(for: chief.id) == nil)
-        #expect(throws: TunnelSetupError.unavailable) { try store.saveID(identifier, for: chief.id) }
+        #expect(throws: TunnelSetupError.expired) { try store.saveID(TunnelFixture.firstID, attempt: attempt) }
+        #expect(throws: TunnelSetupError.unavailable) { try store.beginSetup(for: chief) }
     }
 
     @Test
-    func failedDisconnectStaysStoppedAndCanBeRetriedAfterUnlock() throws {
-        let domain = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
+    func failedDisconnectStaysStoppedAndCanBeRetriedAfterUnlock() async throws {
         let bot = try BotStore.newProfile(name: "Chief", client: "dot")
-        let settings = AppSettings(defaults: defaults)
-        let vault = MockBearerTokenStore()
-        var locked = false
-        let store = OpenAITunnelStore(
-            settings: settings, bots: BotStore(profiles: [bot]), server: ServerStore(serverService: MockServerService())
-        ) { _, _ in
-            if locked { return LockedVault() }
-            return vault
-        }
-        let identifier = "tunnel_1234567890abcdef1234567890abcdef"
-        try store.saveID(identifier, for: bot.id)
-        try store.saveKey("sk-proj-" + UUID().uuidString, for: bot.id)
+        let fixture = try TunnelFixture(bot)
+        await fixture.startServer()
+        let store = fixture.store
+        try fixture.connect(bot, TunnelFixture.firstID)
         store.resume(bot.id)
-        locked = true
+        fixture.vaults.locked = true
         #expect(throws: TunnelSetupError.keychain) { try store.disconnect(bot.id) }
         store.resume(bot.id)
         #expect(store.isRemoving(bot.id))
         #expect(store.record(for: bot.id) == nil)
-        #expect(throws: TunnelSetupError.unavailable) { try store.saveID(identifier, for: bot.id) }
-        locked = false
+        #expect(throws: TunnelSetupError.occupied) { try store.beginSetup(for: bot) }
+        fixture.vaults.locked = false
         try store.disconnect(bot.id)
         #expect(!store.isRemoving(bot.id))
-        #expect(try vault.loadBearerToken() == nil)
-        try store.saveID(identifier, for: bot.id)
+        #expect(try fixture.vaults.storage(bot.id, TunnelFixture.firstID).loadBearerToken() == nil)
+        try store.saveID(TunnelFixture.firstID, attempt: store.beginSetup(for: bot))
         #expect(store.record(for: bot.id)?.mode == .draft)
     }
 
     @Test
     func badClipboardValuesAndKeychainFailureNeverActivateATunnel() throws {
-        let domain = UUID().uuidString
-        let defaults = try #require(UserDefaults(suiteName: domain))
-        defer { defaults.removePersistentDomain(forName: domain) }
         let bot = try BotStore.newProfile(name: "Chief", client: "dot")
-        let store = OpenAITunnelStore(settings: AppSettings(defaults: defaults), bots: BotStore(profiles: [bot]),
-                                      server: ServerStore(serverService: MockServerService())) { _, _ in LockedVault() }
+        let fixture = try TunnelFixture(bot)
+        fixture.vaults.locked = true
+        let store = fixture.store
+        let attempt = try store.beginSetup(for: bot)
         for value in [
             "sk-proj-wrong-field", "tunnel_", "tunnel_123/x", "tunnel_123\n--other",
             "tunnel_1234567890abcdef", "tunnel_xy_1234567890abcdef1234567890abcdef",
             "tunnel_1234567890ABCDEF1234567890abcdef",
         ] {
-            #expect(throws: TunnelSetupError.invalidID) { try store.saveID(value, for: bot.id) }
+            #expect(throws: TunnelSetupError.invalidID) { try store.saveID(value, attempt: attempt) }
         }
-        try store.saveID("tunnel_org1_1234567890abcdef1234567890abcdef", for: bot.id)
+        try store.saveID("tunnel_org1_1234567890abcdef1234567890abcdef", attempt: attempt)
         for key in ["tunnel_1234567890abcdef", "sk-admin-012345678901234567890", "sk-123456\nabc"] {
-            #expect(throws: TunnelSetupError.invalidKey) { try store.saveKey(key, for: bot.id) }
+            #expect(throws: TunnelSetupError.invalidKey) { try store.saveKey(key, attempt: attempt) }
         }
-        #expect(throws: TunnelSetupError.keychain) {
-            try store.saveKey("sk-proj-" + UUID().uuidString, for: bot.id)
-        }
+        #expect(throws: TunnelSetupError.keychain) { try store.saveKey(TunnelFixture.key(), attempt: attempt) }
         #expect(store.record(for: bot.id)?.mode == .draft)
     }
 
@@ -172,6 +157,19 @@ struct OpenAITunnelTests {
         #expect(workspace.tab == .permissions)
     }
 
+    @Test
+    func aWithdrawnSetupCannotLaunchTheHelperAfterItsKeyWasRead() async throws {
+        let vault = MockBearerTokenStore()
+        try vault.saveBearerToken(TunnelFixture.key())
+        await #expect(throws: TunnelSetupError.expired) {
+            _ = try await OpenAITunnelClient.launch(
+                id: TunnelFixture.firstID, port: 3020, lease: TestLease(), vault: vault
+            ) {
+                throw TunnelSetupError.expired
+            }
+        }
+    }
+
     private func health(poll: String, delivery: String = "{}") throws -> TunnelHealth {
         let payload = """
         {"live":true,"ready":true,"components":{
@@ -180,6 +178,49 @@ struct OpenAITunnelTests {
         }}
         """
         return try JSONDecoder().decode(TunnelHealth.self, from: Data(payload.utf8))
+    }
+}
+
+@MainActor
+final class TunnelVaults {
+    var locked = false
+    private(set) var opened = 0
+    private var stored: [String: MockBearerTokenStore] = [:]
+
+    func open(_ botID: String, _ tunnelID: String) -> any BearerTokenPersisting {
+        opened += 1
+        return locked ? LockedVault() : storage(botID, tunnelID)
+    }
+
+    func storage(_ botID: String, _ tunnelID: String) -> MockBearerTokenStore {
+        let account = botID + ":" + tunnelID
+        if let existing = stored[account] { return existing }
+        let created = MockBearerTokenStore()
+        stored[account] = created
+        return created
+    }
+}
+
+final class TestLease: TunnelSession, @unchecked Sendable {
+    let cancelled: AsyncStream<Void>
+    private let ending: AsyncStream<Void>.Continuation
+
+    init() {
+        (cancelled, ending) = AsyncStream.makeStream()
+        super.init(noHandle: .init())
+    }
+
+    required init(unsafeFromHandle handle: UInt64) {
+        (cancelled, ending) = AsyncStream.makeStream()
+        super.init(unsafeFromHandle: handle)
+    }
+
+    override func bearerToken() -> String {
+        ""
+    }
+
+    override func cancel() {
+        ending.finish()
     }
 }
 

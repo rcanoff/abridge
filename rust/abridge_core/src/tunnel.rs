@@ -36,6 +36,14 @@ impl TunnelSlot {
     Ok(session)
   }
 
+  /// Holds the slot lock throughout, so a concurrent `open` is ordered before or after it.
+  pub(crate) fn cancel(&self) {
+    let slot = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(session) = slot.upgrade() {
+      session.cancel();
+    }
+  }
+
   pub(crate) fn authenticate(&self, provided: &str) -> Option<Arc<TunnelTraffic>> {
     // Drop our temporary Arc before unlocking. Otherwise overlapping requests could
     // keep upgrading one another's references after the app drops its lease.
@@ -69,7 +77,7 @@ impl TunnelSession {
 
   pub fn cancel(&self) {
     self.cancelled.store(true, Ordering::Release);
-    self.traffic.approvals.close();
+    self.traffic.approvals.retire();
   }
 
   pub fn last_list_micros(&self) -> u64 {
@@ -107,7 +115,10 @@ impl TunnelTraffic {
 
 #[cfg(test)]
 mod tests {
+  use serde_json::json;
+
   use super::TunnelSlot;
+  use crate::approval::Deadline;
 
   #[test]
   fn an_unfinished_request_cannot_authorize_another_after_drop() {
@@ -120,5 +131,41 @@ mod tests {
     request.verified();
     let replacement = slot.open().unwrap();
     assert_eq!(replacement.last_guide_micros(), 0);
+  }
+
+  #[test]
+  fn cancelling_one_slot_leaves_another_usable() {
+    let (revoked, kept) = (TunnelSlot::default(), TunnelSlot::default());
+    let (revoked_lease, kept_lease) = (revoked.open().unwrap(), kept.open().unwrap());
+    let (old_token, kept_token) = (revoked_lease.bearer_token(), kept_lease.bearer_token());
+    let old_traffic = revoked.authenticate(&old_token).unwrap();
+    let kept_traffic = kept.authenticate(&kept_token).unwrap();
+    let old_pending = old_traffic
+      .approvals
+      .register("a", "tool", &json!(1), None, Deadline::new());
+    let kept_pending = kept_traffic
+      .approvals
+      .register("b", "tool", &json!(1), None, Deadline::new());
+
+    revoked.cancel();
+
+    assert!(revoked.authenticate(&old_token).is_none());
+    assert!(!old_pending.0.is_live());
+    // A request authenticated before the cancellation cannot queue a new approval.
+    let late = old_traffic
+      .approvals
+      .register("a", "tool", &json!(2), None, Deadline::new());
+    assert!(!late.0.is_live());
+
+    assert!(kept.authenticate(&kept_token).is_some());
+    assert!(kept_pending.0.is_live());
+    kept_traffic.verified();
+    assert!(kept_lease.last_guide_micros() > 0);
+
+    let replacement = revoked.open().unwrap();
+    assert!(revoked.authenticate(&old_token).is_none());
+    // Releasing the cancelled lease late must not touch its replacement.
+    drop(revoked_lease);
+    assert!(revoked.authenticate(&replacement.bearer_token()).is_some());
   }
 }

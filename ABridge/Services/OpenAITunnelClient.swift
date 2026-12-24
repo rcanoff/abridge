@@ -30,7 +30,8 @@ final class OpenAITunnelClient: Sendable {
     }
 
     static func launch(
-        id: String, port: UInt16, lease: TunnelSession, vault: any BearerTokenPersisting
+        id: String, port: UInt16, lease: TunnelSession, vault: any BearerTokenPersisting,
+        authorize: @MainActor @Sendable () throws -> Void
     ) async throws -> OpenAITunnelClient {
         guard let key = try? vault.loadBearerToken(), OpenAITunnel.validKey(key) else {
             throw TunnelSetupError.keychain
@@ -63,7 +64,13 @@ final class OpenAITunnelClient: Sendable {
         child.standardError = FileHandle.nullDevice
         child.terminationHandler = { _ in try? FileManager.default.removeItem(at: folder) }
         do {
-            try child.run()
+            // Keychain access can outlive a pause or a replacement. Serialize the final
+            // ownership check and launch with the settings changes that revoke the lease.
+            try await MainActor.run {
+                try Task.checkCancellation()
+                try authorize()
+                try child.run()
+            }
         } catch {
             try? FileManager.default.removeItem(at: folder)
             throw error

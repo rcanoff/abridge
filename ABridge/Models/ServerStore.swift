@@ -17,8 +17,10 @@ final class ServerStore {
     let approvals: ActionApprovalCenter
     @ObservationIgnored private var desired: ServerLaunchRequest?
     @ObservationIgnored private var worker: Task<Void, Never>?
+    @ObservationIgnored private var accessUpdates: [(previous: ServerLaunchRequest, next: ServerLaunchRequest)] = []
     @ObservationIgnored private var hasHandle = false
     @ObservationIgnored weak var tunnels: OpenAITunnelStore?
+    @ObservationIgnored var withdrawInvitation: (() -> Void)?
 
     init(serverService: (any ServerServing)? = nil,
          mailCredentials: any MailCredentialStoring = MailKeychainCredentialStore())
@@ -29,8 +31,18 @@ final class ServerStore {
     }
 
     func isServing(_ access: BotAccess, accounts: [MailAccount], remote: RemoteAccess?) -> Bool {
-        guard let desired, runState == .running, !isStarting, activePort == desired.port else { return false }
-        return desired.bots.contains(access) && desired.accounts == accounts && desired.remote == remote
+        guard let desired, runState == .running, !isStarting, activePort == desired.port,
+              desired.accounts == accounts, desired.remote == remote, desired.bots.contains(access)
+        else {
+            return false
+        }
+        // A pending Ask must still belong to this credential throughout every queued change.
+        // A different agent pairing or pausing is not a reason to dismiss it.
+        let device = remote?.devices.first { $0.botID == access.botId }
+        return accessUpdates.allSatisfy { update in
+            update.previous.bots.contains(access)
+                && update.previous.remote?.devices.first { $0.botID == access.botId } == device
+        }
     }
 
     func refreshStatus() async {
@@ -46,6 +58,10 @@ final class ServerStore {
             lastError = nil
         }
         if state != .running {
+            if activePort != nil {
+                generation += 1
+                withdrawInvitation?()
+            }
             approvals.cancelAll()
             tunnels?.stopAll()
             activePort = nil
@@ -68,6 +84,22 @@ final class ServerStore {
             await worker?.value
             return
         }
+        if !forceRestart, let current = desired, hasHandle, !isStarting, runState == .running,
+           current.port == launch.port, current.accounts == launch.accounts,
+           current.remote != nil || launch.remote != nil
+        {
+            if launch.remote == nil {
+                generation += 1
+                tunnels?.stopAll()
+            }
+            desired = launch
+            accessUpdates.append((current, launch))
+            if worker == nil {
+                worker = Task { await drainAccessUpdates() }
+            }
+            await worker?.value
+            return
+        }
         await apply(launch)
     }
 
@@ -75,18 +107,47 @@ final class ServerStore {
         await apply(nil)
     }
 
-    /// Only the worker touches the handle. While a call is suspended, a newer request replaces
-    /// its target, including a stop. A stale completion is never published as a usable endpoint.
-    private func apply(_ launch: ServerLaunchRequest?) async {
+    /// Do not coalesce a revoke followed by a resume: the earlier session must actually die.
+    /// Cold changes can supersede the queue because they retire the whole handle.
+    private func drainAccessUpdates() async {
+        while let update = accessUpdates.first {
+            do {
+                try await serverService.updateAccess(update.next)
+                if !isStarting { accessUpdates.removeFirst() }
+            } catch {
+                let stoppingForFailure = !isStarting
+                if stoppingForFailure { prepareRestart(nil) }
+                let revision = generation
+                await reconcile()
+                if stoppingForFailure, generation == revision, runState == .stopped { fail(error) }
+                return
+            }
+        }
+        if isStarting {
+            await reconcile()
+        } else {
+            finishWorker()
+        }
+    }
+
+    private func prepareRestart(_ launch: ServerLaunchRequest?) {
+        accessUpdates.removeAll()
         approvals.cancelAll()
         tunnels?.stopAll()
         desired = launch
         generation += 1
+        withdrawInvitation?()
         activePort = nil
         clients = []
         lastError = nil
         isStarting = true
         runState = .starting
+    }
+
+    /// Only the worker touches the handle. A stop or cold restart takes precedence over
+    /// queued policy changes and never publishes a stale completion as a usable endpoint.
+    private func apply(_ launch: ServerLaunchRequest?) async {
+        prepareRestart(launch)
         if let worker {
             await worker.value
             return
@@ -96,11 +157,14 @@ final class ServerStore {
         await task.value
     }
 
+    private func finishWorker() {
+        isStarting = false
+        worker = nil
+        if runState == .running, desired?.remote != nil { tunnels?.restore() }
+    }
+
     private func reconcile() async {
-        defer {
-            isStarting = false
-            worker = nil
-        }
+        defer { finishWorker() }
         while true {
             let revision = generation
             do {
@@ -143,7 +207,6 @@ final class ServerStore {
         if state == .running {
             unavailableMailIDs = unavailable
             activePort = port
-            tunnels?.restore()
         }
     }
 
@@ -154,10 +217,11 @@ final class ServerStore {
     }
 
     func openTunnel(for botID: String) async throws -> TunnelSession {
-        guard runState == .running, activePort != nil else { throw TunnelSetupError.unavailable }
+        await worker?.value
+        guard desired?.remote != nil, tunnels?.canOpen(botID) == true else { throw TunnelSetupError.unavailable }
         let revision = generation
         let lease = try await serverService.openTunnel(for: botID)
-        guard revision == generation, !Task.isCancelled else {
+        guard revision == generation, !Task.isCancelled, tunnels?.canOpen(botID) == true else {
             lease.cancel()
             throw TunnelSetupError.unavailable
         }
@@ -171,7 +235,8 @@ final class ServerStore {
         return revision == generation ? status : nil
     }
 
-    func beginRemotePairing() async throws -> RemotePairing {
+    func beginRemotePairing() async throws -> any RemotePairingProtocol {
+        await worker?.value
         guard runState == .running, desired?.remote != nil else { throw RemoteAccessError.unavailable }
         let revision = generation
         let session = try await serverService.beginRemotePairing()

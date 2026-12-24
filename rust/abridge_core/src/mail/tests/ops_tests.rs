@@ -168,3 +168,49 @@ fn writes_respect_account_permissions() {
   );
   assert_eq!(h.server.connections_logged_in(), 0);
 }
+
+#[test]
+fn live_permissions_switch_separately() {
+  let h = synced();
+  let row = h.row(MailboxRole::Inbox, 1).unwrap();
+  let text = message("live", JORDAN, "Friday", "Friday works for me.", 10).replace('\n', "\r\n");
+  let recipients = ["rbrooks@example.com".to_owned()];
+  let write = |flagged: bool| {
+    let flags = FlagWrite {
+      seen: None,
+      flagged: Some(flagged),
+    };
+    h.account
+      .set_flags(&[row], flags, None, false, None)
+      .map(|outcomes| outcomes[0].changes.len())
+      .map_err(|error| error.code)
+  };
+  let send = || {
+    h.account
+      .send_message(text.as_bytes(), &recipients, None)
+      .map(|outcome| outcome.accepted.len())
+      .map_err(|error| error.code)
+  };
+  let flagged = || h.server.flags_of("INBOX", 1).unwrap().contains(&"\\Flagged".to_owned());
+  let sent = || h.server.state().sent.len();
+
+  h.account.set_write_access(false, false);
+  assert_eq!(write(true), Err("account_write_disabled"));
+  assert_eq!(send(), Err("account_send_disabled"));
+  assert_eq!((flagged(), sent()), (false, 0));
+
+  h.account.set_write_access(false, true);
+  assert_eq!(write(true), Err("account_write_disabled"));
+  assert_eq!(send(), Ok(1));
+  assert_eq!((flagged(), sent()), (false, 1));
+
+  h.account.set_write_access(true, false);
+  assert_eq!(write(true), Ok(1));
+  assert_eq!(send(), Err("account_send_disabled"));
+  assert_eq!((flagged(), sent()), (true, 1));
+
+  h.account.set_write_access(false, false);
+  assert_eq!(write(false), Err("account_write_disabled"));
+  assert_eq!(send(), Err("account_send_disabled"));
+  assert_eq!((flagged(), sent()), (true, 1));
+}

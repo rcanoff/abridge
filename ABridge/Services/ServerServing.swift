@@ -11,10 +11,11 @@ struct ServerLaunchRequest: Equatable {
 protocol ServerServing: Sendable {
     func refreshStatus() async -> ServerRunState
     func start(host: String, request: ServerLaunchRequest) async throws
+    func updateAccess(_ request: ServerLaunchRequest) async throws
     func stop() async throws
     func openTunnel(for botID: String) async throws -> TunnelSession
     func remoteStatus() async -> RemoteStatus?
-    func beginRemotePairing() async throws -> RemotePairing
+    func beginRemotePairing() async throws -> any RemotePairingProtocol
     func setUsageLoggingEnabled(_ enabled: Bool) async
     func usageLoggingEnabled() async -> Bool
     func usageAuditEntries() async -> [UsageAuditEntry]
