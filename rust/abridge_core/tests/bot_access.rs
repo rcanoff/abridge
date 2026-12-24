@@ -5,7 +5,12 @@ mod approvals;
 mod live;
 mod support;
 
-use abridge_core::{BotAccess, ProviderConfig, ServerConfig, create_server, list_bot_tools, validate_config};
+use std::sync::{Arc, Mutex};
+
+use abridge_core::{
+  ActionApproval, ApprovalBridge, BotAccess, BotApprovals, ProviderConfig, ProviderRequest, ProviderResponse,
+  ServerConfig, create_server, create_server_with_approvals, list_bot_tools, validate_config,
+};
 use serde_json::{Value, json};
 use support::mock_provider::MockProviderBridge;
 use support::port::{allocate_test_port, http_post};
@@ -28,6 +33,9 @@ fn bot(id: &str, key: &str, names: &[&str]) -> BotAccess {
     mail_account_tools: Default::default(),
     can_send_message_files: false,
     approvals: None,
+    chat_ids: None,
+    note_folder_ids: None,
+    contact_ids: None,
   }
 }
 
@@ -401,6 +409,146 @@ fn inline_grants_do_not_unlock_setters_or_cross_domains() {
     false,
   );
   assert_eq!(*mock.call_count.lock().unwrap(), 3);
+  handle.stop().unwrap();
+}
+
+const CONTACT_TOOLS: [&str; 7] = [
+  "contacts_create_contact",
+  "contacts_delete_contact",
+  "contacts_get_contact",
+  "contacts_list_contacts",
+  "contacts_list_groups",
+  "contacts_search_contacts",
+  "contacts_update_contact",
+];
+
+fn contacts_bot(id: &str, key: &str, contact_ids: Option<&[&str]>) -> BotAccess {
+  let mut bot = bot(id, key, &CONTACT_TOOLS);
+  bot.tool_names.push(LIST.into());
+  bot.contact_ids = contact_ids.map(|ids| ids.iter().map(|id| (*id).into()).collect());
+  bot
+}
+
+fn contacts_config(bots: Vec<BotAccess>) -> ServerConfig {
+  let mut config = config(bots);
+  config
+    .enabled_capabilities
+    .extend(["contacts.search", "contacts.create", "contacts.edit", "contacts.delete"].map(str::to_owned));
+  config
+}
+
+fn contact_names(port: u16, key: &str) -> Vec<String> {
+  let mut names = names(port, key);
+  names.retain(|name| name.starts_with("contacts_"));
+  names.sort_unstable();
+  names
+}
+
+#[test]
+fn contact_scope_comes_only_from_the_authenticated_agent() {
+  const EMPTY: &str = "green-test-key";
+  let red = contacts_bot("red", RED, Some(&["private-card"]));
+  let blue = contacts_bot("blue", BLUE, None);
+  let green = contacts_bot("green", EMPTY, Some(&[]));
+  let config = contacts_config(vec![red, blue.clone(), green]);
+  assert!(!format!("{config:?}").contains("private-card"));
+  let port = config.port;
+  let mock = MockProviderBridge::new();
+  let handle = create_server(config, Box::new(mock.clone_for_server())).unwrap();
+  handle.start().unwrap();
+
+  assert_eq!(
+    contact_names(port, RED),
+    [
+      "contacts_delete_contact",
+      "contacts_get_contact",
+      "contacts_list_contacts",
+      "contacts_search_contacts",
+      "contacts_update_contact",
+    ]
+  );
+  assert_eq!(contact_names(port, BLUE), CONTACT_TOOLS);
+  assert!(contact_names(port, EMPTY).is_empty());
+  for (key, tool) in [
+    (RED, "contacts_list_groups"),
+    (RED, "contacts_create_contact"),
+    (EMPTY, "contacts_list_contacts"),
+    (EMPTY, "contacts_get_contact"),
+  ] {
+    let args = json!({"contact_identifier":"private-card", "contact_ids":["private-card"]});
+    assert_eq!(call(port, key, tool, args, true)["code"], "capability_disabled");
+  }
+  assert_eq!(*mock.call_count.lock().unwrap(), 0);
+
+  let sent = |key: &str, tool: &str, args: Value| {
+    call(port, key, tool, args, false);
+    mock.last_request.lock().unwrap().take().unwrap().contact_ids
+  };
+  let only = Some(vec!["private-card".to_owned()]);
+  for (tool, args) in [
+    ("contacts_list_contacts", json!({"contact_ids":["other"]})),
+    ("contacts_search_contacts", json!({"query":"a", "contact_ids":null})),
+    ("contacts_search_contacts", json!({"name":"a", "contact_ids":[]})),
+    (
+      "contacts_get_contact",
+      json!({"contact_identifier":"other", "contact_ids":["other"]}),
+    ),
+    (
+      "contacts_delete_contact",
+      json!({"contact_identifier":"other", "contact_ids":["other"]}),
+    ),
+  ] {
+    assert_eq!(sent(RED, tool, args.clone()), only, "{tool}");
+    assert_eq!(sent(BLUE, tool, args), None, "{tool}");
+  }
+  assert_eq!(sent(RED, LIST, json!({})), None);
+  assert!(!format!("{:?}", handle.usage_audit_entries()).contains("private-card"));
+
+  // Clearing one agent's selection takes effect on the running listener and leaves the other alone.
+  let cleared = contacts_bot("red", RED, Some(&[]));
+  handle
+    .update_access(live::policy(contacts_config(vec![cleared, blue])))
+    .unwrap();
+  assert!(contact_names(port, RED).is_empty());
+  assert_eq!(contact_names(port, BLUE), CONTACT_TOOLS);
+  handle.stop().unwrap();
+}
+
+struct Denier(Arc<Mutex<Vec<ProviderRequest>>>);
+
+impl ApprovalBridge for Denier {
+  fn request_approval(&self, _: Arc<ActionApproval>, _: String) {
+    panic!("expected a scoped Apple request")
+  }
+
+  fn call_with_approval(&self, request: ProviderRequest, ticket: Arc<ActionApproval>) -> ProviderResponse {
+    self.0.lock().unwrap().push(request);
+    ticket.decide(false);
+    ticket.failure()
+  }
+}
+
+#[test]
+fn asking_carries_the_same_contact_scope() {
+  let update = "contacts_update_contact";
+  let mut red = contacts_bot("red", RED, Some(&["card"]));
+  red.approvals = Some(BotApprovals {
+    tool_names: vec![update.into()],
+    ..Default::default()
+  });
+  let config = contacts_config(vec![red]);
+  let port = config.port;
+  let mock = MockProviderBridge::new();
+  let asked = Arc::default();
+  let owner = Denier(Arc::clone(&asked));
+  let handle = create_server_with_approvals(config, Box::new(mock.clone_for_server()), Box::new(owner)).unwrap();
+  handle.start().unwrap();
+  let args = json!({"contact_identifier":"other", "nickname":"a", "contact_ids":["other"]});
+  assert_eq!(call(port, RED, update, args, true)["code"], "approval_denied");
+  let asked = asked.lock().unwrap();
+  assert_eq!(asked.len(), 1);
+  assert_eq!(asked[0].contact_ids, Some(vec!["card".to_owned()]));
+  assert_eq!(*mock.call_count.lock().unwrap(), 0);
   handle.stop().unwrap();
 }
 

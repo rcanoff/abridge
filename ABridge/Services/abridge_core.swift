@@ -1416,7 +1416,75 @@ public func FfiConverterTypeTunnelSession_lower(_ value: TunnelSession) -> UInt6
 
 
 /**
- * An exact grant for one credential. Absent EventKit scopes mean all; mail always requires an explicit grant.
+ * One exact chat or folder the owner can grant in Settings. The title is a local label, never an identity.
+ */
+public struct AgentResourceChoice: Equatable, Hashable {
+    public var id: String
+    public var title: String
+    /**
+     * Whether an agent limited to this selection can also send to it. False for a read-only chat and for folders.
+     */
+    public var supportsSelectedSend: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(id: String, title: String, 
+        /**
+         * Whether an agent limited to this selection can also send to it. False for a read-only chat and for folders.
+         */supportsSelectedSend: Bool) {
+        self.id = id
+        self.title = title
+        self.supportsSelectedSend = supportsSelectedSend
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension AgentResourceChoice: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeAgentResourceChoice: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> AgentResourceChoice {
+        return
+            try AgentResourceChoice(
+                id: FfiConverterString.read(from: &buf), 
+                title: FfiConverterString.read(from: &buf), 
+                supportsSelectedSend: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: AgentResourceChoice, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.id, into: &buf)
+        FfiConverterString.write(value.title, into: &buf)
+        FfiConverterBool.write(value.supportsSelectedSend, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentResourceChoice_lift(_ buf: RustBuffer) throws -> AgentResourceChoice {
+    return try FfiConverterTypeAgentResourceChoice.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeAgentResourceChoice_lower(_ value: AgentResourceChoice) -> RustBuffer {
+    return FfiConverterTypeAgentResourceChoice.lower(value)
+}
+
+
+/**
+ * An exact grant for one credential. An absent resource scope means all and an empty one means none;
+ * mail always requires an explicit grant.
  */
 public struct BotAccess: Equatable, Hashable {
     public var botId: String
@@ -1433,6 +1501,9 @@ public struct BotAccess: Equatable, Hashable {
      */
     public var canSendMessageFiles: Bool
     public var approvals: BotApprovals?
+    public var chatIds: [String]?
+    public var noteFolderIds: [String]?
+    public var contactIds: [String]?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -1442,7 +1513,7 @@ public struct BotAccess: Equatable, Hashable {
          */mailAccountTools: [String: [String]], 
         /**
          * Sending text only needs Messages and Automation. File staging also needs the Attachments folder.
-         */canSendMessageFiles: Bool = false, approvals: BotApprovals? = nil) {
+         */canSendMessageFiles: Bool = false, approvals: BotApprovals? = nil, chatIds: [String]? = nil, noteFolderIds: [String]? = nil, contactIds: [String]? = nil) {
         self.botId = botId
         self.bearerToken = bearerToken
         self.toolNames = toolNames
@@ -1451,6 +1522,9 @@ public struct BotAccess: Equatable, Hashable {
         self.mailAccountTools = mailAccountTools
         self.canSendMessageFiles = canSendMessageFiles
         self.approvals = approvals
+        self.chatIds = chatIds
+        self.noteFolderIds = noteFolderIds
+        self.contactIds = contactIds
     }
 
     
@@ -1476,7 +1550,10 @@ public struct FfiConverterTypeBotAccess: FfiConverterRustBuffer {
                 calendarIds: FfiConverterOptionSequenceString.read(from: &buf), 
                 mailAccountTools: FfiConverterDictionaryStringSequenceString.read(from: &buf), 
                 canSendMessageFiles: FfiConverterBool.read(from: &buf), 
-                approvals: FfiConverterOptionTypeBotApprovals.read(from: &buf)
+                approvals: FfiConverterOptionTypeBotApprovals.read(from: &buf), 
+                chatIds: FfiConverterOptionSequenceString.read(from: &buf), 
+                noteFolderIds: FfiConverterOptionSequenceString.read(from: &buf), 
+                contactIds: FfiConverterOptionSequenceString.read(from: &buf)
         )
     }
 
@@ -1489,6 +1566,9 @@ public struct FfiConverterTypeBotAccess: FfiConverterRustBuffer {
         FfiConverterDictionaryStringSequenceString.write(value.mailAccountTools, into: &buf)
         FfiConverterBool.write(value.canSendMessageFiles, into: &buf)
         FfiConverterOptionTypeBotApprovals.write(value.approvals, into: &buf)
+        FfiConverterOptionSequenceString.write(value.chatIds, into: &buf)
+        FfiConverterOptionSequenceString.write(value.noteFolderIds, into: &buf)
+        FfiConverterOptionSequenceString.write(value.contactIds, into: &buf)
     }
 }
 
@@ -2171,15 +2251,23 @@ public struct ProviderRequest: Equatable, Hashable {
     public var payloadJson: String
     public var reminderListIds: [String]?
     public var calendarIds: [String]?
+    /**
+     * Set by the server from the authenticated grant, never from tool arguments.
+     */
+    public var contactIds: [String]?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
-    public init(provider: String, operation: String, payloadJson: String, reminderListIds: [String]? = nil, calendarIds: [String]? = nil) {
+    public init(provider: String, operation: String, payloadJson: String, reminderListIds: [String]? = nil, calendarIds: [String]? = nil, 
+        /**
+         * Set by the server from the authenticated grant, never from tool arguments.
+         */contactIds: [String]? = nil) {
         self.provider = provider
         self.operation = operation
         self.payloadJson = payloadJson
         self.reminderListIds = reminderListIds
         self.calendarIds = calendarIds
+        self.contactIds = contactIds
     }
 
     
@@ -2202,7 +2290,8 @@ public struct FfiConverterTypeProviderRequest: FfiConverterRustBuffer {
                 operation: FfiConverterString.read(from: &buf), 
                 payloadJson: FfiConverterString.read(from: &buf), 
                 reminderListIds: FfiConverterOptionSequenceString.read(from: &buf), 
-                calendarIds: FfiConverterOptionSequenceString.read(from: &buf)
+                calendarIds: FfiConverterOptionSequenceString.read(from: &buf), 
+                contactIds: FfiConverterOptionSequenceString.read(from: &buf)
         )
     }
 
@@ -2212,6 +2301,7 @@ public struct FfiConverterTypeProviderRequest: FfiConverterRustBuffer {
         FfiConverterString.write(value.payloadJson, into: &buf)
         FfiConverterOptionSequenceString.write(value.reminderListIds, into: &buf)
         FfiConverterOptionSequenceString.write(value.calendarIds, into: &buf)
+        FfiConverterOptionSequenceString.write(value.contactIds, into: &buf)
     }
 }
 
@@ -2841,6 +2931,8 @@ public enum CoreError: Swift.Error, Equatable, Hashable, Foundation.LocalizedErr
     case StartCancelled
     case StorageFailed(message: String
     )
+    case ResourceListFailed(message: String
+    )
 
     
 
@@ -2885,6 +2977,9 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
         case 7: return .StorageFailed(
             message: try FfiConverterString.read(from: &buf)
             )
+        case 8: return .ResourceListFailed(
+            message: try FfiConverterString.read(from: &buf)
+            )
 
          default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -2926,6 +3021,11 @@ public struct FfiConverterTypeCoreError: FfiConverterRustBuffer {
         
         case let .StorageFailed(message):
             writeInt(&buf, Int32(7))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case let .ResourceListFailed(message):
+            writeInt(&buf, Int32(8))
             FfiConverterString.write(message, into: &buf)
             
         }
@@ -3697,6 +3797,31 @@ fileprivate struct FfiConverterSequenceString: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeAgentResourceChoice: FfiConverterRustBuffer {
+    typealias SwiftType = [AgentResourceChoice]
+
+    public static func write(_ value: [AgentResourceChoice], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeAgentResourceChoice.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [AgentResourceChoice] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [AgentResourceChoice]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeAgentResourceChoice.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeBotAccess: FfiConverterRustBuffer {
     typealias SwiftType = [BotAccess]
 
@@ -4105,6 +4230,17 @@ fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: In
         print("uniffiFutureContinuationCallback invalid handle")
     }
 }
+/**
+ * Shared by the local card picker and exact lookup inside selected cards. Dialing
+ * prefixes, extensions, pauses and waits are significant; decorative spacing is not.
+ */
+public func contactHandleKey(handle: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_abridge_core_fn_func_contact_handle_key(
+        FfiConverterString.lower(handle),$0
+    )
+})
+}
 public func createServer(config: ServerConfig, provider: ProviderBridge)throws  -> ServerHandle  {
     return try  FfiConverterTypeServerHandle_lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
     uniffi_abridge_core_fn_func_create_server(
@@ -4126,6 +4262,24 @@ public func initLogging()  {try! rustCall() {
     uniffi_abridge_core_fn_func_init_logging($0
     )
 }
+}
+/**
+ * For Settings on the server Mac only. No MCP tool returns this unscoped list.
+ */
+public func listMessageChatsForSettings()throws  -> [AgentResourceChoice]  {
+    return try  FfiConverterSequenceTypeAgentResourceChoice.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_abridge_core_fn_func_list_message_chats_for_settings($0
+    )
+})
+}
+/**
+ * For Settings on the server Mac only. No MCP tool returns this unscoped list.
+ */
+public func listNoteFoldersForSettings()throws  -> [AgentResourceChoice]  {
+    return try  FfiConverterSequenceTypeAgentResourceChoice.lift(try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_abridge_core_fn_func_list_note_folders_for_settings($0
+    )
+})
 }
 public func serverStatus(handle: ServerHandle) -> ServerStatus  {
     return try!  FfiConverterTypeServerStatus_lift(try! rustCall() {
@@ -4187,6 +4341,13 @@ public func mailAddressKey(address: String) -> String?  {
     )
 })
 }
+public func isPrivateImportPath(path: String) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_abridge_core_fn_func_is_private_import_path(
+        FfiConverterString.lower(path),$0
+    )
+})
+}
 /**
  * Stable grant IDs for Settings. Cross-provider tools are derived, diagnostics is private.
  */
@@ -4212,6 +4373,9 @@ private let initializationResult: InitializationResult = {
     if bindings_contract_version != scaffolding_contract_version {
         return InitializationResult.contractVersionMismatch
     }
+    if (uniffi_abridge_core_checksum_func_contact_handle_key() != 58004) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_abridge_core_checksum_func_create_server() != 7116) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -4219,6 +4383,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_func_init_logging() != 2913) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_func_list_message_chats_for_settings() != 24859) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_func_list_note_folders_for_settings() != 58786) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_func_server_status() != 30247) {
@@ -4240,6 +4410,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_func_mail_address_key() != 13280) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_func_is_private_import_path() != 53834) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_func_list_bot_tools() != 49981) {

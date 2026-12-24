@@ -15,6 +15,14 @@ final class MockContactsStore: ContactsStoreing {
     var linkingUnavailable = false
     var unlinkingUnavailable = false
     var lastFetchGroupsContainerIdentifier: String?
+    /// Raw cards behind `contacts`. Scoped calls use only these; `fetchError` does not affect them.
+    var cards: [CNContact] = []
+    var cardError: ContactsProviderError?
+    var cardFetches: [[String]] = []
+    /// The keys asked for by each `cardFetches` entry. Mock cards hold every key, so tests check these.
+    var cardFetchKeys: [Set<String>] = []
+    /// Returns every card whatever was asked for, as if the framework added linked cards.
+    var ignoresCardPredicate = false
 
     func contactsAuthorizationStatus() -> CNAuthorizationStatus {
         authorizationStatus
@@ -290,5 +298,27 @@ final class MockContactsStore: ContactsStoreing {
 
         try review?.inspect(contacts: [contact], in: self)
         return contact
+    }
+}
+
+extension MockContactsStore {
+    func fetchCards(identifiers: [String], keysToFetch: [CNKeyDescriptor]) throws -> [CNContact] {
+        cardFetches.append(identifiers)
+        cardFetchKeys.append(Set(keysToFetch.compactMap { $0 as? String }))
+        if let cardError { throw cardError }
+        return ignoresCardPredicate ? cards : cards.filter { identifiers.contains($0.identifier) }
+    }
+
+    func saveCard(_ card: CNMutableContact, wroteNote _: Bool) throws {
+        if let cardError { throw cardError }
+        guard let index = cards.firstIndex(where: { $0.identifier == card.identifier }) else {
+            throw ContactsProviderError.contactsError("Card is gone")
+        }
+        cards[index] = card
+    }
+
+    func deleteCard(_ card: CNMutableContact) throws {
+        if let cardError { throw cardError }
+        cards.removeAll { $0.identifier == card.identifier }
     }
 }

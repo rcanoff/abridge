@@ -179,7 +179,21 @@ fn bot_cannot_reattach_hidden_private_exports_or_credentials_as_files() {
       json!({"to": [RILEY], "subject":"Trip", "body":"Plans", "attachment_paths":[path]}),
     )
   };
+  // A Notes identifier can look exactly like a Mail item this agent can read.
+  use crate::attachment::export::{FileOrigin, export_file_in, export_root};
+  let same_id = visible.inbox_id(2);
+  let original = dir.path().canonicalize().unwrap().join("private.txt");
+  std::fs::write(&original, b"Notes only").unwrap();
+  let note = export_file_in(&export_root(), FileOrigin::Notes, &same_id, "private.txt", &original).unwrap();
+  let own_item = visible
+    .call("get_message", json!({"message_identifier": same_id, "format": "eml"}))
+    .unwrap();
+  let own_path = std::path::Path::new(own_item["file_path"].as_str().unwrap());
+  let legacy = own_path.parent().unwrap().parent().unwrap().join("private.txt");
+  std::fs::write(&legacy, b"Untyped export from a previous version").unwrap();
   for path in [
+    legacy.to_str().unwrap(),
+    note.to_str().unwrap(),
     item["file_path"].as_str().unwrap(),
     bulk["archive_path"].as_str().unwrap(),
     key.to_str().unwrap(),
@@ -201,7 +215,8 @@ fn bot_cannot_reattach_hidden_private_exports_or_credentials_as_files() {
   )
   .unwrap();
   draft(own["files"][0]["path"].as_str().unwrap()).unwrap();
-  assert_eq!(visible.count("Drafts"), 1);
+  draft(own_path.to_str().unwrap()).unwrap();
+  assert_eq!(visible.count("Drafts"), 2);
 }
 
 #[test]

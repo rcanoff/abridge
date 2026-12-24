@@ -1,4 +1,4 @@
-//! Original files exported for an agent: `$TMPDIR/abridge-attachments/<identifier>/<file name>`, directories 0700,
+//! Files exported for an agent under `$TMPDIR/abridge-attachments/<origin>-<identifier>/`, directories 0700,
 //! files 0600, entries older than 24 hours swept on each export. The root is rejected when it is a symlink or not a
 //! directory; cleanup and the copy never follow links.
 
@@ -29,21 +29,42 @@ pub(crate) fn component(value: &str) -> Option<&str> {
   safe.then_some(value)
 }
 
-/// Copies `source` to `<root>/<identifier>/<name>`. No size cap.
-pub(crate) fn export_file_in(root: &Path, identifier: &str, name: &str, source: &Path) -> io::Result<PathBuf> {
-  child_dir(root, identifier)?.write_file(name, source)
+/// A provider's identifier alone cannot identify its content in a shared export directory.
+pub(crate) enum FileOrigin {
+  Messages,
+  Notes,
 }
 
-/// Writes `bytes` to `<root>/<identifier>/<name>`.
+pub(crate) const MAIL_ITEM_PREFIX: &str = "mail-item-";
+
+/// Copies `source` without a size cap.
+pub(crate) fn export_file_in(
+  root: &Path,
+  origin: FileOrigin,
+  identifier: &str,
+  name: &str,
+  source: &Path,
+) -> io::Result<PathBuf> {
+  let prefix = match origin {
+    FileOrigin::Messages => "messages-",
+    FileOrigin::Notes => "notes-",
+  };
+  child_dir(root, prefix, identifier)?.write_file(name, source)
+}
+
+/// Only Mail exports directly from in-memory bytes. Other providers never mint a Mail path.
 pub(crate) fn export_bytes_in(root: &Path, identifier: &str, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
-  child_dir(root, identifier)?.write_bytes(name, bytes)
+  // Old, untyped exports could have any single directory name, never a nested payload.
+  child_dir(root, MAIL_ITEM_PREFIX, identifier)?
+    .ensure_child("original")?
+    .write_bytes(name, bytes)
 }
 
-fn child_dir(root: &Path, identifier: &str) -> io::Result<OpenDir> {
+fn child_dir(root: &Path, prefix: &str, identifier: &str) -> io::Result<OpenDir> {
   let identifier = component(identifier).ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
   let dir = OpenDir::establish(root)?;
   dir.remove_older_than(EXPORT_TTL);
-  dir.ensure_child(identifier)
+  dir.ensure_child(&format!("{prefix}{identifier}"))
 }
 
 #[cfg(test)]
@@ -57,6 +78,26 @@ mod tests {
     for bad in ["", ".", "..", "a/b", "../x", "a\0b"] {
       assert_eq!(component(bad), None, "{bad:?}");
     }
+  }
+
+  #[test]
+  fn an_attachment_replaced_after_lookup_cannot_be_exported() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path().canonicalize().unwrap();
+    let source = dir.join("attachment");
+    let other = dir.join("other");
+    let root = dir.join("exports");
+    std::fs::write(&source, b"visible").unwrap();
+    std::fs::write(&other, b"hidden").unwrap();
+    let export = || super::export_file_in(&root, super::FileOrigin::Notes, "id", "item", &source);
+    let saved = export().unwrap();
+    std::fs::remove_file(&source).unwrap();
+    std::os::unix::fs::symlink(&other, &source).unwrap();
+    assert!(export().is_err());
+    std::fs::remove_file(&source).unwrap();
+    std::fs::hard_link(&other, &source).unwrap();
+    assert!(export().is_err());
+    assert_eq!(std::fs::read(saved).unwrap(), b"visible");
   }
 
   #[test]

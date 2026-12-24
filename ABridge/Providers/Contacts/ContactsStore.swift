@@ -20,7 +20,9 @@ enum ContactsKeyDescriptors {
         CNContactEmailAddressesKey as CNKeyDescriptor,
     ]
 
-    static let detail: [CNKeyDescriptor] = list + [
+    /// Selected cards in list and search. Relations name other people, so they are not even fetched, and
+    /// photo bytes are left to `card`.
+    static let selectedList: [CNKeyDescriptor] = list + [
         CNContactTypeKey as CNKeyDescriptor,
         CNContactDepartmentNameKey as CNKeyDescriptor,
         CNContactPhoneticGivenNameKey as CNKeyDescriptor,
@@ -30,15 +32,20 @@ enum ContactsKeyDescriptors {
         CNContactPreviousFamilyNameKey as CNKeyDescriptor,
         CNContactBirthdayKey as CNKeyDescriptor,
         CNContactNonGregorianBirthdayKey as CNKeyDescriptor,
-        CNContactImageDataKey as CNKeyDescriptor,
-        CNContactThumbnailImageDataKey as CNKeyDescriptor,
         CNContactPostalAddressesKey as CNKeyDescriptor,
         CNContactUrlAddressesKey as CNKeyDescriptor,
         CNContactDatesKey as CNKeyDescriptor,
         CNContactInstantMessageAddressesKey as CNKeyDescriptor,
-        CNContactRelationsKey as CNKeyDescriptor,
         CNContactSocialProfilesKey as CNKeyDescriptor,
     ]
+
+    /// One selected card.
+    static let card: [CNKeyDescriptor] = selectedList + [
+        CNContactImageDataKey as CNKeyDescriptor,
+        CNContactThumbnailImageDataKey as CNKeyDescriptor,
+    ]
+
+    static let detail: [CNKeyDescriptor] = card + [CNContactRelationsKey as CNKeyDescriptor]
 }
 
 struct ContactsContainerRecord: Equatable {
@@ -72,4 +79,9 @@ protocol ContactsStoreing {
     func linkContacts(fromIdentifier: String, toIdentifier: String, review: NativeActionReview?) throws -> CNContact
     func unlinkContact(identifier: String, review: NativeActionReview?) throws -> CNContact
     func deleteGroup(identifier: String, review: NativeActionReview?) throws
+
+    /// Raw cards, never unified with the cards linked to them. An unknown identifier is left out.
+    func fetchCards(identifiers: [String], keysToFetch: [CNKeyDescriptor]) throws -> [CNContact]
+    func saveCard(_ card: CNMutableContact, wroteNote: Bool) throws
+    func deleteCard(_ card: CNMutableContact) throws
 }

@@ -18,14 +18,10 @@ use crate::tools::{self, TOOL_SEARCH_EVENTS, TOOL_SEARCH_REMINDERS};
 
 const DEFAULT_LIMIT: u64 = 20;
 const MAX_LIMIT: u64 = 100;
-/// Notes search rejects a limit above this.
-const NOTES_CANDIDATE_PAGE: usize = 100;
 /// Event and reminder ranking clamps `limit` here.
 const EVENTKIT_CANDIDATE_PAGE: usize = 200;
 /// Mail search rejects a limit above this.
 const MAIL_CANDIDATE_PAGE: usize = 100;
-/// Messages search rejects a limit above this.
-const MESSAGES_CANDIDATE_PAGE: usize = 100;
 type SearchStore = (&'static str, &'static str);
 
 /// One mapping for discovery, the guide, and dispatch, in merge order.
@@ -37,13 +33,21 @@ pub(super) const STORES: [SearchStore; 5] = [
   (tools::TOOL_MESSAGES_SEARCH_MESSAGES, "messages"),
 ];
 
+/// Both native searches use the authenticated selections, independent of the tools enabled for other agents.
+#[derive(Default)]
+pub(super) struct NativeStores<'a> {
+  pub notes: Option<&'a Path>,
+  pub messages: Option<&'a Path>,
+  pub note_folder_ids: Option<&'a [String]>,
+  pub chat_ids: Option<&'a [String]>,
+}
+
 /// Search the enabled stores. `Err` is an invalid argument, not a store failure.
 pub(super) fn search(
   arguments: &Value,
   listed: &[&str],
   provider: &dyn ProviderBridge,
-  notes_store: Option<&Path>,
-  messages_store: Option<&Path>,
+  native: NativeStores<'_>,
   mail: Option<&MailRuntime>,
 ) -> Result<Value, String> {
   let query = arguments
@@ -78,10 +82,12 @@ pub(super) fn search(
     selected.push(store);
   }
 
-  let notes_path = notes_store
+  let notes_path = native
+    .notes
     .map(Path::to_path_buf)
     .unwrap_or_else(crate::notes::default_store_path);
-  let messages_path = messages_store
+  let messages_path = native
+    .messages
     .map(Path::to_path_buf)
     .unwrap_or_else(crate::messages::default_store_path);
   let messages_ctx = crate::messages::Context {
@@ -89,6 +95,7 @@ pub(super) fn search(
     contacts: crate::messages::contact_names_allowed(listed),
     vision: false,
     read_attachments: false, // Compact hits count attachments without checking their files.
+    chat_ids: native.chat_ids,
   };
   let notes_selected = selected.contains(&"notes");
   let mail_selected = selected.contains(&"mail");
@@ -99,7 +106,8 @@ pub(super) fn search(
     .collect();
 
   let (notes, mail_hits, messages_hits, eventkit_hits) = thread::scope(|scope| {
-    let notes = notes_selected.then(|| scope.spawn(|| search_notes_window(&notes_path, query, window)));
+    let notes =
+      notes_selected.then(|| scope.spawn(|| search_notes_window(&notes_path, query, window, native.note_folder_ids)));
     let mail_hits = mail_selected.then(|| scope.spawn(|| search_mail_window(mail, query, window)));
     let messages_hits =
       messages_selected.then(|| scope.spawn(|| search_messages_window(&messages_path, query, window, &messages_ctx)));
@@ -251,26 +259,16 @@ fn search_messages_window(
   window: usize,
   ctx: &crate::messages::Context<'_>,
 ) -> Result<(Vec<Value>, Option<String>), Value> {
-  let mut note = None;
-  let items = collect_window(window, MESSAGES_CANDIDATE_PAGE, |offset, limit| {
-    let arguments = json!({ "query": query, "limit": limit, "offset": offset });
-    match crate::messages::call_at(path, "search_messages", &arguments, ctx, None) {
-      Ok(output) => {
-        if let Some(text) = output.payload.get("names_note").and_then(Value::as_str) {
-          note = Some(text.to_owned());
-        }
-        Ok(
-          output
-            .payload
-            .get("hits")
-            .and_then(Value::as_array)
-            .map(|items| items.iter().filter_map(|item| compact("messages", item)).collect())
-            .unwrap_or_default(),
-        )
-      }
-      Err(error) => Err(store_error("messages", error.code, error.message)),
-    }
-  })?;
+  let mut output = crate::messages::search_window(path, query, window, ctx, |hit| compact("messages", &hit))
+    .map_err(|error| store_error("messages", error.code, error.message))?;
+  let note = match output.get_mut("names_note").map(Value::take) {
+    Some(Value::String(note)) => Some(note),
+    _ => None,
+  };
+  let items = match output.get_mut("hits").map(Value::take) {
+    Some(Value::Array(items)) => items,
+    _ => Vec::new(),
+  };
   Ok((items, note))
 }
 
@@ -304,15 +302,14 @@ fn collect_window(
   Ok(items)
 }
 
-fn search_notes_window(path: &Path, query: &str, window: usize) -> Result<Vec<Value>, Value> {
-  collect_window(window, NOTES_CANDIDATE_PAGE, |offset, limit| {
-    search_notes(path, &json!({ "query": query, "limit": limit, "offset": offset }))
-  })
-}
-
-fn search_notes(path: &Path, arguments: &Value) -> Result<Vec<Value>, Value> {
-  match crate::notes::call_at(path, "search_notes", arguments, None) {
-    Ok(Value::Array(items)) => Ok(items.iter().filter_map(|item| compact("notes", item)).collect()),
+fn search_notes_window(
+  path: &Path,
+  query: &str,
+  window: usize,
+  folders: Option<&[String]>,
+) -> Result<Vec<Value>, Value> {
+  match crate::notes::search_window(path, query, window, folders, |hit| compact("notes", &hit)) {
+    Ok(Value::Array(items)) => Ok(items),
     Ok(_) => Err(store_error(
       "notes",
       "notes_error",
@@ -382,6 +379,7 @@ fn search_provider_page(
     payload_json: prepared.payload_json.clone(),
     reminder_list_ids: None,
     calendar_ids: None,
+    contact_ids: None,
   });
   if !response.ok {
     return Err(provider_failure(store, response.error_json.as_deref()));
@@ -541,7 +539,7 @@ fn store_error(store: &str, code: impl Into<String>, message: impl Into<String>)
 
 #[cfg(test)]
 mod tests {
-  use super::search;
+  use super::{NativeStores, compact, search};
   use crate::config::{ProviderRequest, ProviderResponse};
   use crate::providers::ProviderBridge;
   use serde_json::{Value, json};
@@ -627,6 +625,107 @@ mod tests {
   }
 
   #[test]
+  fn aggregate_uses_each_agents_chat_and_folder_selection_even_after_an_unrestricted_search() {
+    let (_db, notes) = crate::notes::test_sample_store();
+    let chats = crate::messages::test_sample_store();
+    let provider = Scripted::ok(json!([]), json!([]));
+    let folders = crate::notes::settings_folders(&notes).expect("picker folders");
+    let archive = folders
+      .iter()
+      .find(|f| f.title.contains("Archive"))
+      .expect("child folder");
+    let parent = folders.iter().find(|f| f.id != archive.id).expect("parent folder");
+    let choices = crate::messages::settings_chats(&chats.path).expect("picker chats");
+    let group = choices
+      .iter()
+      .find(|chat| chat.title.contains("Trip Crew"))
+      .expect("group");
+    let other = choices.iter().find(|chat| chat.id != group.id).expect("another chat");
+    let run = |query: &str, folder: Option<&String>, chat: Option<&String>| {
+      search(
+        &json!({ "query": query }),
+        &["notes_search_notes", "messages_search_messages"],
+        &provider,
+        NativeStores {
+          notes: Some(&notes),
+          messages: Some(&chats.path),
+          note_folder_ids: folder.map(std::slice::from_ref),
+          chat_ids: chat.map(std::slice::from_ref),
+        },
+        None,
+      )
+      .expect("aggregate search")
+    };
+    for (query, target, in_group) in [("alpha unique", "note-h", false), ("cabin", "G-003", true)] {
+      let all = run(query, None, None);
+      assert!(all.to_string().contains(target), "{all}");
+      let a = run(query, Some(&parent.id), Some(&other.id));
+      let b = run(query, Some(&archive.id), Some(&group.id));
+      assert!(
+        a.get("store_errors").is_none() && b.get("store_errors").is_none(),
+        "{a} {b}"
+      );
+      assert_eq!(a.to_string().contains(target), !in_group, "{a}");
+      assert_eq!(b.to_string().contains(target), in_group, "{b}");
+    }
+    let stale = String::from("stale");
+    let result = run("cabin", Some(&stale), Some(&stale));
+    assert!(
+      result.get("items").is_none() && !result.to_string().contains("Trip Crew"),
+      "{result}"
+    );
+  }
+
+  #[test]
+  fn deep_notes_window_matches_compacted_direct_hits() {
+    let (_db, path) = crate::notes::test_sample_store();
+    // More hits than one direct page (100) in Archive, plus one in its parent, outside the selection.
+    rusqlite::Connection::open(&path)
+      .expect("fixture db")
+      .execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 130) \
+         INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZACCOUNT, ZFOLDER) \
+         SELECT 1000 + i, 3, 'many-' || i, 'Lantern ' || i, 1, 3 FROM n; \
+         INSERT INTO ZICCLOUDSYNCINGOBJECT (Z_PK, Z_ENT, ZIDENTIFIER, ZTITLE1, ZACCOUNT, ZFOLDER) \
+         VALUES (2000, 3, 'many-hidden', 'Lantern hidden', 1, 2);",
+      )
+      .expect("insert notes");
+    let archive = crate::notes::settings_folders(&path)
+      .expect("picker folders")
+      .into_iter()
+      .find(|folder| folder.title.contains("Archive"))
+      .expect("child folder");
+    let provider = Scripted::ok(json!([]), json!([]));
+    for (folders, total) in [(None, 131), (Some(std::slice::from_ref(&archive.id)), 130)] {
+      let window =
+        |project| crate::notes::search_window(&path, "lantern", usize::MAX, folders, project).expect("notes window");
+      let full = window(Some);
+      let full_hits = full.as_array().expect("full hits");
+      assert!(full_hits.iter().all(|hit| hit["folder"].is_object()));
+      let expected: Vec<Value> = full_hits.iter().filter_map(|hit| compact("notes", hit)).collect();
+      assert_eq!(expected.len(), total);
+
+      let projected = window(|hit| compact("notes", &hit));
+      assert_eq!(projected.as_array().expect("projected hits"), &expected);
+      assert_eq!(projected.to_string().contains("many-hidden"), folders.is_none());
+
+      let deep = search(
+        &json!({ "query": "lantern", "offset": 95, "limit": 20 }),
+        &["notes_search_notes"],
+        &provider,
+        NativeStores {
+          notes: Some(&path),
+          note_folder_ids: folders,
+          ..Default::default()
+        },
+        None,
+      )
+      .expect("deep search");
+      assert_eq!(items(&deep).as_slice(), &expected[95..115]);
+    }
+  }
+
+  #[test]
   fn ranks_a_title_hit_above_a_weaker_field_in_another_store() {
     let (_db, path) = crate::notes::test_sample_store();
     let provider = Scripted::ok(
@@ -637,8 +736,10 @@ mod tests {
       &json!({ "query": "alpha unique" }),
       &ENABLED,
       &provider,
-      Some(&path),
-      None,
+      NativeStores {
+        notes: Some(&path),
+        ..Default::default()
+      },
       None,
     )
     .expect("search");
@@ -686,8 +787,7 @@ mod tests {
       &json!({ "query": "alpha unique", "stores": ["events"], "limit": 10 }),
       &["eventkit_events_search_events"],
       &provider,
-      None,
-      None,
+      NativeStores::default(),
       None,
     )
     .expect("search");
@@ -726,8 +826,10 @@ mod tests {
       &json!({ "query": "alpha unique", "stores": ["notes"] }),
       &ENABLED,
       &provider,
-      Some(&path),
-      None,
+      NativeStores {
+        notes: Some(&path),
+        ..Default::default()
+      },
       None,
     )
     .expect("search");
@@ -744,8 +846,10 @@ mod tests {
       &json!({ "query": "alpha unique" }),
       &["eventkit_events_search_events"],
       &provider,
-      Some(&path),
-      None,
+      NativeStores {
+        notes: Some(&path),
+        ..Default::default()
+      },
       None,
     )
     .expect("search");
@@ -771,8 +875,10 @@ mod tests {
       &json!({ "query": "alpha unique" }),
       &ENABLED,
       &provider,
-      Some(&path),
-      None,
+      NativeStores {
+        notes: Some(&path),
+        ..Default::default()
+      },
       None,
     )
     .expect("partial success");
@@ -795,8 +901,10 @@ mod tests {
       &json!({ "query": "alpha unique" }),
       &ENABLED,
       &provider,
-      Some(&missing),
-      None,
+      NativeStores {
+        notes: Some(&missing),
+        ..Default::default()
+      },
       None,
     )
     .expect("partial success");
@@ -813,8 +921,10 @@ mod tests {
       &json!({ "query": "cabin" }),
       &["messages_search_messages"],
       &provider,
-      None,
-      Some(&store.path),
+      NativeStores {
+        messages: Some(&store.path),
+        ..Default::default()
+      },
       None,
     )
     .expect("search");
@@ -840,6 +950,68 @@ mod tests {
         .as_str()
         .is_some_and(|note| note.contains("cannot list contacts"))
     );
+
+    // More hits than one shaping chunk (100), plus one in a chat outside the selection.
+    store
+      .connection()
+      .execute_batch(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 130) \
+         INSERT INTO message (guid, text, handle_id, service, date) \
+         SELECT 'W-' || i, 'Lantern festival', 2, 'iMessage', \
+           (SELECT date FROM message WHERE guid = 'G-003') + i * 1000000000 FROM n; \
+         INSERT INTO message (guid, text, handle_id, service, date) \
+         SELECT 'W-HIDDEN', 'Lantern festival', 1, 'iMessage', date FROM message WHERE guid = 'G-003'; \
+         INSERT INTO chat_message_join (chat_id, message_id, message_date) \
+         SELECT CASE guid WHEN 'W-HIDDEN' THEN 1 ELSE 2 END, ROWID, date FROM message WHERE guid LIKE 'W-%';",
+      )
+      .expect("insert messages");
+    let group = crate::messages::settings_chats(&store.path)
+      .expect("picker chats")
+      .into_iter()
+      .find(|chat| chat.title.contains("Trip Crew"))
+      .expect("group");
+    for (chat_ids, total) in [(None, 131), (Some(std::slice::from_ref(&group.id)), 130)] {
+      let ctx = crate::messages::Context {
+        chat_ids,
+        ..crate::messages::Context::store_only()
+      };
+      let window = |project| {
+        crate::messages::search_window(&store.path, "lantern", usize::MAX, &ctx, project).expect("messages window")
+      };
+      let full = window(Some);
+      let full_hits = full["hits"].as_array().expect("full hits");
+      assert!(full_hits.iter().all(|hit| hit["text"] == "Lantern festival"));
+      let expected: Vec<Value> = full_hits.iter().filter_map(|hit| compact("messages", hit)).collect();
+      assert_eq!(expected.len(), total);
+
+      let projected = window(|hit| compact("messages", &hit));
+      let projected_hits = projected["hits"].as_array().expect("projected hits");
+      assert_eq!(projected_hits, &expected);
+      assert!(
+        projected_hits
+          .iter()
+          .all(|hit| hit.get("text").is_none() && hit.get("sender").is_none())
+      );
+      assert_eq!(projected["total"], total);
+      assert!(projected["names_note"].is_string());
+      assert_eq!(projected["names_note"], full["names_note"]);
+      assert_eq!(projected.to_string().contains("W-HIDDEN"), chat_ids.is_none());
+
+      let deep = search(
+        &json!({ "query": "lantern", "offset": 95, "limit": 20 }),
+        &["messages_search_messages"],
+        &provider,
+        NativeStores {
+          messages: Some(&store.path),
+          chat_ids,
+          ..Default::default()
+        },
+        None,
+      )
+      .expect("deep search");
+      assert_eq!(items(&deep).as_slice(), &expected[95..115]);
+      assert_eq!(deep["store_notes"][0]["note"], full["names_note"]);
+    }
   }
 
   struct ContactsBridge {
@@ -872,8 +1044,10 @@ mod tests {
         &json!({ "query": "cabin" }),
         listed,
         &bridge,
-        None,
-        Some(&store.path),
+        NativeStores {
+          messages: Some(&store.path),
+          ..Default::default()
+        },
         None,
       )
       .expect("search")
@@ -901,8 +1075,10 @@ mod tests {
       &json!({ "query": "cabin", "stores": ["messages"] }),
       &["messages_search_messages"],
       &provider,
-      None,
-      Some(&missing),
+      NativeStores {
+        messages: Some(&missing),
+        ..Default::default()
+      },
       None,
     )
     .expect("search");
@@ -913,8 +1089,7 @@ mod tests {
       &json!({ "query": "cabin", "stores": ["texts"] }),
       &["messages_search_messages"],
       &provider,
-      None,
-      None,
+      NativeStores::default(),
       None,
     )
     .expect_err("unknown store");
@@ -928,8 +1103,7 @@ mod tests {
       &json!({ "query": "alpha", "stores": ["notes", "events"] }),
       &["eventkit_events_search_events"],
       &provider,
-      None,
-      None,
+      NativeStores::default(),
       None,
     )
     .expect("search");
@@ -946,8 +1120,7 @@ mod tests {
       &arguments,
       &["eventkit_events_search_events"],
       &provider,
-      None,
-      None,
+      NativeStores::default(),
       None,
     )
     .expect("search");
@@ -965,8 +1138,7 @@ mod tests {
       &json!({ "query": "alpha", "stores": [] }),
       &ENABLED,
       &provider,
-      None,
-      None,
+      NativeStores::default(),
       None,
     )
     .expect_err("empty stores");
@@ -1012,8 +1184,10 @@ mod tests {
         &json!({ "query": "alpha", "limit": limit, "offset": offset }),
         &ENABLED,
         &provider,
-        Some(&path),
-        None,
+        NativeStores {
+          notes: Some(&path),
+          ..Default::default()
+        },
         None,
       )
       .expect("search");
@@ -1053,8 +1227,7 @@ mod tests {
       &json!({ "query": "alpha", "stores": ["reminders"], "offset": 5 }),
       &["eventkit_reminders_search_reminders"],
       &provider,
-      None,
-      None,
+      NativeStores::default(),
       None,
     )
     .expect("search");
@@ -1085,8 +1258,7 @@ mod tests {
       &json!({ "query": "alpha", "offset": -1 }),
       &ENABLED,
       &provider,
-      None,
-      None,
+      NativeStores::default(),
       None,
     )
     .expect_err("negative offset");

@@ -15,7 +15,7 @@ use std::cell::Cell;
 use super::error::NotesError;
 use super::project;
 use super::query;
-use super::store;
+use super::store::{self, Source};
 
 const BUDGET: Duration = Duration::from_secs(5);
 /// Folder deletes show up in Notes immediately and in the store a little later. Wait longer than a
@@ -31,14 +31,18 @@ pub(crate) fn folder_delete_confirmed(script_gone: bool, store_gone: bool) -> bo
   store_gone
 }
 
-/// Polls until `done` holds for the stored note, then returns the note.
+/// Polls until `done` holds for the stored note, then returns the note. Under a folder selection a
+/// note that is out of sight keeps polling: the write was already sent, so it is not `not_found`.
 pub(crate) fn note_until(
-  path: &Path,
+  source: Source<'_>,
   identifier: &str,
   done: impl Fn(&Value) -> bool,
   unconfirmed: &str,
 ) -> Result<Value, NotesError> {
-  poll(path, poll_budget(BUDGET), "write_unconfirmed", unconfirmed, |snap| {
+  poll(source, poll_budget(BUDGET), "write_unconfirmed", unconfirmed, |snap| {
+    if source.folders.is_some() && store::row_by_identifier(&snap.notes, identifier).is_none() {
+      return Ok(None);
+    }
     let note = query::project_note(snap, identifier)?;
     Ok(done(&note).then_some(note))
   })
@@ -46,10 +50,10 @@ pub(crate) fn note_until(
 
 /// Polls until the row Notes reported (`pk` from the script's `x-coredata` id) is stored, then
 /// returns it. Only that row counts, never another object that appeared meanwhile.
-pub(crate) fn created(path: &Path, entity: &str, pk: i64, unconfirmed: &str) -> Result<Value, NotesError> {
+pub(crate) fn created(source: Source<'_>, entity: &str, pk: i64, unconfirmed: &str) -> Result<Value, NotesError> {
   let entity = entity.to_string();
   poll(
-    path,
+    source,
     poll_budget(BUDGET),
     "write_unconfirmed",
     unconfirmed,
@@ -86,7 +90,7 @@ pub(crate) fn folder_deleted_within(
   unconfirmed: &str,
 ) -> Result<(), NotesError> {
   poll(
-    path,
+    Source::all(path),
     poll_budget(budget),
     "folder_delete_unsaved",
     unconfirmed,
@@ -103,7 +107,7 @@ pub(crate) fn folder_deleted_within(
 /// Retries a locked store until `budget` elapses, then reports `code`. Any other load error
 /// returns immediately: it is not evidence the write failed to land, but it is not a lock either.
 fn poll<T>(
-  path: &Path,
+  source: Source<'_>,
   budget: Duration,
   code: &'static str,
   unconfirmed: &str,
@@ -111,7 +115,7 @@ fn poll<T>(
 ) -> Result<T, NotesError> {
   let deadline = Instant::now() + budget;
   loop {
-    match store::load(path) {
+    match source.load() {
       Ok(snap) => {
         if let Some(value) = step(&snap)? {
           return Ok(value);
@@ -165,14 +169,14 @@ pub(crate) fn outcome_unknown(specific: &str) -> String {
 mod tests {
   use super::{note_until, outcome_unknown, set_test_budget};
   use crate::notes::fixture::sample_store;
-  use crate::notes::store;
+  use crate::notes::store::{self, Source};
   use std::time::Duration;
 
   #[test]
   fn retries_a_locked_store_then_reads_the_note() {
     let (_db, path) = sample_store();
     let _faults = store::fail_next_loads(2);
-    let note = note_until(&path, "note-a", |_| true, "unconfirmed").expect("confirmed");
+    let note = note_until(Source::all(&path), "note-a", |_| true, "unconfirmed").expect("confirmed");
     assert_eq!(note["identifier"], "note-a");
   }
 
@@ -182,7 +186,7 @@ mod tests {
     let _faults = store::fail_next_loads(20);
     let _budget = set_test_budget(Duration::ZERO);
     let message = outcome_unknown("Notes accepted the new body but has not saved it yet");
-    let err = note_until(&path, "note-a", |_| true, &message).expect_err("still locked");
+    let err = note_until(Source::all(&path), "note-a", |_| true, &message).expect_err("still locked");
     assert_eq!(err.code, "write_unconfirmed");
     assert!(err.message.contains("may have happened"));
     assert!(err.message.contains("check before retrying"));
@@ -192,7 +196,7 @@ mod tests {
   fn a_missing_store_is_not_retried_as_unconfirmed() {
     let missing = std::env::temp_dir().join(format!("abridge-notes-missing-{}-confirm.sqlite", std::process::id()));
     let _ = std::fs::remove_file(&missing);
-    let err = note_until(&missing, "note-a", |_| true, "unconfirmed").expect_err("missing");
+    let err = note_until(Source::all(&missing), "note-a", |_| true, "unconfirmed").expect_err("missing");
     assert_eq!(err.code, "notes_store_not_found");
   }
 }

@@ -825,8 +825,8 @@ const BASE_TOOLS: [ToolDefinition; 70] = [
     operation: "update_note",
     description: concat!(
       "Replaces the whole body and returns the note (same shape as notes_get_note). It is not an append or an \
-       item patch. Refuses with body_would_drop_content when the note is password protected or already has a \
-       native Notes checklist or a non-table attachment, and names each one; nothing is written. Refuses with \
+       item patch. Refuses with body_would_drop_content for a password-protected note, a native Notes checklist, \
+       a non-table attachment, or links or attachments this agent cannot see or verify. Nothing is written. Refuses with \
        body_unavailable when the current body is missing, not downloaded, past the inflate limit, or not a note \
        protobuf, including a note_identifier that is still awaiting download; nothing is written. Refuses with \
        note_changed when the live note's modification date is newer than the snapshot just read, or the live \

@@ -48,7 +48,7 @@ struct ServerControlTests {
     }
 
     @Test(arguments: [false, true])
-    func deletionDistinguishesAStorageFailureFromAFailedRestart(writeFails: Bool) async throws {
+    func deletionDistinguishesAStorageFailureFromAFailedAccessUpdate(writeFails: Bool) async throws {
         let suite = UUID().uuidString
         let defaults = try #require(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -71,11 +71,12 @@ struct ServerControlTests {
             #expect(context.selected == target)
             #expect(bots.profiles == [target, survivor])
         } else {
-            await mock.setStartError(ServerOperationError(message: "Port in use"))
+            await mock.failAccessUpdate()
             try await context.delete(target)
             #expect(context.selected == survivor)
             #expect(bots.profiles == [survivor])
-            #expect(context.workspace.error?.message == "Port in use")
+            #expect(context.workspace.error?.title == "Agent deleted, but the server couldn’t update access")
+            #expect(context.workspace.error?.message == "access update failed")
         }
         #expect(await mock.activeBots.isEmpty)
     }
@@ -212,7 +213,7 @@ struct ServerControlTests {
         #expect(await mock.activeBots.first?.calendarIds == ["home"])
         await server.startServer(port: 3020, bots: [bot])
         #expect(await mock.activeBots.first?.calendarIds == ["work"])
-        #expect(await mock.stopCallCount == 1)
+        #expect(await mock.stopCallCount == 0)
     }
 
     @Test
@@ -228,6 +229,8 @@ struct ServerControlTests {
         )
         await settings.applyMCPEnabledChange(true)
         let failure = ServerOperationError(message: "Stop failed")
+        // A failed live rotation must retire the old handle, even while a port change is queued.
+        await mock.failAccessUpdate()
         await mock.setStopError(failure)
         let held = await mock.holdStop()
         bot.token = "22222222222222222222222222222222"
@@ -245,6 +248,12 @@ struct ServerControlTests {
         #expect(settings.canConfigureAgent == false)
         #expect(server.activePort == nil)
         #expect(await mock.startCallCount == 1)
+
+        await settings.refreshBotAccess()
+        #expect(await mock.stopCallCount == 2)
+        #expect(await mock.startCallCount == 1)
+        #expect(server.activePort == nil)
+        #expect(server.lastError == "Stop failed")
     }
 
     @Test

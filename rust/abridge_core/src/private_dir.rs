@@ -7,7 +7,7 @@ use std::ffi::{CStr, CString};
 use std::fs::{DirBuilder, File, OpenOptions};
 use std::io::{self, ErrorKind, Read};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
@@ -66,9 +66,11 @@ const CREATE_ATTEMPTS: u32 = 4;
 const REMOVE_DEPTH: u32 = 32;
 
 unsafe extern "C" {
-  fn openat(dirfd: i32, path: *const i8, flags: i32, mode: i32) -> i32;
+  // Mode is variadic, not a fourth fixed parameter (different calling conventions on Apple Silicon).
+  fn openat(dirfd: i32, path: *const i8, flags: i32, ...) -> i32;
   fn mkdirat(dirfd: i32, path: *const i8, mode: u32) -> i32;
   fn unlinkat(dirfd: i32, path: *const i8, flags: i32) -> i32;
+  fn renameat(oldfd: i32, old: *const i8, newfd: i32, new: *const i8) -> i32;
   fn close(fd: i32) -> i32;
   fn dup(fd: i32) -> i32;
   fn fdopendir(fd: i32) -> *mut std::ffi::c_void;
@@ -125,8 +127,65 @@ fn c_name(name: &str) -> io::Result<CString> {
 
 fn set_mode(file: &File, mode: u32) -> io::Result<()> {
   let mut permissions = file.metadata()?.permissions();
+  if permissions.mode() & 0o7777 == mode {
+    return Ok(());
+  }
+  #[cfg(test)]
+  require_writable()?;
   permissions.set_mode(mode);
   file.set_permissions(permissions)
+}
+
+/// An unrelated file tool cannot authorize a row in an Apple database. Check both the
+/// requested path and the actual file before reading bytes, even through a symlink.
+pub(crate) fn is_apple_library_file(path: &Path) -> bool {
+  fn named(dir: &Path, name: &str) -> bool {
+    dir
+      .file_name()
+      .and_then(|part| part.to_str())
+      .is_some_and(|part| part.eq_ignore_ascii_case(name))
+  }
+  path.ancestors().any(|dir| {
+    let Some(parent) = dir.parent() else { return false };
+    if named(parent, "Library") {
+      return named(dir, "Messages");
+    }
+    parent.parent().is_some_and(|root| named(root, "Library"))
+      && ((named(parent, "Group Containers") && named(dir, "group.com.apple.notes"))
+        || (named(parent, "Containers") && named(dir, "com.apple.Notes"))
+        || (named(parent, "Application Support")
+          && ["AddressBook", "ABridge", "ABridge Debug"]
+            .iter()
+            .any(|name| named(dir, name))))
+  })
+}
+
+/// Private exports have no general file-path grant. Mail checks its own typed export
+/// provenance separately; authorized attachment tools access their source directly.
+pub(crate) fn is_apple_store_file(path: &Path) -> bool {
+  if is_apple_library_file(path) {
+    return true;
+  }
+  let root = crate::attachment::export::export_root();
+  let (Some(tmp), Some(name)) = (root.parent(), root.file_name()) else {
+    return true;
+  };
+  // The system can spell the temp directory two ways (e.g. /var and /private/var).
+  // Do not reserve similarly named folders in Documents or elsewhere.
+  path.ancestors().any(|dir| {
+    let Some(part) = dir.file_name() else { return false };
+    if !part.eq_ignore_ascii_case(name) && !part.eq_ignore_ascii_case("abridge-attachments") {
+      return false;
+    }
+    dir
+      .parent()
+      .is_some_and(|parent| parent == tmp || tmp.canonicalize().is_ok_and(|actual| parent == actual))
+  })
+}
+
+#[uniffi::export]
+pub fn is_private_import_path(path: String) -> bool {
+  is_apple_store_file(Path::new(&path))
 }
 
 /// Open `path` following symlinks, then require the final target to be a regular file.
@@ -144,6 +203,27 @@ pub(crate) fn open_regular(path: &Path) -> io::Result<File> {
   }
 }
 
+/// Provider paths are constructed relative to a canonical store directory. Attachment
+/// identity comes from the store, not from whatever a second link points to.
+pub(crate) fn attachment_metadata(path: &Path) -> io::Result<std::fs::Metadata> {
+  let metadata = path.symlink_metadata()?;
+  if !metadata.is_file() || metadata.nlink() != 1 || path.canonicalize()? != path {
+    return Err(io::Error::from(ErrorKind::PermissionDenied));
+  }
+  Ok(metadata)
+}
+
+/// Check the descriptor we will actually read, even if an earlier availability check passed.
+pub(crate) fn open_attachment(path: &Path) -> io::Result<File> {
+  let file = open_regular(path)?;
+  let opened = file.metadata()?;
+  let expected = attachment_metadata(path)?;
+  if (opened.dev(), opened.ino()) != (expected.dev(), expected.ino()) {
+    return Err(io::Error::from(ErrorKind::PermissionDenied));
+  }
+  Ok(file)
+}
+
 /// A directory fd opened with `O_NOFOLLOW | O_DIRECTORY`. Drop closes the fd and leaves the
 /// directory on disk.
 pub(crate) struct OpenDir {
@@ -151,7 +231,26 @@ pub(crate) struct OpenDir {
   path: PathBuf,
 }
 
+#[cfg(test)]
+fn require_writable() -> io::Result<()> {
+  if READ_ONLY_MARKERS.get() {
+    return Err(ErrorKind::ReadOnlyFilesystem.into());
+  }
+  Ok(())
+}
+
+#[cfg(test)]
+thread_local! {
+  pub(crate) static FAIL_MARKER_UNLINK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+  pub(crate) static READ_ONLY_MARKERS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 impl OpenDir {
+  /// Never wait inside the OS file lock. The caller owns the deadline and any retry.
+  pub(crate) fn try_lock(&self) -> io::Result<()> {
+    self.file.try_lock().map_err(io::Error::from)
+  }
+
   /// Open an existing real directory, or create it mode 0700. A symlink or non-directory is an error.
   pub(crate) fn establish(path: &Path) -> io::Result<Self> {
     match open_dir_nofollow(path) {
@@ -163,6 +262,8 @@ impl OpenDir {
         })
       }
       Err(err) if err.kind() == ErrorKind::NotFound => {
+        #[cfg(test)]
+        require_writable()?;
         let mut builder = DirBuilder::new();
         builder.mode(0o700);
         match builder.create(path) {
@@ -247,12 +348,53 @@ impl OpenDir {
   /// Copy `source` to `name` (0600). An existing symlink is unlinked and not followed; the new
   /// file is created with `O_EXCL | O_NOFOLLOW`.
   pub(crate) fn write_file(&self, name: &str, source: &Path) -> io::Result<PathBuf> {
-    let mut input = File::open(source)?;
+    let mut input = open_attachment(source)?;
     self.write_reader(name, &mut input)
   }
 
   pub(crate) fn write_bytes(&self, name: &str, bytes: &[u8]) -> io::Result<PathBuf> {
     self.write_reader(name, &mut io::Cursor::new(bytes))
+  }
+
+  /// One empty marker per live revision. Its complete name, not a second file write, publishes it.
+  pub(crate) fn create_marker(&self, name: &str) -> io::Result<()> {
+    #[cfg(test)]
+    require_writable()?;
+    let name = c_name(name)?;
+    let file = create_exclusive(&self.file, &name)?;
+    set_mode(&file, 0o600)
+  }
+
+  pub(crate) fn markers(&self) -> io::Result<Vec<String>> {
+    Ok(
+      list_dir(&self.file)?
+        .into_iter()
+        .filter(|(_, kind)| matches!(kind, Kind::File))
+        .filter_map(|(name, _)| name.into_string().ok())
+        .collect(),
+    )
+  }
+
+  /// Retiring one marker must not require writing a new registry or replacing other markers.
+  pub(crate) fn retire_marker(&self, name: &str) -> io::Result<()> {
+    #[cfg(test)]
+    require_writable()?;
+    let name = c_name(name)?;
+    #[cfg(test)]
+    if FAIL_MARKER_UNLINK.take() {
+      return self.quarantine_marker(&name);
+    }
+    match unlink_entry(&self.file, &name, false) {
+      Ok(()) => Ok(()),
+      Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+      Err(_) => self.quarantine_marker(&name),
+    }
+  }
+
+  fn quarantine_marker(&self, name: &CStr) -> io::Result<()> {
+    let fd = self.file.as_raw_fd();
+    // Safety: both are single components of this open directory. The reserved name is never a live marker.
+    cvt(unsafe { renameat(fd, name.as_ptr(), fd, c".retired".as_ptr()) }).map(|_| ())
   }
 
   /// Read `name` without following a symlink, and refuse anything that is not a regular file

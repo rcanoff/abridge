@@ -33,7 +33,13 @@ enum ContactsSerialization {
         return object
     }
 
-    static func contactJSONObject(from contact: CNContact) -> [String: Any] {
+    /// Pass `includingRelations` false for a selected card, and `includingPhotos` false for a list of them:
+    /// those keys are not fetched, and reading a key that was not fetched raises. Their fields are then null.
+    static func contactJSONObject(
+        from contact: CNContact,
+        includingRelations: Bool = true,
+        includingPhotos: Bool = true
+    ) -> [String: Any] {
         var object = commonFields(from: contact)
         object["contact_type"] = contactTypeString(contact.contactType)
         object["department_name"] = contact.departmentName
@@ -42,8 +48,8 @@ enum ContactsSerialization {
         object["phonetic_family_name"] = contact.phoneticFamilyName
         object["phonetic_organization_name"] = contact.phoneticOrganizationName
         object["previous_family_name"] = contact.previousFamilyName
-        object["image_data"] = base64String(from: contact.imageData)
-        object["thumbnail_image_data"] = base64String(from: contact.thumbnailImageData)
+        object["image_data"] = includingPhotos ? base64String(from: contact.imageData) : NSNull()
+        object["thumbnail_image_data"] = includingPhotos ? base64String(from: contact.thumbnailImageData) : NSNull()
         object["birthday"] = dateComponentsJSONObject(from: contact.birthday)
         object["non_gregorian_birthday"] = dateComponentsJSONObject(from: contact.nonGregorianBirthday)
         object["phone_numbers"] = labeledValueArrayJSONObject(from: contact.phoneNumbers, map: phoneNumberJSONObject)
@@ -53,10 +59,9 @@ enum ContactsSerialization {
             map: postalAddressJSONObject
         )
         object["url_addresses"] = labeledValueArrayJSONObject(from: contact.urlAddresses) { $0 as String }
-        object["contact_relations"] = labeledValueArrayJSONObject(
-            from: contact.contactRelations,
-            map: contactRelationJSONObject
-        )
+        object["contact_relations"] = includingRelations
+            ? labeledValueArrayJSONObject(from: contact.contactRelations, map: contactRelationJSONObject)
+            : NSNull()
         object["social_profiles"] = labeledValueArrayJSONObject(
             from: contact.socialProfiles,
             map: socialProfileJSONObject

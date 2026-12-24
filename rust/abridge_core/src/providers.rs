@@ -25,12 +25,18 @@ pub(crate) struct ScopedProvider {
   pub bridge: Arc<dyn ProviderBridge>,
   pub reminder_list_ids: Option<Vec<String>>,
   pub calendar_ids: Option<Vec<String>>,
+  pub contact_ids: Option<Vec<String>>,
 }
 
 impl ScopedProvider {
   pub(crate) fn scoped(&self, mut request: ProviderRequest) -> ProviderRequest {
     request.reminder_list_ids.clone_from(&self.reminder_list_ids);
     request.calendar_ids.clone_from(&self.calendar_ids);
+    request.contact_ids = if request.provider == "contacts" {
+      self.contact_ids.clone()
+    } else {
+      None
+    };
     request
   }
 }

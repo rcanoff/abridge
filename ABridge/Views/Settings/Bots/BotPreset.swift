@@ -14,12 +14,25 @@ struct BotPreset: View {
         self.context = context
         self.bot = bot
         self.readOnly = readOnly
-        _selected = State(initialValue: Set(context.visibleApps.filter { bot.grant(for: $0).enabled }))
+        _selected = State(initialValue: Self.preselected(for: bot, context: context))
         _selectedAccounts = State(initialValue: Set(bot.mailTools.keys))
         let messages = bot.grant(for: .messages)
-        _allowSending = State(initialValue: messages.enabled && ProviderPermissionKind.messages.botTools.contains {
+        let messagesOn = context.isEnabled(.messages, for: bot)
+        _allowSending = State(initialValue: messagesOn && ProviderPermissionKind.messages.botTools.contains {
             $0.capabilityID == "messages.send" && messages.tools.contains($0.id)
         })
+    }
+
+    static func preselected(for bot: BotProfile, context: BotContext) -> Set<ProviderPermissionKind> {
+        Set(context.visibleApps.filter { context.isEnabled($0, for: bot) })
+    }
+
+    private static func isConfigured(_ kind: ProviderPermissionKind, for bot: BotProfile) -> Bool {
+        !kind.hasAgentSelection || BotResourceScope(bot.grant(for: kind)) != .noAccess
+    }
+
+    private var unconfigured: [ProviderPermissionKind] {
+        context.visibleApps.filter { !Self.isConfigured($0, for: bot) }
     }
 
     private var name: String {
@@ -36,7 +49,7 @@ struct BotPreset: View {
         if !readOnly, context.visibleApps.contains(.messages) {
             intro += " Sending in Messages is a separate choice."
         }
-        return intro + " Unchecked apps are cleared."
+        return intro + " Unchecked apps are cleared, but paused Contacts, Messages and Notes choices are kept."
     }
 
     private func selection(accounts: [MailAccount]) -> (permissions: [String: BotGrant], missing: [BotAccessGate]) {
@@ -86,7 +99,8 @@ struct BotPreset: View {
                         .padding(.top, 10)
                 }
                 Text("Only checked mail accounts are shared. Existing list and calendar selections stay restricted. "
-                    + "New list and calendar grants include all items.")
+                    + "New list and calendar grants include all items. "
+                    + "Contacts, Messages and Notes keep the access chosen in their editors.")
                     .foregroundStyle(style.secondary)
                     .font(.system(size: 12.5))
                     .lineSpacing(2)
@@ -106,7 +120,7 @@ struct BotPreset: View {
         HStack(spacing: 12) {
             Text("Apps").fontWeight(.semibold).accessibilityAddTraits(.isHeader)
             Spacer()
-            Button("Select all") { selected = Set(context.visibleApps) }
+            Button("Select all") { selected = Set(context.visibleApps).subtracting(unconfigured) }
             Button("Clear") { selected.removeAll() }
         }
         .buttonStyle(.link)
@@ -123,7 +137,14 @@ struct BotPreset: View {
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
+                .disabled(!Self.isConfigured(kind, for: bot))
             }
+        }
+        if !unconfigured.isEmpty {
+            Text("To include \(unconfigured.map(\.title).formatted()), first open the app in Permissions "
+                + "and choose what to share.")
+                .font(.system(size: 12.5)).foregroundStyle(style.secondary)
+                .padding(.horizontal, 9).padding(.top, 9)
         }
     }
 

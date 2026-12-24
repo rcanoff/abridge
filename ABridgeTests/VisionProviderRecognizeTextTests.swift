@@ -157,6 +157,49 @@ struct VisionProviderRecognizeTextTests {
         #expect(response.errorJson?.contains("not a file") == true)
     }
 
+    @Test(arguments: [
+        "Library/Messages/Attachments", "Library/Group Containers/group.com.apple.notes/Media",
+        "Library/Application Support/AddressBook",
+    ])
+    @MainActor
+    func privateAppleDataIsNotAVisionInput(directory: String) throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? files.removeItem(at: root) }
+        let folder = root.appendingPathComponent(directory)
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        let image = folder.appendingPathComponent("private.png")
+        try VisionTestFixtures.sampleTextImageData().write(to: image)
+        let alias = root.appendingPathComponent("alias.png")
+        try files.createSymbolicLink(at: alias, withDestinationURL: image)
+        let store = MockVisionStore()
+        let provider = VisionProvider(store: store)
+        func refusal(_ path: URL) throws -> String {
+            let response = provider.handle(operation: "recognize_text", payloadJson: #"{"image_path":"\#(path.path)"}"#)
+            #expect(!response.ok)
+            #expect(store.lastRequest == nil)
+            let json = try #require(response.errorJson)
+            return try #require(JSONDecoder().decode([String: String].self, from: Data(json.utf8))["message"])
+        }
+        let missing = try refusal(root.appendingPathComponent("absent.png"))
+        #expect(missing.contains("image_path could not be read"))
+        #expect(try refusal(image) == missing)
+        #expect(try refusal(alias) == missing)
+        try files.removeItem(at: image)
+        #expect(try refusal(alias) == missing)
+    }
+
+    @Test
+    @MainActor
+    func privateExportsAreNotOrdinaryImagePaths() {
+        let tmp = FileManager.default.temporaryDirectory
+        let path = tmp.appending(path: "abridge-attachments/id/attachment.png")
+        #expect(isPrivateImportPath(path: path.path))
+        #expect(isPrivateImportPath(path: path.resolvingSymlinksInPath().path))
+        let documents = tmp.appending(path: "Documents/abridge-attachments-test-plans/brief.png")
+        #expect(!isPrivateImportPath(path: documents.path))
+    }
+
     @Test
     @MainActor
     func recognizeTextFollowsASymlinkToARegularFile() throws {

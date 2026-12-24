@@ -15,7 +15,8 @@ struct BotPermissions: View {
 
     var body: some View {
         let apps = context.visibleApps
-        let enabled = apps.count { bot.grant(for: $0).enabled }
+        let enabled = apps.count { context.isEnabled($0, for: bot) }
+        let usable = Self.usableTools(for: bot, context: context)
         VStack(alignment: .leading, spacing: 0) {
             if bot.token == nil || server.runState != .running { notice }
             HStack(spacing: 7) {
@@ -29,7 +30,7 @@ struct BotPermissions: View {
             .padding(.horizontal, 9).padding(.top, 18).padding(.bottom, 8)
             VStack(spacing: 0) {
                 ForEach(apps) { kind in
-                    BotPermissionRow(context: context, bot: bot, kind: kind)
+                    BotPermissionRow(context: context, bot: bot, kind: kind, usable: usable)
                         .overlay(alignment: .top) {
                             if kind != apps.first {
                                 Rectangle().fill(style.separator).frame(height: 1).padding(.horizontal, 14)
@@ -41,6 +42,39 @@ struct BotPermissions: View {
             Text("Select an app to choose its tools. Turning it off keeps this agent’s choices.")
                 .font(.system(size: 12.3)).tracking(-0.06).foregroundStyle(style.secondary)
                 .padding(.horizontal, 9).padding(.top, 10)
+        }
+    }
+
+    /// What macOS lets the agent use now. Empty unless a Messages, Notes or Contacts row needs it.
+    static func usableTools(for bot: BotProfile, context: BotContext) -> Set<String> {
+        let needed = context.visibleApps.contains { kind in
+            kind.hasAgentSelection && context.isEnabled(kind, for: bot)
+                && BotAccessHint.text(for: kind, grant: bot.grant(for: kind), context: context) != nil
+        }
+        guard needed else { return [] }
+        let access = BotPolicy.access(
+            for: bot, grants: context.grants,
+            experimental: context.settings.appSettings.experimentalFeaturesEnabled, accounts: []
+        )
+        return Set(access?.toolNames ?? [])
+    }
+
+    static func blockedSummary(
+        for kind: ProviderPermissionKind, grant: BotGrant, hint: String, usable: Set<String>
+    ) -> String {
+        let count = grant.tools.intersection(usable).count
+        let tools = count == 0 ? "No tools" : count == 1 ? "1 tool" : "\(count) tools"
+        return "\(tools) available · \(sharedSummary(for: kind, grant: grant)) · Needs \(hint)"
+    }
+
+    /// Counts saved selections, which may include items that are no longer available.
+    static func sharedSummary(for kind: ProviderPermissionKind, grant: BotGrant) -> String {
+        let noun = kind.botResourceNoun ?? "item"
+        let count = grant.resources?.count ?? 0
+        return switch BotResourceScope(grant) {
+        case .noAccess: "No access"
+        case .selected: "\(count) \(noun)\(count == 1 ? "" : "s")"
+        case .all: "All \(noun)s"
         }
     }
 
@@ -80,6 +114,7 @@ private struct BotPermissionRow: View {
     let context: BotContext
     let bot: BotProfile
     let kind: ProviderPermissionKind
+    let usable: Set<String>
     @Environment(\.colorScheme) private var scheme
     @State private var hovered = false
 
@@ -92,20 +127,23 @@ private struct BotPermissionRow: View {
     }
 
     var body: some View {
+        let enabled = context.isEnabled(kind, for: bot)
         let hint = BotAccessHint.text(for: kind, grant: grant, context: context)
-        let blocked = grant.enabled && hint != nil
-        let subtitle = blocked ? "Needs " + (hint ?? "access") : summary
+        let blocked = enabled && hint != nil
+        let subtitle = subtitleText(enabled: enabled, hint: hint)
         HStack(spacing: 2) {
             Button { context.workspace.dialog = .editor(kind) } label: {
                 HStack(spacing: 13) {
                     ProviderLogo(kind: kind, size: 29)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(kind.title).font(.system(size: 13.7, weight: .medium)).offset(y: -1)
+                        Text(kind.title).font(.system(size: 13.7, weight: .medium)).lineLimit(1).offset(y: -1)
                         Text(subtitle).font(.system(size: 12.6)).tracking(-0.1)
                             .foregroundStyle(blocked ? style.orange : style.secondary)
+                            .lineLimit(blocked && kind.hasAgentSelection ? nil : 1)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
-                    .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    if let hint, !grant.enabled {
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let hint, !enabled {
                         HStack(spacing: 5) {
                             Image(systemName: "lock").font(.system(size: 10))
                             Text(hint).font(.system(size: 11.6))
@@ -115,23 +153,27 @@ private struct BotPermissionRow: View {
                     Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
                         .foregroundStyle(style.chevron).frame(width: 14)
                 }
-                .padding(.leading, 14).padding(.trailing, 10).frame(height: 56)
+                .padding(.leading, 14).padding(.trailing, 10).padding(.vertical, 8).frame(minHeight: 56)
                 .contentShape(.rect)
             }
             .buttonStyle(.plain).onHover { hovered = $0 }
             .accessibilityLabel("Edit \(kind.title) permissions").accessibilityValue(subtitle)
-            Toggle(kind.title, isOn: Binding(get: { grant.enabled }, set: { _ in context.toggle(kind, for: bot) }))
+            Toggle(kind.title, isOn: Binding(get: { enabled }, set: { _ in context.toggle(kind, for: bot) }))
                 .labelsHidden().toggleStyle(BotSwitchStyle()).disabled(context.settings.serverStore.isStarting)
         }
         .padding(.trailing, 13).background(hovered ? style.hover : .clear)
     }
 
-    private var summary: String {
-        guard grant.enabled else { return "Off" }
-        if kind == .mail { return BotMailSummary.text(for: bot, accounts: context.accounts) }
+    private func subtitleText(enabled: Bool, hint: String?) -> String {
+        guard enabled, let hint else { return summary(enabled: enabled) }
+        guard kind.hasAgentSelection else { return "Needs " + hint }
+        return BotPermissions.blockedSummary(for: kind, grant: grant, hint: hint, usable: usable)
+    }
+
+    private var rights: String {
         let all = kind.botTools
         let selected = all.filter { grant.tools.contains($0.id) }
-        let rights: String = if let asking = grant.askTools {
+        return if let asking = grant.askTools {
             selected.count == 1 ? "\(selected[0].title) (Ask)" : "\(selected.count) tools · \(asking.count) ask"
         } else if selected.count == 1, let tool = selected.first {
             tool.title
@@ -142,6 +184,16 @@ private struct BotPermissionRow: View {
         } else {
             "\(selected.count) tools"
         }
+    }
+
+    private func summary(enabled: Bool) -> String {
+        if kind.hasAgentSelection {
+            let shared = BotPermissions.sharedSummary(for: kind, grant: grant)
+            if BotResourceScope(grant) == .noAccess { return shared }
+            return "\(enabled ? rights : "Off") · \(shared)"
+        }
+        guard enabled else { return "Off" }
+        if kind == .mail { return BotMailSummary.text(for: bot, accounts: context.accounts) }
         let noun: String
         switch kind {
         case .reminders: noun = "list"

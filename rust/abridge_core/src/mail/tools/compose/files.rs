@@ -41,27 +41,25 @@ pub(super) fn read_attachments(
 
 fn read_attachment(runtime: &MailRuntime, text: &str) -> MailResult<(OutgoingAttachment, PathBuf)> {
   let path = Path::new(text);
-  let unreadable = |reason: &dyn std::fmt::Display| {
+  let unreadable = || {
     MailError::new(
       "attachment_unreadable",
-      format!(
-        "cannot read {text:?} ({reason}); pass the absolute path of a readable file on the server Mac. {NOTHING}"
-      ),
+      format!("Pass the absolute path of a readable file on the server Mac. {NOTHING}"),
     )
   };
-  if !path.is_absolute() {
-    return Err(unreadable(&"not an absolute path"));
+  if !path.is_absolute() || crate::private_dir::is_apple_library_file(path) {
+    return Err(unreadable());
   }
-  // Check the resolved target, not a caller-controlled symlink. Bind the decision to the opened file.
-  let file = crate::private_dir::open_regular(path).map_err(|error| unreadable(&error))?;
-  let opened = file.metadata().map_err(|error| unreadable(&error))?;
-  let resolved = path.canonicalize().map_err(|error| unreadable(&error))?;
+  // Authorize the target before opening it. The opened file must be that same regular file.
+  let resolved = path.canonicalize().map_err(|_| unreadable())?;
   if !export_dest::may_attach(runtime, &resolved) {
-    return Err(unreadable(&"private ABridge file"));
+    return Err(unreadable());
   }
-  let expected = resolved.metadata().map_err(|error| unreadable(&error))?;
+  let expected = resolved.symlink_metadata().map_err(|_| unreadable())?;
+  let file = crate::private_dir::open_regular(path).map_err(|_| unreadable())?;
+  let opened = file.metadata().map_err(|_| unreadable())?;
   if opened.nlink() != 1 || (opened.dev(), opened.ino()) != (expected.dev(), expected.ino()) {
-    return Err(unreadable(&"file changed or has multiple hard links"));
+    return Err(unreadable());
   }
   let too_large = || {
     MailError::new(
@@ -79,7 +77,7 @@ fn read_attachment(runtime: &MailRuntime, text: &str) -> MailResult<(OutgoingAtt
   file
     .take(MAX_ATTACHMENT_BYTES + 1)
     .read_to_end(&mut bytes)
-    .map_err(|error| unreadable(&error))?;
+    .map_err(|_| unreadable())?;
   if bytes.len() as u64 > MAX_ATTACHMENT_BYTES {
     return Err(too_large());
   }

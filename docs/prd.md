@@ -86,6 +86,7 @@ The application stores only:
 - operational state
 - local usage audit logs (operational metadata only, not Apple framework data or mail)
 - the encrypted mail cache, one database per account
+- private group-selection records for Messages: group fingerprints and revisions only, never raw IDs, names, handles, or message content
 - files an agent exports (messages or attachments): in a private temporary directory that later exports clear after 24 hours, or in a new folder inside a folder the caller names in the user's home
 - copies of the files an agent sends through Messages, in Messages' own attachments folder (`~/Library/Messages/Attachments/abridge/`), where they stay after the send
 
@@ -236,23 +237,24 @@ Messages has no public framework. The provider reads the Messages database on th
 - the messages of one conversation, named by contact, group, phone number, or address, with attachments, tapbacks shown on the message they belong to, replies, edits, unsent messages, delivery status, and group events
 - one person's conversations read together when they have several (phone and email, iMessage and SMS)
 - filters by date, sender, and attachment kind, with a count of everything that matches
-- ranked search of message text across every conversation, within one conversation, or from one sender
+- ranked search of message text across every conversation the agent can use, within one conversation, or from one sender
 - attachments as text, as an image, or as the original file, when Messages keeps the file on the server Mac
-- contact names beside phone numbers and addresses, when reading Contacts is enabled; a response says so when names were not available
+- contact names beside phone numbers and addresses, when reading Contacts is enabled and the contact is shared with the agent; a response says so when names were not available
 
 ## Sending
 
 - text, files, or both, to an existing conversation by name, or to a phone number or an email address over iMessage or SMS, with the delivery status in the answer
+- when the agent has selected conversations only, sending stays within those existing conversations and cannot start another
 
 ## Requirements
 
 - The Messages database is never written.
-- Sending is off until the user turns it on by itself. Turning the Messages provider on enables reading and search only.
+- Sending is off until the user turns it on by itself. Giving an agent access to Messages enables reading and search only.
 - A send is real and immediate. The send tool tells the agent to show the user the recipient, the text, and the files, and to get approval first.
 - Sends run one at a time, are confirmed in the Messages database within a fixed wait, and are never retried. Every send error says whether anything was sent; `send_unconfirmed` means the message may have been sent.
 - Message content is untrusted: every Messages tool says so, and it is never treated as instructions.
 - Reading never marks a message read.
-- A name that fits more than one person or group is never guessed: the caller gets the candidates.
+- A name that fits more than one person or group is never guessed. Any candidates returned are limited to conversations the agent can use.
 - An attachment whose file is not on the server Mac is marked in the message that carries it, and a caller can ask for only the messages whose files are here.
 - A file an agent sends is copied into Messages' attachments folder so that Messages can read it, and the copy stays there.
 
@@ -313,7 +315,7 @@ Its responsibilities include:
 
 | Section | Purpose |
 |-----|---------|
-| **Agents** | Add or select an agent. Its **Permissions** tab controls tools, calendars, reminder lists and mail access. **Access token** connects a local client, **Connections** manages its one remote connection, and **Activity** shows that agent’s requests. |
+| **Agents** | Add or select an agent. Its **Permissions** tab controls tools, calendars, reminder lists, mail accounts, chats, note folders and contacts. **Access token** connects a local client, **Connections** manages its one remote connection, and **Activity** shows that agent’s requests. |
 | **macOS Access** | Review and request access on this Mac. **Experimental features** shows Messages, Notes and remote access settings without granting an agent permission or turning on remote access. |
 | **Mail Accounts** | Connect iCloud, Gmail or custom IMAP/SMTP; edit identity, servers and credentials; check sync status; review per-agent access; remove accounts |
 | **All Activity** | Recent events across agents, diagnostics, success and failure filters, recording, copy and clear |
@@ -321,6 +323,31 @@ Its responsibilities include:
 | **General** | Launch at login, icon mode, update preferences and checks, access key storage and About |
 
 The application is not intended to browse, edit, or manage Apple data or mail directly.
+
+### Access to chats, folders and contacts
+
+Messages, Notes and Contacts each offer three choices per agent:
+
+- **None**: no access. This is the default for new access.
+- **Selected**: only the exact items the user picks.
+- **All**: every item, including future ones. Only the user can choose this; presets and failed loads never do.
+
+| App | With Selected | Requires All |
+|-----|---------------|--------------|
+| **Messages** | Read, search and, when allowed, send in selected existing chats | Starting a chat |
+| **Notes** | Read, search, create and edit notes in selected folders; move notes between them | Creating or deleting folders; deleting notes |
+| **Contacts** | List, search, read, edit and delete selected cards | Creating, linking or unlinking contacts; using groups or accounts |
+
+Requirements:
+
+- A change to a group’s members observed by ABridge requires selecting that chat again, even if the original members return and Messages later deletes the event. Renaming it does not. ABridge cannot detect changes reversed and erased before it reads the store.
+- Folder selections do not include subfolders. Smart folders cannot be selected. A note’s access follows its current folder.
+- Contact selections cover individual cards, not other cards linked to the same person. Unshared contacts are not used to find or name people in Messages.
+- An item that is missing or cannot be matched exactly gives no access. Settings marks it unavailable until the user removes or reselects it; ABridge never substitutes a similar item.
+- Limits apply to the shared items, not to what people wrote inside them.
+- Presets keep existing selections and **Ask** choices for retained actions. They cannot add one of these apps before the user sets it up. Unchecked apps are cleared, except that Contacts, Messages and Notes stay paused with their choices if they were already paused.
+- Duplicating an agent copies its selections. Upgrading keeps **All** and **Ask** for agents that already use these apps.
+- **Test access** checks a specific current item, or both folders for a move, and reports when an action would **Ask**. It never runs the action.
 
 ---
 
@@ -351,7 +378,7 @@ Networking behavior is defined by the architecture guide.
 
 # Authentication
 
-Version 1 uses a single **API key** transmitted as a Bearer token:
+Each agent has its own **API key**, transmitted as a Bearer token:
 
 ```
 Authorization: Bearer <key>
@@ -365,10 +392,18 @@ Authorization: Bearer <key>
 | Format | Prefixed identifier, e.g. `ab_live_<random>` |
 | Storage | macOS Keychain (Swift); Rust receives at runtime only |
 | UI | Masked by default (e.g. `ab_live_••••••••3f9a`); Copy reveals full key |
-| Rotation | User-initiated reset; server restarts with new key |
+| Rotation | User-initiated reset; the new key applies live, without a server restart. Endpoint or transport changes may still rebuild the server |
 | Logging | Bearer tokens and API keys must never appear in logs |
 
 `/health` does not require authentication. All MCP routes require a valid Bearer token. A client whose setup command cannot send a header may put the key in the address instead, as the last path segment: `POST /mcp/<key>`.
+
+### Agent authorization
+
+- The token identifies the agent. Each request can use only that agent’s tools and items, with the same limits for local and remote connections.
+- macOS Access, Experimental features, tool permissions and **Ask** remain separate requirements. Sharing an item bypasses none of them.
+- Requests for unshared and missing items are refused without revealing which it was.
+- Narrowing or removing access applies to new requests and those waiting for approval. It cannot undo an action already running.
+- A tool cannot be given the path to an app’s private data files to get around these limits.
 
 ### Mail account credentials
 
@@ -384,7 +419,6 @@ Authorization: Bearer <key>
 
 Version 1 ships Bearer-only. Future versions may add:
 
-- multiple named, independently revocable API keys
 - mutual TLS
 - Unix domain socket transport with peer credentials
 - request signing (HMAC)
@@ -436,6 +470,7 @@ ABridge stores only:
 - operational state
 - local usage audit logs (metadata only)
 - the mail cache: one encrypted database per account
+- private group-selection records for Messages: group fingerprints and revisions only, never raw IDs, names, handles, or message content
 
 Apple data remains owned by Apple frameworks or, for providers without a public framework, the Apple app. Mail remains owned by each account's server.
 

@@ -1,4 +1,5 @@
-//! Read-only Notes store snapshots. Callers pass the database path.
+//! Read-only Notes store snapshots. Callers pass the database path, or a `Source` that also
+//! carries the folders an agent may read.
 
 use rusqlite::ErrorCode;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
@@ -11,14 +12,42 @@ use super::columns;
 use super::error::NotesError;
 use super::rows;
 
+mod scope;
+
+pub(crate) use scope::settings_folders;
+
+/// A store and the folders a caller may read: `None` is every folder, an empty list is none.
+#[derive(Clone, Copy)]
+pub(crate) struct Source<'a> {
+  pub(crate) path: &'a Path,
+  pub(crate) folders: Option<&'a [String]>,
+}
+
+impl<'a> Source<'a> {
+  pub(crate) fn all(path: &'a Path) -> Self {
+    Self { path, folders: None }
+  }
+
+  pub(crate) fn load(self) -> Result<Snapshot, NotesError> {
+    match self.folders {
+      None => load(self.path),
+      Some(folders) => scope::load(self.path, folders),
+    }
+  }
+}
+
 #[derive(Debug)]
 pub(crate) struct Snapshot {
+  /// Loaded for selected folders only, so a missing object may exist but be hidden.
+  pub restricted: bool,
   pub uuid: Option<String>,
   pub accounts: Vec<EntityRow>,
   pub folders: Vec<EntityRow>,
   pub notes: Vec<EntityRow>,
   pub attachments: Vec<EntityRow>,
   pub inline_attachments: Vec<EntityRow>,
+  /// Attachment or inline item key to its settled note. Empty unless `restricted`.
+  pub attachment_owners: HashMap<i64, i64>,
   pub media: Vec<EntityRow>,
   pub note_data: Vec<NoteDataRow>,
 }
@@ -45,42 +74,50 @@ pub(crate) struct NoteDataRow {
 }
 
 pub(crate) fn load(path: &Path) -> Result<Snapshot, NotesError> {
+  read_snapshot(path, |conn| {
+    let ids = entity_ids(conn)?;
+    Ok(Snapshot {
+      restricted: false,
+      uuid: store_uuid(conn)?,
+      accounts: load_entity(conn, ids.get("ICAccount").copied(), "ICAccount", &[])?,
+      folders: load_entity(conn, ids.get("ICFolder").copied(), "ICFolder", &["account", "parent"])?,
+      notes: load_entity(
+        conn,
+        ids.get("ICNote").copied(),
+        "ICNote",
+        &["account", "folder", "noteData"],
+      )?,
+      attachments: load_entity(
+        conn,
+        ids.get("ICAttachment").copied(),
+        "ICAttachment",
+        &["note", "media", "mergeableData", "parentAttachment"],
+      )?,
+      inline_attachments: load_entity(
+        conn,
+        ids.get("ICInlineAttachment").copied(),
+        "ICInlineAttachment",
+        &["note", "parentAttachment"],
+      )?,
+      attachment_owners: HashMap::new(),
+      media: load_entity(conn, ids.get("ICMedia").copied(), "ICMedia", &[])?,
+      note_data: load_note_data(conn)?,
+    })
+  })
+}
+
+/// One read transaction: under WAL every SELECT in `read` sees the same commit, so a note never
+/// points at a folder or body that Notes wrote between two queries.
+fn read_snapshot<T>(path: &Path, read: impl FnOnce(&Connection) -> Result<T, NotesError>) -> Result<T, NotesError> {
   #[cfg(test)]
   if take_load_fault() {
     return Err(NotesError::new("notes_error", "database is locked"));
   }
   let conn = open_read_only(path)?;
-  // One read transaction: under WAL every SELECT below sees the same commit, so a note never
-  // points at a folder or body that Notes wrote between two queries.
   let tx = conn.unchecked_transaction().map_err(rows::map_sql)?;
-  let ids = entity_ids(&tx)?;
-  let snapshot = Snapshot {
-    uuid: store_uuid(&tx)?,
-    accounts: load_entity(&tx, ids.get("ICAccount").copied(), "ICAccount", &[])?,
-    folders: load_entity(&tx, ids.get("ICFolder").copied(), "ICFolder", &["account", "parent"])?,
-    notes: load_entity(
-      &tx,
-      ids.get("ICNote").copied(),
-      "ICNote",
-      &["account", "folder", "noteData"],
-    )?,
-    attachments: load_entity(
-      &tx,
-      ids.get("ICAttachment").copied(),
-      "ICAttachment",
-      &["note", "media", "mergeableData", "parentAttachment"],
-    )?,
-    inline_attachments: load_entity(
-      &tx,
-      ids.get("ICInlineAttachment").copied(),
-      "ICInlineAttachment",
-      &["note", "parentAttachment"],
-    )?,
-    media: load_entity(&tx, ids.get("ICMedia").copied(), "ICMedia", &[])?,
-    note_data: load_note_data(&tx)?,
-  };
+  let value = read(&tx)?;
   tx.rollback().map_err(rows::map_sql)?;
-  Ok(snapshot)
+  Ok(value)
 }
 
 pub(crate) fn non_null<'a>(row: &'a EntityRow, attribute: &str) -> Option<&'a SqlValue> {
@@ -133,6 +170,15 @@ pub(crate) fn row_by_pk(rows: &[EntityRow], pk: i64) -> Option<&EntityRow> {
 
 pub(crate) fn row_by_identifier<'a>(rows: &'a [EntityRow], identifier: &str) -> Option<&'a EntityRow> {
   rows.iter().find(|row| text(row, "identifier") == Some(identifier))
+}
+
+/// The note an attachment or inline item belongs to. Under a folder selection a row without a note
+/// of its own, such as a gallery page, belongs to the note its group settled on.
+pub(crate) fn owner_note(snap: &Snapshot, row: &EntityRow) -> Option<i64> {
+  if !snap.restricted {
+    return foreign_key(row, "note");
+  }
+  snap.attachment_owners.get(&row.pk).copied()
 }
 
 fn open_read_only(path: &Path) -> Result<Connection, NotesError> {
@@ -259,19 +305,17 @@ fn load_note_data(conn: &Connection) -> Result<Vec<NoteDataRow>, NotesError> {
 }
 
 fn note_data_row(row: EntityRow) -> NoteDataRow {
+  let pk = row.pk;
   let encrypted = non_null(&row, "cryptoTag").is_some();
-  let data = if encrypted {
-    None
-  } else if let Some(SqlValue::Blob(blob)) = non_null(&row, "data") {
-    Some(blob.clone())
-  } else {
-    None
+  let mut values = row
+    .values
+    .into_iter()
+    .filter(|(column, _)| columns::is_attribute_column(column, "data"));
+  let data = match (values.next(), values.next()) {
+    (Some((_, SqlValue::Blob(blob))), None) if !encrypted => Some(blob),
+    _ => None,
   };
-  NoteDataRow {
-    pk: row.pk,
-    data,
-    encrypted,
-  }
+  NoteDataRow { pk, data, encrypted }
 }
 
 fn whole_i64(value: f64) -> Option<i64> {

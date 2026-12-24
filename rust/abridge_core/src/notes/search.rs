@@ -1,7 +1,8 @@
 //! In-memory search index for the Notes store.
 //!
 //! The index is rebuilt when `NoteStore.sqlite` or its `-wal` sibling changes size or mtime.
-//! Repeat searches reuse the decoded text.
+//! Repeat searches reuse the decoded text. A search limited to selected folders neither reads nor
+//! fills that shared index: it indexes its own filtered snapshot each time.
 
 use prost::Message;
 use serde_json::{Value, json};
@@ -18,7 +19,7 @@ use super::markdown;
 use super::proto_note::{AttributeRun, NoteDocument};
 use super::query;
 use super::shape;
-use super::store::{self, EntityRow, Snapshot, SqlValue};
+use super::store::{self, EntityRow, Snapshot, Source, SqlValue};
 use crate::fuzzy::{self, Field};
 
 const TITLE_WEIGHT: u32 = 8;
@@ -79,13 +80,40 @@ thread_local! {
   static BEFORE_PUBLISH: std::cell::Cell<Option<fn(&Path)>> = std::cell::Cell::new(None);
 }
 
-pub(crate) fn search_notes(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(crate) fn search_notes(source: Source<'_>, arguments: &Value) -> Result<Value, NotesError> {
   super::resolve::check_folder_choice(arguments, false)?;
+  let (limit, offset) = limit_offset(arguments)?;
+  ranked(source, arguments, offset, limit, Some)
+}
+
+/// The best `window` hits for the search across apps, which pages its own merged results. `window`
+/// is not held to the tool's `limit`. `project` reduces or drops each hit as it is shaped, so a deep
+/// window never holds every full hit.
+pub(crate) fn search_window(
+  path: &Path,
+  query: &str,
+  window: usize,
+  folders: Option<&[String]>,
+  project: fn(Value) -> Option<Value>,
+) -> Result<Value, NotesError> {
+  ranked(Source { path, folders }, &json!({ "query": query }), 0, window, project)
+}
+
+fn ranked(
+  source: Source<'_>,
+  arguments: &Value,
+  offset: usize,
+  limit: usize,
+  project: fn(Value) -> Option<Value>,
+) -> Result<Value, NotesError> {
   let query_text = query::required_identifier(arguments, "query")?;
   let modified_after = optional_bound(arguments, "modified_after")?;
   let modified_before = optional_bound(arguments, "modified_before")?;
-  let (limit, offset) = limit_offset(arguments)?;
-  let index = cached_index(path)?;
+  let path = source.path;
+  let index = match source.folders {
+    None => cached_index(path)?,
+    Some(_) => Arc::new(build_index(source)?),
+  };
   let folder_identifier = super::resolve::folder_identifier(&index.snap, arguments)?;
   let folder_pk = folder_pk(&index.snap, folder_identifier.as_deref());
   let selected: Vec<&NoteDoc> = index
@@ -100,7 +128,7 @@ pub(crate) fn search_notes(path: &Path, arguments: &Value) -> Result<Value, Note
   let hits = fuzzy::search(&docs, &query_text, offset, limit);
   let payload = hits
     .iter()
-    .map(|hit| hit_json(path, &index.snap, selected[hit.index], hit))
+    .filter_map(|hit| project(hit_json(path, &index.snap, selected[hit.index], hit)))
     .collect();
   Ok(Value::Array(payload))
 }
@@ -286,7 +314,7 @@ fn compact_attachments(path: &Path, snap: &Snapshot, note: &EntityRow) -> Vec<Va
     else {
       continue;
     };
-    if store::foreign_key(row, "note") != Some(note.pk) {
+    if store::owner_note(snap, row) != Some(note.pk) {
       continue;
     }
     if store::text(row, "typeUTI") == Some("com.apple.notes.table") && markdown::table_markdown(row).is_some() {
@@ -498,6 +526,12 @@ fn modification_unix(note: &EntityRow) -> Option<f64> {
   Some(seconds + CORE_DATA_EPOCH_OFFSET)
 }
 
+fn build_index(source: Source<'_>) -> Result<Index, NotesError> {
+  let snap = source.load()?;
+  let notes = index_notes(source.path, &snap);
+  Ok(Index { snap, notes })
+}
+
 fn cached_index(path: &Path) -> Result<Arc<Index>, NotesError> {
   let generation = NEXT_GENERATION.fetch_add(1, Ordering::SeqCst);
   let before = store_stamp(path);
@@ -509,12 +543,10 @@ fn cached_index(path: &Path) -> Result<Arc<Index>, NotesError> {
       return Ok(Arc::clone(&entry.index));
     }
   }
-  let snap = store::load(path)?;
-  let notes = index_notes(path, &snap);
+  let index = Arc::new(build_index(Source::all(path))?);
   #[cfg(test)]
   run_index_hook(path);
   let after = store_stamp(path);
-  let index = Arc::new(Index { snap, notes });
   // Publish only when the store did not move while this index was built, and never let an
   // older builder replace an entry a newer builder already published.
   if let Some(stamp) = before.filter(|stamp| after.as_ref() == Some(stamp)) {
@@ -682,7 +714,7 @@ fn replacement_names(snap: &Snapshot, note_pk: i64) -> HashMap<String, String> {
   for row in snap
     .attachments
     .iter()
-    .filter(|row| store::foreign_key(row, "note") == Some(note_pk))
+    .filter(|row| store::owner_note(snap, row) == Some(note_pk))
   {
     let Some(identifier) = store::text(row, "identifier") else {
       continue;
@@ -695,7 +727,7 @@ fn replacement_names(snap: &Snapshot, note_pk: i64) -> HashMap<String, String> {
   for row in snap
     .inline_attachments
     .iter()
-    .filter(|row| store::foreign_key(row, "note") == Some(note_pk))
+    .filter(|row| store::owner_note(snap, row) == Some(note_pk))
   {
     let Some(identifier) = store::text(row, "identifier") else {
       continue;
@@ -719,7 +751,7 @@ fn body_text(snap: &Snapshot, note: &EntityRow, names: &HashMap<String, String>)
   for row in snap
     .inline_attachments
     .iter()
-    .filter(|row| store::foreign_key(row, "note") == Some(note.pk))
+    .filter(|row| store::owner_note(snap, row) == Some(note.pk))
   {
     let Some(alt) = store::text(row, "altText").filter(|text| !text.is_empty()) else {
       continue;
@@ -812,7 +844,7 @@ fn append_table_rows(snap: &Snapshot, note: &EntityRow, text: &mut String) {
     .attachments
     .iter()
     .filter(|row| {
-      store::foreign_key(row, "note") == Some(note.pk)
+      store::owner_note(snap, row) == Some(note.pk)
         && store::text(row, "typeUTI") == Some("com.apple.notes.table")
         && store::text(row, "identifier").is_some_and(|identifier| referenced.contains(identifier))
     })
@@ -865,10 +897,18 @@ fn media_filename<'a>(snap: &'a Snapshot, row: &EntityRow) -> Option<&'a str> {
 
 fn attachment_text(path: &Path, snap: &Snapshot, row: &EntityRow) -> String {
   let mut lines = Vec::new();
-  for attribute in ["title", "summary", "ocrSummary", "handwritingSummary", "urlString"] {
-    if let Some(text) = store::text(row, attribute).filter(|text| !text.is_empty()) {
-      lines.push(text.to_string());
-    }
+  for text in [
+    store::text(row, "title"),
+    store::text(row, "summary"),
+    store::text(row, "ocrSummary"),
+    store::text(row, "handwritingSummary"),
+    markdown::visible_link(snap, store::text(row, "urlString")),
+  ]
+  .into_iter()
+  .flatten()
+  .filter(|text| !text.is_empty())
+  {
+    lines.push(text.to_string());
   }
   if let Some(media) = store::foreign_key(row, "media").and_then(|pk| store::row_by_pk(&snap.media, pk))
     && let Some(filename) = store::text(media, "filename").filter(|text| !text.is_empty())

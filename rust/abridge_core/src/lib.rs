@@ -31,7 +31,8 @@ mod usage_audit;
 
 pub use approval::ActionApproval;
 pub use config::{
-  BotAccess, BotApprovals, ProviderConfig, ProviderRequest, ProviderResponse, ServerConfig, validate_config,
+  AgentResourceChoice, BotAccess, BotApprovals, ProviderConfig, ProviderRequest, ProviderResponse, ServerConfig,
+  validate_config,
 };
 pub use diagnostics::{ProviderStatus, ServerStatus};
 pub use error::CoreError;
@@ -78,6 +79,38 @@ pub fn stop_server(handle: Arc<ServerHandle>) -> Result<(), CoreError> {
 #[uniffi::export]
 pub fn server_status(handle: Arc<ServerHandle>) -> ServerStatus {
   handle.status()
+}
+
+/// For Settings on the server Mac only. No MCP tool returns this unscoped list.
+#[uniffi::export]
+pub fn list_message_chats_for_settings() -> Result<Vec<AgentResourceChoice>, CoreError> {
+  messages::settings_chats(&messages::default_store_path())
+    .map_err(|error| settings_error("Messages chats", error.code))
+}
+
+/// Shared by the local card picker and exact lookup inside selected cards. Dialing
+/// prefixes, extensions, pauses and waits are significant; decorative spacing is not.
+#[uniffi::export]
+pub fn contact_handle_key(handle: String) -> String {
+  let mut key = handle.to_lowercase();
+  if !key.contains('@') {
+    key.retain(|c| !c.is_whitespace() && !matches!(c, '(' | ')' | '-' | '.'));
+  }
+  key
+}
+
+/// For Settings on the server Mac only. No MCP tool returns this unscoped list.
+#[uniffi::export]
+pub fn list_note_folders_for_settings() -> Result<Vec<AgentResourceChoice>, CoreError> {
+  notes::settings_folders(&notes::default_store_path()).map_err(|error| settings_error("Notes folders", error.code))
+}
+
+/// The provider's own message can carry store details, so only its stable code is logged.
+fn settings_error(what: &str, code: &'static str) -> CoreError {
+  tracing::warn!(code, "listing {what} for Settings failed");
+  CoreError::ResourceListFailed {
+    message: format!("ABridge could not read your {what}. Check folder access in macOS Access, then try again."),
+  }
 }
 
 #[cfg(any(test, feature = "test-sync"))]

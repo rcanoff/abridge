@@ -2,7 +2,7 @@
 
 use rusqlite::types::ValueRef;
 use rusqlite::{Connection, Row, params};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::columns;
 use super::error::NotesError;
@@ -29,6 +29,31 @@ pub(super) fn read_rows(
     out.push(read_row(row, &columns)?);
   }
   Ok(out)
+}
+
+/// Keys of one entity's rows that have any value for `attribute`. The value stays in SQLite.
+pub(super) fn keys_having(
+  conn: &Connection,
+  table: &str,
+  ent: i64,
+  attribute: &str,
+) -> Result<HashSet<i64>, NotesError> {
+  let present = selected_columns(conn, table, &[attribute])?
+    .iter()
+    .skip(1) // Z_PK
+    .map(|column| quote_ident(column).map(|column| format!("{column} IS NOT NULL")))
+    .collect::<Result<Vec<_>, _>>()?;
+  if present.is_empty() {
+    return Ok(HashSet::new());
+  }
+  let table = quote_ident(table)?;
+  let present = present.join(" OR ");
+  let sql = format!("SELECT Z_PK FROM {table} WHERE Z_ENT = ?1 AND ({present})");
+  let mut stmt = conn.prepare(&sql).map_err(map_sql)?;
+  let keys = stmt
+    .query_map(params![ent], |row| row.get::<_, i64>(0))
+    .map_err(map_sql)?;
+  keys.collect::<Result<HashSet<_>, _>>().map_err(map_sql)
 }
 
 fn selected_columns(conn: &Connection, table: &str, names: &[&str]) -> Result<Vec<String>, NotesError> {

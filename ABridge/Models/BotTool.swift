@@ -46,8 +46,8 @@ extension ProviderPermissionKind {
                         capabilityID: entry.capabilityId,
                         title: labels[entry.name]?.title ?? fallback,
                         isReadOnly: capability.isReadOnly && entry.name != "mail_export_messages",
-                        requiresAllResources: entry.name == "eventkit_reminders_create_list"
-                            || entry.name == "eventkit_calendars_create_calendar"
+                        requiresAllResources: allResourceTools.contains(entry.name)
+                            || (entry.name.hasPrefix("contacts_") && !selectedContactTools.contains(entry.name))
                     ))
                 }
             }
@@ -55,6 +55,18 @@ extension ProviderPermissionKind {
             return tools
         }
     }()
+
+    /// These act outside any selection. Notes itself chooses where a deleted note goes.
+    private static let allResourceTools: Set<String> = [
+        "eventkit_reminders_create_list", "eventkit_calendars_create_calendar",
+        "notes_create_folder", "notes_delete_folder", "notes_delete_note",
+    ]
+
+    /// Every other Contacts tool, including a future one, requires all contacts.
+    private static let selectedContactTools: Set<String> = [
+        "contacts_list_contacts", "contacts_search_contacts", "contacts_get_contact",
+        "contacts_update_contact", "contacts_delete_contact",
+    ]
 
     /// Presentation order only. Rust determines which tools exist and which capability each needs.
     private static let botLabels: [(id: String, title: String)] = [

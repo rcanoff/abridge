@@ -68,4 +68,12 @@ enum ProviderPermissionKind: String, CaseIterable, Identifiable {
         case .contacts, .notes, .messages, .mapkit, .corelocation, .vision, .mail: nil
         }
     }
+
+    /// Apps whose chats, folders or cards each agent selects for itself.
+    var hasAgentSelection: Bool {
+        switch self {
+        case .messages, .notes, .contacts: true
+        case .reminders, .calendarsAndEvents, .mail, .mapkit, .corelocation, .vision: false
+        }
+    }
 }

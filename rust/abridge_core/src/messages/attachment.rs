@@ -8,13 +8,13 @@
 //! - `original`: the file exported 0600 into the private export directory, returned as resource content up to the
 //!   resource cap.
 //!
-//! Only regular files inside `<home>/Library/Messages` are read; a path elsewhere, or a file Messages has not
-//! downloaded, is `attachment_file_unavailable`.
+//! Only regular files inside `<home>/Library/Messages/Attachments` are read. A path elsewhere, a symlink, a file with
+//! a second hard link, or a file Messages has not downloaded is `attachment_file_unavailable`.
 
 use rusqlite::{OptionalExtension, params};
 use serde_json::{Map, Value};
 use std::io::Read;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use super::Context;
 use super::args;
@@ -57,7 +57,7 @@ impl Source {
     if self.size > cap {
       return Err(too_large().into());
     }
-    let mut file = crate::private_dir::open_regular(&self.path).map_err(|_| file_unavailable())?;
+    let mut file = crate::private_dir::open_attachment(&self.path).map_err(|_| file_unavailable())?;
     let mut bytes = Vec::with_capacity(usize::try_from(self.size).unwrap_or(0));
     file
       .by_ref()
@@ -158,7 +158,7 @@ pub(crate) fn get_attachment(path: &Path, arguments: &Value, ctx: &Context<'_>) 
   let page = requested_page(arguments, delivery)?;
   let choice = vision::text_source(arguments, delivery == Delivery::Markdown, page.is_some())?;
   let window = content_window(arguments)?;
-  let source = locate(path, identifier)?;
+  let source = locate(path, identifier, ctx.chat_ids)?;
   match delivery {
     Delivery::Markdown => {
       let vision = Vision {
@@ -225,8 +225,8 @@ fn content_window(arguments: &Value) -> Result<(usize, usize), MessagesError> {
   ))
 }
 
-fn locate(store_path: &Path, identifier: &str) -> Result<Source, MessagesError> {
-  let row = store::with_snapshot(store_path, |conn| {
+fn locate(store_path: &Path, identifier: &str, chat_ids: Option<&[String]>) -> Result<Source, MessagesError> {
+  let row = store::with_scoped_snapshot(store_path, chat_ids, |conn| {
     Ok(
       conn
         .query_row(
@@ -282,22 +282,26 @@ fn locate(store_path: &Path, identifier: &str) -> Result<Source, MessagesError> 
   })
 }
 
-/// `~/…` against the store's home; the file must be a regular file inside `<home>/Library/Messages`.
+/// `~/…` against the store's home; the file must be a regular file inside `<home>/Library/Messages/Attachments`, with
+/// no symlink below `Messages` and no second hard link, so a recorded path cannot read another file.
 pub(crate) fn resolve_file(store_path: &Path, filename: &str) -> Result<PathBuf, MessagesError> {
   let home = store::home_of(store_path).ok_or_else(file_unavailable)?;
   let raw = match filename.strip_prefix("~/") {
     Some(rest) => home.join(rest),
     None => PathBuf::from(filename),
   };
-  let root = home
-    .join("Library/Messages")
-    .canonicalize()
+  let messages = home.join("Library/Messages");
+  let root = messages.canonicalize().map_err(|_| file_unavailable())?;
+  let relative = raw
+    .strip_prefix(&messages)
+    .or_else(|_| raw.strip_prefix(&root))
     .map_err(|_| file_unavailable())?;
-  let resolved = raw.canonicalize().map_err(|_| file_unavailable())?;
-  if !resolved.starts_with(&root) || !resolved.is_file() {
+  if !relative.starts_with("Attachments") || !relative.components().all(|part| matches!(part, Component::Normal(_))) {
     return Err(file_unavailable());
   }
-  Ok(resolved)
+  let expected = root.join(relative);
+  crate::private_dir::attachment_metadata(&expected).map_err(|_| file_unavailable())?;
+  Ok(expected)
 }
 
 fn file_unavailable() -> MessagesError {
@@ -565,6 +569,7 @@ fn raw_file(source: &Source) -> Result<OutputFile, MessagesError> {
 fn original(source: &Source) -> Result<ToolOutput, MessagesError> {
   let exported = export::export_file_in(
     &export::export_root(),
+    export::FileOrigin::Messages,
     &source.identifier,
     &source.export_name(),
     &source.path,

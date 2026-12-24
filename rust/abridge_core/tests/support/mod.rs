@@ -18,6 +18,9 @@ pub fn bots(token: &str) -> Vec<abridge_core::BotAccess> {
     mail_account_tools: Default::default(),
     can_send_message_files: true,
     approvals: None,
+    chat_ids: None,
+    note_folder_ids: None,
+    contact_ids: None,
   }]
 }
 

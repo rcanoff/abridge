@@ -11,6 +11,33 @@ struct LiveAccessTests {
                                  reminderListIds: nil, calendarIds: ["home"], mailAccountTools: [:])
 
     @Test
+    func changingSelectedCardsKeepsTheOtherLocalAgentsApprovalValid() async {
+        let server = ServerStore(serverService: service)
+        var editor = BotAccess(botId: "editor", bearerToken: "first", toolNames: ["contacts_update_contact"],
+                               reminderListIds: nil, calendarIds: nil, mailAccountTools: [:],
+                               approvals: BotApprovals(toolNames: ["contacts_update_contact"], mailAccountTools: [:]),
+                               contactIds: ["a"])
+        var sibling = editor
+        sibling.botId = "sibling"
+        sibling.bearerToken = "second"
+        await server.startServer(port: 3020, bots: [editor, sibling])
+        let previous = editor
+        editor.contactIds = ["b"]
+        let entered = await service.holdAccessUpdate()
+        let change = Task { await server.startServer(port: 3020, bots: [editor, sibling]) }
+        for await _ in entered { break }
+        #expect(!server.isServing(previous, accounts: [], remote: nil))
+        #expect(!server.isServing(editor, accounts: [], remote: nil))
+        #expect(server.isServing(sibling, accounts: [], remote: nil))
+        await service.resumeAccessUpdate()
+        await change.value
+        #expect(server.isServing(editor, accounts: [], remote: nil))
+        #expect(server.isServing(sibling, accounts: [], remote: nil))
+        #expect(await service.activeBots == [editor, sibling])
+        #expect(await service.stopCallCount == 0)
+    }
+
+    @Test
     func anUnrelatedAccessChangeKeepsTheListenerAndInvitationGeneration() async {
         let server = ServerStore(serverService: service)
         let host = RemoteHost(secret: Data(repeating: 3, count: 64), regionId: 7)

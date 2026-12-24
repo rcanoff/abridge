@@ -74,20 +74,32 @@ extension NativeActionReview {
     }
 
     func inspect(contacts: [CNContact], in store: any ContactsStoreing) throws {
-        var imageDigests = [[String: String]]()
+        var digests = [[String: String]]()
         let records = try contacts.map { contact -> [String: Any] in
-            let record = ContactsSerialization.contactJSONObject(from: contact)
             let containers = store.containerIdentifiers(forContact: contact.identifier).sorted()
             guard !containers.isEmpty
             else { throw ContactsProviderError.invalidArguments("Contact account unavailable") }
-            // Only the local projection is redacted. Keep comparison-only data out of the preview.
-            let visible = record.filter { $0.key != "image_data" && $0.key != "thumbnail_image_data" }
-            let images = ["photo": contact.imageData, "thumbnail": contact.thumbnailImageData]
-            imageDigests
-                .append(images.compactMapValues { $0.map { Data(SHA256.hash(data: $0)).base64EncodedString() } })
-            return ["contact": visible, "containers": containers]
+            digests.append(imageDigests(of: contact))
+            return ["contact": visibleFields(of: contact), "containers": containers]
         }
-        try inspect(["contacts": records], imageDigests: imageDigests)
+        try inspect(["contacts": records], imageDigests: digests)
+    }
+
+    /// A raw card of an agent limited to selected contacts: no account lookup and no relations.
+    func inspect(card: CNContact) throws {
+        try inspect(["contacts": [["contact": visibleFields(of: card, includingRelations: false)]]],
+                    imageDigests: [imageDigests(of: card)])
+    }
+
+    /// Only the local projection is redacted. Keep comparison-only data out of the preview.
+    private func visibleFields(of contact: CNContact, includingRelations: Bool = true) -> [String: Any] {
+        ContactsSerialization.contactJSONObject(from: contact, includingRelations: includingRelations)
+            .filter { $0.key != "image_data" && $0.key != "thumbnail_image_data" }
+    }
+
+    private func imageDigests(of contact: CNContact) -> [String: String] {
+        ["photo": contact.imageData, "thumbnail": contact.thumbnailImageData]
+            .compactMapValues { $0.map { Data(SHA256.hash(data: $0)).base64EncodedString() } }
     }
 
     func inspect(reminder: EKReminder, destination: EKCalendar? = nil) throws {

@@ -23,7 +23,7 @@ sha2 = "0.11.1"
 axum = "0.8"
 http = "1"
 jiff = "0.2"
-rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher"] }
+rusqlite = { version = "0.40.2", default-features = false, features = ["bundled-sqlcipher", "hooks"] }
 flate2 = { version = "1.1.10", default-features = false, features = ["rust_backend"] }
 prost = { version = "0.14.4", features = ["derive"] }
 base64 = "0.23.1"

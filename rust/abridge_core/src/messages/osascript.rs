@@ -20,6 +20,8 @@ pub(crate) enum ScriptOutcome {
   NotStarted { number: i64, no_account: bool },
   /// A send was handed to Messages and then the script failed; `sent` were accepted before.
   DispatchFailed { number: i64, sent: u64 },
+  /// The scripting API returned a different set of people, not a lookup or service error.
+  ParticipantsChanged { started: bool, sent: u64 },
   /// osascript was killed at the deadline; a send may or may not have happened (often a pending consent prompt).
   TimedOut,
 }
@@ -54,7 +56,7 @@ pub(crate) fn run(request: &Value) -> Result<ScriptOutcome, MessagesError> {
 /// Only classify errors from `run` here, before confirmation can report a failed delivery.
 pub(super) fn refused_before_dispatch(outcome: &Result<ScriptOutcome, MessagesError>) -> bool {
   match outcome {
-    Ok(ScriptOutcome::NotStarted { .. }) => true,
+    Ok(ScriptOutcome::NotStarted { .. } | ScriptOutcome::ParticipantsChanged { started: false, .. }) => true,
     Err(error) => {
       matches!(error.code, "send_failed" | "automation_denied")
         || error.code == crate::approval::Refusal::Changed.code()
@@ -71,6 +73,12 @@ pub(crate) fn parse_outcome(stdout: &str) -> Result<ScriptOutcome, MessagesError
   }
   let number = value.get("number").and_then(Value::as_i64).unwrap_or(0);
   match value.get("phase").and_then(Value::as_str) {
+    Some(phase @ ("not_started" | "dispatch_started")) if value["reason"] == "participants_changed" => {
+      Ok(ScriptOutcome::ParticipantsChanged {
+        started: phase == "dispatch_started",
+        sent,
+      })
+    }
     Some("not_started") if value["reason"] == "target_changed" => Err(crate::approval::Refusal::Changed.into()),
     Some("not_started") => Ok(ScriptOutcome::NotStarted {
       number,

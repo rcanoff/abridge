@@ -89,10 +89,9 @@ final class ServerStore {
             return
         }
         if !forceRestart, let current = desired, hasHandle, !isStarting, runState == .running,
-           current.port == launch.port, current.accounts == launch.accounts,
-           current.remote != nil || launch.remote != nil
+           current.port == launch.port, current.accounts == launch.accounts
         {
-            if launch.remote == nil {
+            if current.remote != nil, launch.remote == nil {
                 generation += 1
                 tunnels?.stopAll()
             }

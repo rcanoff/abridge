@@ -10,7 +10,7 @@ use super::osascript;
 use super::query;
 use super::script::FOLDER_NOT_EMPTY;
 use super::shape;
-use super::store::{self, EntityRow, Snapshot};
+use super::store::{self, EntityRow, Snapshot, Source};
 use super::write::{created_pk, is_trash_folder, uri_for};
 
 pub(super) fn create_folder(
@@ -20,7 +20,7 @@ pub(super) fn create_folder(
 ) -> Result<Value, NotesError> {
   let name = query::required_identifier(arguments, "name")?;
   super::resolve::check_create_parent(arguments)?;
-  let (_write, snap, execution) = super::approval::snapshot(path, "create_folder", arguments, review)?;
+  let (_write, snap, execution) = super::approval::snapshot(Source::all(path), "create_folder", arguments, review)?;
   let (parent_key, parent_entity, parent_identifier, missing) = match super::resolve::create_parent(&snap, arguments)? {
     super::resolve::FolderParent::Account(account) => ("account_id", "ICAccount", account, "account not found"),
     super::resolve::FolderParent::Folder(folder) => ("parent_id", "ICFolder", folder, "folder not found"),
@@ -39,7 +39,7 @@ pub(super) fn create_folder(
   let unconfirmed = confirm::outcome_unknown(
     "Notes created the folder but has not saved it yet; list folders again shortly instead of creating it again.",
   );
-  let confirmed = confirm::created(path, "ICFolder", created_pk(&response)?, &unconfirmed)?;
+  let confirmed = confirm::created(Source::all(path), "ICFolder", created_pk(&response)?, &unconfirmed)?;
   let Some(identifier) = confirmed
     .get("identifier")
     .and_then(Value::as_str)
@@ -97,7 +97,7 @@ pub(super) fn delete_folder(
   review: Option<crate::approval::Review<'_>>,
 ) -> Result<Value, NotesError> {
   super::resolve::check_folder_choice(arguments, true)?;
-  let (_write, snap, execution) = super::approval::snapshot(path, "delete_folder", arguments, review)?;
+  let (_write, snap, execution) = super::approval::snapshot(Source::all(path), "delete_folder", arguments, review)?;
   let identifier = super::resolve::required_folder(&snap, arguments)?;
   let Some(folder) = store::row_by_identifier(&snap.folders, &identifier) else {
     return Err(NotesError::new("not_found", "folder not found"));

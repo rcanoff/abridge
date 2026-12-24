@@ -32,7 +32,7 @@ use super::error::NotesError;
 use super::markdown;
 use super::query;
 use super::shape;
-use super::store::{self, EntityRow, Snapshot};
+use super::store::{self, EntityRow, Snapshot, Source};
 use crate::attachment::export::{self, component};
 use crate::attachment::extract::{self, EXTRACTION_HEADER, EXTRACTION_MAX_BYTES};
 use crate::attachment::paging::{DEFAULT_CONTENT_CHARS, MAX_CONTENT_CHARS, page_text};
@@ -89,7 +89,7 @@ enum Delivery {
 }
 
 pub(crate) fn get_attachment(
-  path: &Path,
+  source: Source<'_>,
   arguments: &Value,
   provider: Option<&dyn ProviderBridge>,
   vision_enabled: bool,
@@ -99,7 +99,8 @@ pub(crate) fn get_attachment(
   let window = content_page(arguments)?;
   let page = requested_page(arguments, &delivery)?;
   let choice = requested_text_source(arguments, &delivery, page.is_some())?;
-  let snap = store::load(path)?;
+  let path = source.path;
+  let snap = source.load()?;
   let Some(row) = store::row_by_identifier(&snap.attachments, &identifier) else {
     return Err(NotesError::new("not_found", "attachment not found"));
   };
@@ -327,7 +328,7 @@ fn file_markdown(path: &Path, row: &EntityRow, ctx: Option<&VisionCtx<'_>>) -> R
   if is_visual(uti, None) {
     return visual_view(row, Some(path), true, ctx);
   }
-  let mut file = match crate::private_dir::open_regular(path) {
+  let mut file = match crate::private_dir::open_attachment(path) {
     Ok(file) => file,
     Err(err) if err.kind() == ErrorKind::InvalidInput => return unsupported_view(row, page),
     Err(err) if err.kind() == ErrorKind::NotFound => return Err(unavailable()),
@@ -694,7 +695,7 @@ fn pdf_page_output(
 /// The PDF's bytes for page splitting, or `None` past the extraction limit. Only page 1 can be
 /// rendered without reading the file (by `sips`), so a later page of a too-large PDF is refused.
 fn read_pdf(file_path: &Path, page: u32) -> Result<Option<Vec<u8>>, NotesError> {
-  let file = crate::private_dir::open_regular(file_path).map_err(|_| unavailable())?;
+  let file = crate::private_dir::open_attachment(file_path).map_err(|_| unavailable())?;
   let len = file.metadata().map_err(|_| unavailable())?.len();
   if len > EXTRACTION_MAX_BYTES {
     if page == 1 {
@@ -843,7 +844,7 @@ fn payload_output(path: &Path, snap: &Snapshot, row: &EntityRow, delivered: Payl
   ToolOutput { payload, file }
 }
 
-/// Copies `source` to `$TMPDIR/abridge-attachments/<identifier>/<file name>` (directory 0700, file
+/// Copies `source` to `$TMPDIR/abridge-attachments/notes-<identifier>/<file name>` (directory 0700, file
 /// 0600) and deletes export entries older than 24 hours. The root is rejected when it is a symlink
 /// or not a directory. Cleanup and the copy do not follow links. The copy has no size cap.
 fn export_original(identifier: &str, source: &Path) -> Result<PathBuf, NotesError> {
@@ -856,7 +857,7 @@ fn export_original_in(root: &Path, identifier: &str, source: &Path) -> Result<Pa
     .and_then(|name| name.to_str())
     .and_then(component)
     .ok_or_else(export_failed)?;
-  export::export_file_in(root, identifier, name, source).map_err(|_| export_failed())
+  export::export_file_in(root, export::FileOrigin::Notes, identifier, name, source).map_err(|_| export_failed())
 }
 
 fn export_failed() -> NotesError {
@@ -907,14 +908,16 @@ fn unreadable(code: &str) -> NotesError {
 /// Byte length of the attachment file on disk, when Notes has downloaded it.
 pub(super) fn on_disk_len(store_path: &Path, snap: &Snapshot, row: &EntityRow) -> Option<u64> {
   let path = locate(store_path, snap, row).ok()?;
-  std::fs::metadata(path).ok().map(|metadata| metadata.len())
+  crate::private_dir::attachment_metadata(&path)
+    .ok()
+    .map(|metadata| metadata.len())
 }
 
 pub(super) fn locate(store_path: &Path, snap: &Snapshot, row: &EntityRow) -> Result<PathBuf, NotesError> {
   let account = account_dir(store_path, snap, row).ok_or_else(unavailable)?;
   if let Some(media) = store::foreign_key(row, "media").and_then(|pk| store::row_by_pk(&snap.media, pk)) {
     return media_path(&account, media)
-      .filter(|path| path.is_file())
+      .filter(|path| is_own_file(path))
       .ok_or_else(unavailable);
   }
   let identifier = store::text(row, "identifier")
@@ -927,13 +930,17 @@ pub(super) fn locate(store_path: &Path, snap: &Snapshot, row: &EntityRow) -> Res
       .join(identifier)
       .join(generation)
       .join("FallbackPDF.pdf");
-    return if pdf.is_file() { Ok(pdf) } else { Err(unavailable()) };
+    return if is_own_file(&pdf) { Ok(pdf) } else { Err(unavailable()) };
   }
   ["jpg", "png"]
     .iter()
     .map(|extension| account.join("FallbackImages").join(format!("{identifier}.{extension}")))
-    .find(|path| path.is_file())
+    .find(|path| is_own_file(path))
     .ok_or_else(|| NotesError::new("attachment_has_no_file", NO_FILE))
+}
+
+fn is_own_file(path: &Path) -> bool {
+  crate::private_dir::attachment_metadata(path).is_ok()
 }
 
 fn media_path(account: &Path, media: &EntityRow) -> Option<PathBuf> {
@@ -948,10 +955,11 @@ fn media_path(account: &Path, media: &EntityRow) -> Option<PathBuf> {
 }
 
 fn account_dir(store_path: &Path, snap: &Snapshot, attachment: &EntityRow) -> Option<PathBuf> {
-  let note = store::row_by_pk(&snap.notes, store::foreign_key(attachment, "note")?)?;
+  let note = store::row_by_pk(&snap.notes, store::owner_note(snap, attachment)?)?;
   let account = store::row_by_pk(&snap.accounts, store::foreign_key(note, "account")?)?;
   let identifier = component(store::text(account, "identifier")?)?;
-  Some(store_path.parent()?.join("Accounts").join(identifier))
+  let store_dir = store_path.parent()?.canonicalize().ok()?;
+  Some(store_dir.join("Accounts").join(identifier))
 }
 
 fn no_file() -> NotesError {
@@ -966,7 +974,7 @@ fn unavailable() -> NotesError {
 }
 
 fn read_bounded(path: &Path) -> Result<Vec<u8>, NotesError> {
-  let file = crate::private_dir::open_regular(path).map_err(|_| unavailable())?;
+  let file = crate::private_dir::open_attachment(path).map_err(|_| unavailable())?;
   let len = file.metadata().map_err(|_| unavailable())?.len();
   if len > rendition::MAX_RESOURCE_BYTES {
     return Err(too_large());
@@ -1345,7 +1353,7 @@ fn path_is_document(path: &Path) -> bool {
 /// `None` when the scan ran out of time.
 fn pdf_has_text_layer(path: &Path) -> Option<bool> {
   let started = Instant::now();
-  let mut file = crate::private_dir::open_regular(path).ok()?;
+  let mut file = crate::private_dir::open_attachment(path).ok()?;
   let mut overlap = Vec::new();
   let mut chunk = [0u8; 64 * 1024];
   loop {
@@ -1379,7 +1387,7 @@ fn pdf_page_count_of_file(path: &Path, len: u64) -> Option<u32> {
 
 /// Largest `/Count` on a `/Type /Pages` dictionary, reading the file once.
 fn scan_page_tree_count(path: &Path) -> Option<u32> {
-  let mut file = crate::private_dir::open_regular(path).ok()?;
+  let mut file = crate::private_dir::open_attachment(path).ok()?;
   let mut overlap = Vec::new();
   let mut chunk = vec![0u8; PAGE_TREE_CHUNK];
   let mut best: Option<u32> = None;
@@ -1568,6 +1576,7 @@ mod tests {
   fn mime_type_follows_magic_bytes_when_the_extension_lies() {
     let dir = std::env::temp_dir().join(format!("abridge-mime-{}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("mime dir");
+    let dir = dir.canonicalize().expect("mime path");
     let check = |name: &str, bytes: &[u8], mime: &str| {
       let path = dir.join(name);
       std::fs::write(&path, bytes).unwrap_or_else(|_| panic!("write {name}"));
@@ -1636,7 +1645,7 @@ mod tests {
     let mode_before = mode(&outside);
     let root = tmp.join("root");
     std::fs::create_dir(&root).unwrap();
-    std::os::unix::fs::symlink(&outside, root.join("link")).unwrap();
+    std::os::unix::fs::symlink(&outside, root.join("notes-link")).unwrap();
     let old = root.join("old");
     std::fs::create_dir(&old).unwrap();
     std::os::unix::fs::symlink(&secret, old.join("inner")).unwrap();
@@ -1662,7 +1671,7 @@ mod tests {
     let secret = outside.join("secret");
     std::fs::write(&secret, b"keep").unwrap();
     let root = tmp.join("root");
-    let att = root.join("att");
+    let att = root.join("notes-att");
     std::fs::create_dir_all(&att).unwrap();
     std::os::unix::fs::symlink(&secret, att.join("photo.jpg")).unwrap();
     let source = tmp.join("photo.jpg");
@@ -1732,7 +1741,7 @@ mod tests {
         .as_nanos()
     ));
     std::fs::create_dir_all(&path).unwrap();
-    path
+    path.canonicalize().unwrap()
   }
 
   fn set_old(path: &Path) {
@@ -1776,8 +1785,10 @@ mod tests {
         &[("typeUTI", uti), ("identifier", "att")],
       )],
       inline_attachments: vec![],
+      attachment_owners: HashMap::new(),
       media: vec![row(3, &[], &[("identifier", "media-1"), ("filename", file_name)])],
       note_data: vec![],
+      restricted: false,
     };
     super::indexed_document_text(
       store_parent.join("NoteStore.sqlite").as_path(),

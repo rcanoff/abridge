@@ -89,7 +89,7 @@ struct DotConnection: View {
     }
 
     private var apps: [String] {
-        context.visibleApps.filter { bot.grant(for: $0).enabled }.map(\.title)
+        context.visibleApps.filter { context.isEnabled($0, for: bot) }.map(\.title)
     }
 
     var body: some View {

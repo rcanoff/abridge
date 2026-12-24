@@ -12,6 +12,7 @@ fn mock_provider_records_request() {
     payload_json: "{}".into(),
     reminder_list_ids: None,
     calendar_ids: None,
+    contact_ids: None,
   });
 
   assert!(response.ok);

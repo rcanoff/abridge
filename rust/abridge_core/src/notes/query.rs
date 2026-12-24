@@ -1,17 +1,16 @@
 //! Store-backed note and folder reads.
 
 use serde_json::Value;
-use std::path::Path;
 
 use super::error::NotesError;
 use super::project;
 use super::shape;
-use super::store::{self, EntityRow, Snapshot};
+use super::store::{self, EntityRow, Snapshot, Source};
 use super::write::TRASH_FOLDER_TYPE;
 
-pub(crate) fn list_folders(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(crate) fn list_folders(source: Source<'_>, arguments: &Value) -> Result<Value, NotesError> {
   let account_identifier = optional_identifier(arguments, "account_identifier")?;
-  let snap = store::load(path)?;
+  let snap = source.load()?;
   let account_pk = if let Some(identifier) = account_identifier.as_deref() {
     match store::row_by_identifier(&snap.accounts, identifier) {
       Some(account) => Some(account.pk),
@@ -34,10 +33,10 @@ pub(crate) fn list_folders(path: &Path, arguments: &Value) -> Result<Value, Note
 
 /// Pinned notes first, then the most recently modified. Without a folder, Recently Deleted and
 /// notes Notes has not downloaded from iCloud yet are left out, as in Notes' own note list.
-pub(crate) fn list_notes(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(crate) fn list_notes(source: Source<'_>, arguments: &Value) -> Result<Value, NotesError> {
   super::resolve::check_folder_choice(arguments, false)?;
   let (limit, offset) = limit_offset(arguments)?;
-  let snap = store::load(path)?;
+  let snap = source.load()?;
   let folder_identifier = super::resolve::folder_identifier(&snap, arguments)?;
   let mut notes: Vec<&EntityRow> = folder_notes(&snap, folder_identifier.as_deref())
     .filter(|note| folder_identifier.is_some() || in_note_list(&snap, note))
@@ -74,15 +73,15 @@ pub(crate) fn modified(note: &EntityRow) -> f64 {
   }
 }
 
-pub(crate) fn get_note(path: &Path, arguments: &Value) -> Result<Value, NotesError> {
+pub(crate) fn get_note(source: Source<'_>, arguments: &Value) -> Result<Value, NotesError> {
   super::resolve::check_note_identity(arguments)?;
   super::resolve::check_folder_choice(arguments, false)?;
-  let snap = store::load(path)?;
+  let snap = source.load()?;
   let identifier = super::resolve::note_identifier(&snap, arguments)?;
   let Some(note) = store::row_by_identifier(&snap.notes, &identifier) else {
     return Err(NotesError::new("not_found", "note not found"));
   };
-  Ok(shape::note_detail(path, &snap, note))
+  Ok(shape::note_detail(source.path, &snap, note))
 }
 
 pub(crate) fn project_note(snap: &Snapshot, identifier: &str) -> Result<Value, NotesError> {

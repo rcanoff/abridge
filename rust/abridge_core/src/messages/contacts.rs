@@ -54,6 +54,7 @@ impl Names {
       payload_json: "{}".into(),
       reminder_list_ids: None,
       calendar_ids: None,
+      contact_ids: None,
     });
     if !response.ok {
       tracing::debug!("contacts lookup for messages failed");

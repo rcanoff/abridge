@@ -52,14 +52,14 @@ enum BotPolicy {
         var names: [String] = []
         var asking: [String] = []
         var mailAsk: [String: [String]] = [:]
-        var lists: [String]? = []
-        var calendars: [String]? = []
+        var active = Set<ProviderPermissionKind>()
         var mail: [String: [String]] = [:]
         for kind in ProviderPermissionKind.botOrder {
             let grant = bot.grant(for: kind)
             guard grant.enabled, !grant.tools.isEmpty, grant.resources?.isEmpty != true,
                   experimental || !kind.isExperimental,
-                  grant.resources == nil || kind.calendarSharingKind != nil || kind == .mail else { continue }
+                  grant.resources == nil || kind.calendarSharingKind != nil || kind == .mail
+                  || kind.hasAgentSelection else { continue }
             if kind == .mail { (mail, mailAsk) = effectiveMail(grant, accounts: accounts) }
             let selected = kind == .mail ? Set(mail.values.joined()) : grant.tools
             let previousCount = names.count
@@ -70,21 +70,21 @@ enum BotPolicy {
                 names.append(tool.id)
                 if grant.askTools?.contains(tool.id) == true { asking.append(tool.id) }
             }
-            guard names.count > previousCount else { continue }
-            switch kind {
-            case .reminders: lists = grant.resources?.sorted()
-            case .calendarsAndEvents: calendars = grant.resources?.sorted()
-            default: break
-            }
+            if names.count > previousCount { active.insert(kind) }
+        }
+        // Nil means all, so an app without usable tools gets an empty scope instead.
+        func scope(_ kind: ProviderPermissionKind) -> [String]? {
+            active.contains(kind) ? bot.grant(for: kind).resources?.sorted() : []
         }
         // A live credential with no grants can still connect, but cannot use any provider.
         return BotAccess(
             botId: bot.id, bearerToken: token, toolNames: names,
-            reminderListIds: lists, calendarIds: calendars, mailAccountTools: mail,
+            reminderListIds: scope(.reminders), calendarIds: scope(.calendarsAndEvents), mailAccountTools: mail,
             canSendMessageFiles: grants.hasAccess(to: .attachments) && names.contains("messages_send_message"),
             approvals: asking.isEmpty && mailAsk.isEmpty ? nil : BotApprovals(
                 toolNames: asking, mailAccountTools: mailAsk
-            )
+            ),
+            chatIds: scope(.messages), noteFolderIds: scope(.notes), contactIds: scope(.contacts)
         )
     }
 
