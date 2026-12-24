@@ -1020,6 +1020,11 @@ public protocol ServerHandleProtocol: AnyObject, Sendable {
     
     func usageLoggingEnabled()  -> Bool
     
+    /**
+     * Only the embedding host can submit this snapshot. Listener and mail account changes require a restart.
+     */
+    func updateAccess(update: LiveAccess) throws 
+    
 }
 open class ServerHandle: ServerHandleProtocol, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -1196,6 +1201,17 @@ open func usageLoggingEnabled() -> Bool  {
             self.uniffiCloneHandle(),$0
     )
 })
+}
+    
+    /**
+     * Only the embedding host can submit this snapshot. Listener and mail account changes require a restart.
+     */
+open func updateAccess(update: LiveAccess)throws   {try rustCallWithError(FfiConverterTypeCoreError_lift) {
+    uniffi_abridge_core_fn_method_serverhandle_update_access(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeLiveAccess_lower(update),$0
+    )
+}
 }
     
 
@@ -1671,6 +1687,80 @@ public func FfiConverterTypeClientHandshake_lift(_ buf: RustBuffer) throws -> Cl
 #endif
 public func FfiConverterTypeClientHandshake_lower(_ value: ClientHandshake) -> RustBuffer {
     return FfiConverterTypeClientHandshake.lower(value)
+}
+
+
+public struct LiveAccess: Equatable, Hashable {
+    public var bots: [BotAccess]
+    public var enabledCapabilities: [String]
+    public var writableMail: [String]
+    public var sendableMail: [String]
+    public var remoteEnabled: Bool
+    public var host: RemoteHost?
+    public var peers: [RemotePeer]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(bots: [BotAccess], enabledCapabilities: [String], writableMail: [String], sendableMail: [String], remoteEnabled: Bool, host: RemoteHost?, peers: [RemotePeer]) {
+        self.bots = bots
+        self.enabledCapabilities = enabledCapabilities
+        self.writableMail = writableMail
+        self.sendableMail = sendableMail
+        self.remoteEnabled = remoteEnabled
+        self.host = host
+        self.peers = peers
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension LiveAccess: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLiveAccess: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LiveAccess {
+        return
+            try LiveAccess(
+                bots: FfiConverterSequenceTypeBotAccess.read(from: &buf), 
+                enabledCapabilities: FfiConverterSequenceString.read(from: &buf), 
+                writableMail: FfiConverterSequenceString.read(from: &buf), 
+                sendableMail: FfiConverterSequenceString.read(from: &buf), 
+                remoteEnabled: FfiConverterBool.read(from: &buf), 
+                host: FfiConverterOptionTypeRemoteHost.read(from: &buf), 
+                peers: FfiConverterSequenceTypeRemotePeer.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: LiveAccess, into buf: inout [UInt8]) {
+        FfiConverterSequenceTypeBotAccess.write(value.bots, into: &buf)
+        FfiConverterSequenceString.write(value.enabledCapabilities, into: &buf)
+        FfiConverterSequenceString.write(value.writableMail, into: &buf)
+        FfiConverterSequenceString.write(value.sendableMail, into: &buf)
+        FfiConverterBool.write(value.remoteEnabled, into: &buf)
+        FfiConverterOptionTypeRemoteHost.write(value.host, into: &buf)
+        FfiConverterSequenceTypeRemotePeer.write(value.peers, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveAccess_lift(_ buf: RustBuffer) throws -> LiveAccess {
+    return try FfiConverterTypeLiveAccess.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLiveAccess_lower(_ value: LiveAccess) -> RustBuffer {
+    return FfiConverterTypeLiveAccess.lower(value)
 }
 
 
@@ -4243,6 +4333,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_serverhandle_usage_logging_enabled() != 15122) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_abridge_core_checksum_method_serverhandle_update_access() != 32309) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_abridge_core_checksum_method_tunnelsession_bearer_token() != 44741) {
