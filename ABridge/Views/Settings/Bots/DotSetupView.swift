@@ -235,11 +235,11 @@ struct DotSetupView: View {
         let unconfirmed = tunnels.unconfirmed.contains(bot.id)
         return DotJourney(
             step: .chatGPT, bot: bot,
-            title: unconfirmed ? "Tool discovery not confirmed" : "Add and install the ABridge plugin",
+            title: unconfirmed ? "Tool discovery not confirmed" : "Connect the ABridge plugin",
             subtitle: unconfirmed
                 ? "Check these settings, then refresh the plugin’s tools in ChatGPT to try again."
-                : "In your Dot’s workspace, choose Plugins → + → Add custom MCP server. "
-                + "Create and install it with these settings.",
+                : "In your Dot’s workspace, find the plugin for this tunnel ID or choose "
+                + "Plugins → + → Add custom MCP server. Install it if needed and refresh its tools.",
             seal: unconfirmed ? .warning : .locked
         ) {
             DotCard(outlined: true) {
