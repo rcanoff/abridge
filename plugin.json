@@ -1,7 +1,7 @@
 {
   "$schema": "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json",
   "name": "abridge",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Connect Grok Bot to ABridge on your Mac. Set up a verified command connector for the Apple apps and tools you choose. All Bots on your Grok account share access.",
   "author": {
     "name": "ABridge",

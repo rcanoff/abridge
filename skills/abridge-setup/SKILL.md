@@ -59,9 +59,9 @@ Run this Bash block on Linux as the ordinary user for every setup, upgrade or re
   trap 'rm -rf "$dir"' EXIT
   cd "$dir"
   curl --disable -fsSL --proto '=https' --proto-redir '=https' --max-time 60 \
-    https://raw.githubusercontent.com/rcanoff/abridge/v0.22.0/skills/abridge-setup/scripts/install.sh -o install.sh
+    https://raw.githubusercontent.com/rcanoff/abridge/v0.22.1/skills/abridge-setup/scripts/install.sh -o install.sh
   echo '589034015a2904b00af5d70b4f59043ffe01d676c8bac64ad8c12a10fa881021  install.sh' | sha256sum -c - >&2
-  bash install.sh v0.22.0
+  bash install.sh v0.22.1
 )
 ```
 
@@ -92,7 +92,7 @@ Add **ABridge** through Grok Bot’s custom connector action, only after pairing
 
 | Field | Value |
 | --- | --- |
-| Command | `/home/bot/.local/share/abridge-connect/v0.22.0/abridge-connect` |
+| Command | `/home/bot/.local/share/abridge-connect/v0.22.1/abridge-connect` |
 | Argument 1 | `stdio` |
 | Argument 2 | `grok`, or the profile name you confirmed or paired |
 

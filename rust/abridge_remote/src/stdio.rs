@@ -11,6 +11,7 @@ use tokio::time::{Instant, sleep, sleep_until, timeout};
 use session::{Admission, Session};
 
 const DRAIN_LIMIT: Duration = Duration::from_secs(300);
+const CLOSE_GRACE: Duration = Duration::from_secs(1);
 
 pub(super) async fn bridge<S: AsyncRead + AsyncWrite + Unpin>(
   input: impl AsyncRead + Unpin,
@@ -96,7 +97,7 @@ async fn exchange(
   let mut busy = Vec::new();
   let mut sending = Vec::new();
   let mut sent = 0;
-  let mut closing = false;
+  let mut fin_by = None;
   let mut probing = false;
   let mut urgent = VecDeque::<(usize, Instant)>::new();
   let mut activity = Instant::now();
@@ -111,7 +112,8 @@ async fn exchange(
       }
     let delivering = !reply.get_ref().is_empty();
     let idle = session.idle() && sending.is_empty() && !delivering;
-      let (end, deadline) = urgent.front().copied().unwrap_or((sending.len(), write_by));
+    let closing = fin_by.is_some();
+    let (end, deadline) = urgent.front().copied().unwrap_or((sending.len(), fin_by.unwrap_or(write_by)));
     let wait = if probing {
       Duration::from_secs(10)
     } else if idle && !closing {
@@ -129,7 +131,7 @@ async fn exchange(
           return Err(io::ErrorKind::TimedOut.into());
         }
         _ = sleep_until(deadline.min(write_by)), if !sending.is_empty() => {
-          if urgent.is_empty() && session.ready() { break; }
+          if !closing && urgent.is_empty() && session.ready() { break; }
           return Err(io::ErrorKind::TimedOut.into());
         }
       result = continue_line(&mut reader, &mut response, MAX_RESPONSE), if !delivering => {
@@ -171,13 +173,21 @@ async fn exchange(
       }, if !sending.is_empty() => {
         match result {
           Err(_) | Ok(Some(0)) => break,
-          Ok(Some(count)) => { sent += count; continue; }
+          Ok(Some(count)) => {
+            sent += count;
+            // EOF bounds inactivity, not frame size. Never move a cancellation or the write limit.
+            if closing { fin_by = Some(Instant::now() + CLOSE_GRACE); }
+            continue;
+          }
           Ok(None) => { urgent.pop_front(); }
         }
         if sent == sending.len() {
           sending.clear();
           sent = 0;
-          if closing && timeout(Duration::from_secs(1), writer.shutdown()).await?.is_err() { break; }
+          if closing {
+            let by = (Instant::now() + CLOSE_GRACE).min(write_by);
+            if tokio::time::timeout_at(by, writer.shutdown()).await?.is_err() { break; }
+          }
         }
       }
       // When the peer stops reading, cancellation and stdin EOF must still close the transport.
@@ -204,14 +214,10 @@ async fn exchange(
             request.clear();
           }
           sending.push(b'\n');
-          if cancel { urgent.push_back((sending.len(), Instant::now() + Duration::from_secs(1))); }
+          if cancel { urgent.push_back((sending.len(), Instant::now() + CLOSE_GRACE)); }
         } else {
-          closing = true;
-          if sending.is_empty() {
-            if timeout(Duration::from_secs(1), writer.shutdown()).await?.is_err() { break; }
-          } else if urgent.back().is_none_or(|(end, _)| *end != sending.len()) {
-            urgent.push_back((sending.len(), Instant::now() + Duration::from_secs(1)));
-          }
+          fin_by = Some(Instant::now() + CLOSE_GRACE);
+          if sending.is_empty() && timeout(CLOSE_GRACE, writer.shutdown()).await?.is_err() { break; }
         }
         activity = Instant::now();
       }
@@ -242,7 +248,10 @@ async fn exchange(
     tokio::time::timeout_at(deliver_by, deliver(output, &mut io::Cursor::new(busy))).await??;
   }
   transfer?;
-  Ok(if closing { End::Stdin } else { End::Disconnected })
+  Ok(match fin_by {
+    Some(_) => End::Stdin,
+    None => End::Disconnected,
+  })
 }
 
 #[cfg(test)]
