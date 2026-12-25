@@ -3,6 +3,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt, duplex};
 
 use super::*;
 
+mod eof;
 mod reconnect;
 
 async fn one_stream(
