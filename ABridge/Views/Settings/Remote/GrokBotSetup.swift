@@ -7,7 +7,7 @@ struct GrokBotSetup: View {
     /// Public text only: the prompt can enter chat history.
     static let prompt = """
     Set up ABridge on your Grok Bot Linux computer using the abridge-setup skill at \
-    https://raw.githubusercontent.com/rcanoff/abridge/v0.22.0/skills/abridge-setup/SKILL.md. \
+    https://raw.githubusercontent.com/rcanoff/abridge/v0.22.1/skills/abridge-setup/SKILL.md. \
     I understand all Grok Bots on my account will share the selected agent’s current and future permissions. \
     Follow “Choose setup, upgrade or recovery” first. Never open a key file or replace a connection. \
     Confirm the intended profile and install the verified GitHub release. Keep upgrade arguments unchanged. \

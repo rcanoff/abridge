@@ -49,7 +49,7 @@ Pin these versions unless a PR explicitly upgrades them.
 | `lopdf` | 0.45.0 | Recover literal word spacing for letter-spaced PDF Markdown (same version used by `anydoc`) |
 | `pulldown-cmark` | 0.13.4 | Markdown parser for Notes create/update bodies (default features off) |
 | `zeroize` | 1.9.2 | Wipe credentials and remote host keys on drop |
-| `tailcat-rust` | 0.1 | Authenticated streams for opt-in Remote Access |
+| `tailcat-rust` | 0.2 | Authenticated streams for opt-in Remote Access |
 | `getrandom`, `hex` | 0.4, 0.4 | OS-generated host credentials and public device identifiers |
 
 `abridge-remote` owns bounded line framing shared with the `abridge-connect` stdio client. Its CLI-only dependencies include `rpassword` (hidden terminal input) and `rustix` (private credential files). The connector does not link the app, UniFFI or the mail crates.
