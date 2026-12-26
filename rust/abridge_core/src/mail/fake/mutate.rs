@@ -170,6 +170,9 @@ impl Conn {
     self.reader.read_exact(&mut raw).await.ok()?;
     self.read_line().await?;
     let appended = self.server.change(|state| {
+      if state.append_blank_line {
+        raw.extend_from_slice(b"\r\n");
+      }
       if state.gmail {
         let (validity, uid) = {
           let mailbox = state.mailbox_mut(&name)?;

@@ -112,7 +112,7 @@ async fn sync_mailbox_now(
     uidvalidity: selected.uidvalidity,
     uidnext: selected.uidnext,
     highestmodseq: selected.highestmodseq,
-    exists: Some(selected.exists),
+    exists: selected.exists,
     ..SyncDelta::default()
   };
   blocking(account, move |a| a.cache.write(|s| s.apply_delta(mailbox_id, &last))).await??;

@@ -269,8 +269,8 @@ pub struct Selected {
   pub uidnext: Option<u32>,
   /// HIGHESTMODSEQ; absent without CONDSTORE or when the mailbox reports `NOMODSEQ`.
   pub highestmodseq: Option<u64>,
-  /// Messages in the mailbox.
-  pub exists: u32,
+  /// Messages in the mailbox; `None` when the server did not say.
+  pub exists: Option<u32>,
   /// Whether the server opened it read-only.
   pub read_only: bool,
   /// Whether QRESYNC ran: the given UIDVALIDITY matched and `vanished`/`changed_flags` are the

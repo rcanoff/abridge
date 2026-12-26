@@ -37,7 +37,7 @@ async fn full_session_against_dovecot() {
   let uid = appended.uid.unwrap();
 
   let selected = session.select("INBOX", None).await.unwrap();
-  assert_eq!(selected.exists, 1);
+  assert_eq!(selected.exists, Some(1));
   let highestmodseq = selected.highestmodseq.unwrap();
   let metadata = session.fetch_metadata(&UidSet::single(uid), None).await.unwrap();
   assert!(String::from_utf8_lossy(&metadata[0].header_bytes).contains("Subject: Live test"));

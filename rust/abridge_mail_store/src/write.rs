@@ -83,9 +83,16 @@ pub enum DraftClaim {
   Unconfirmed,
 }
 
+/// Digest of a draft with its final line endings counted as one: iCloud stores an appended message with another
+/// CRLF after it.
 fn draft_digest(bytes: &[u8]) -> String {
+  let end = bytes
+    .iter()
+    .rposition(|byte| !matches!(byte, b'\r' | b'\n'))
+    .map_or(0, |last| last + 1);
+  let content = bytes.get(..end).unwrap_or_default();
   let mut digest = String::with_capacity(64);
-  for byte in Sha256::digest(bytes) {
+  for byte in Sha256::new().chain_update(content).chain_update(b"\r\n").finalize() {
     let _ = write!(digest, "{byte:02x}");
   }
   digest
@@ -558,7 +565,7 @@ impl Store {
       .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let found = tx
       .query_row(
-        "SELECT 'draft:' || m.identity, s.value FROM messages m \
+        "SELECT 'draft:' || m.identity, s.value, m.size FROM messages m \
        JOIN locations l ON l.message_id = m.id JOIN mailboxes b ON b.id = l.mailbox_id \
        LEFT JOIN sync_state s ON s.key = 'draft:' || m.identity \
        WHERE m.id = ?1 AND b.id = ?2 AND b.path = ?3 AND b.uidvalidity = ?4 AND l.uid = ?5 \
@@ -570,13 +577,22 @@ impl Store {
           location.uidvalidity,
           location.uid
         ],
-        |row| Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?)),
+        |row| {
+          Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+          ))
+        },
       )
       .optional()?;
-    let Some((key, previous)) = found else {
+    let Some((key, previous, size)) = found else {
       return Ok(DraftClaim::Changed);
     };
+    let resized = size.is_some_and(|size| u64::try_from(size) != Ok(bytes.len() as u64));
     match previous.as_deref() {
+      // Without a digest of the bytes, the size the server reported stands in for one.
+      None if resized => return Ok(DraftClaim::Changed),
       Some("sent") => return Ok(DraftClaim::Sent),
       Some("unconfirmed") => return Ok(DraftClaim::Unconfirmed),
       Some("changed") => return Ok(DraftClaim::Changed),
@@ -587,7 +603,7 @@ impl Store {
           location.uidvalidity.unwrap_or_default(),
           location.uid
         );
-        if current != version {
+        if resized || current != version {
           return Ok(DraftClaim::Changed);
         }
       }

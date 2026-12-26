@@ -181,7 +181,7 @@ async fn qresync_select_reports_vanished_and_flags() {
   };
   let selected = session.select("INBOX", Some(&state)).await.unwrap();
   assert!(selected.resynced);
-  assert_eq!(selected.exists, 314);
+  assert_eq!(selected.exists, Some(314));
   assert_eq!(selected.uidnext, Some(567));
   assert_eq!(selected.highestmodseq, Some(20_050_715_194_045_319));
   assert_eq!(selected.vanished.to_string(), "41,43:116,118,120:211,214:540");
@@ -210,7 +210,7 @@ async fn qresync_falls_back_when_refused() {
   let selected = session.select("INBOX", Some(&state)).await.unwrap();
   assert!(!selected.resynced);
   assert_eq!(selected.highestmodseq, None);
-  assert_eq!(selected.exists, 3);
+  assert_eq!(selected.exists, Some(3));
   finish(session, server).await;
 }
 
@@ -1024,6 +1024,71 @@ async fn gmail_metadata_light_fetch_and_search() {
   let structures = session.fetch_structures(&UidSet::single(1)).await.unwrap();
   assert_eq!(structures[0].1.as_ref().unwrap().mime_type, "text/plain");
   finish(session, server).await;
+}
+
+#[tokio::test]
+async fn message_id_search_without_a_result_line_finds_nothing() {
+  let mut steps = login("IMAP4rev1");
+  steps.extend([
+    expect("A2 UID SEARCH HEADER Message-ID \"d1@example.com\""),
+    send("A2 OK done\n"),
+    expect("A3 UID SEARCH UID 12"),
+    send("A3 OK done\n"),
+  ]);
+  let (mut session, server) = start(steps).await;
+  assert!(session.find_by_message_id("d1@example.com").await.unwrap().is_empty());
+  assert_eq!(session.uid_present(12).await.unwrap_err().code(), "protocol_error");
+  finish(session, server).await;
+}
+
+#[tokio::test]
+async fn an_unreadable_search_result_is_not_an_empty_one() {
+  for line in [
+    "* SEARCH 42 (MODSEQ 123)",
+    "* search 42 (MODSEQ 123)",
+    "* ESEARCH (TAG \"A2\") UID ALL 42",
+    "* Esearch (TAG \"A2\") UID ALL 42",
+  ] {
+    let mut steps = login("IMAP4rev1");
+    steps.extend([
+      expect("A2 UID SEARCH HEADER Message-ID \"d1@example.com\""),
+      send(&format!("{line}\nA2 OK done\n")),
+    ]);
+    let (mut session, server) = start(steps).await;
+    let found = session.find_by_message_id("d1@example.com").await;
+    assert_eq!(found.unwrap_err().code(), "protocol_error", "{line}");
+    finish(session, server).await;
+  }
+}
+
+#[tokio::test]
+async fn uid_list_without_a_result_line_is_empty_only_for_an_empty_mailbox() {
+  for (capability, command) in [
+    ("IMAP4rev1", "A3 UID SEARCH ALL"),
+    ("IMAP4rev1 ESEARCH", "A3 UID SEARCH RETURN (ALL) ALL"),
+  ] {
+    for (selected, during, empty) in [
+      ("* 0 EXISTS\n", "", true),
+      ("* 3 EXISTS\n", "", false),
+      ("", "", false),
+      ("* 0 EXISTS\n", "* 1 EXISTS\n", false),
+    ] {
+      let mut steps = login(capability);
+      steps.extend([
+        expect("A2 SELECT \"INBOX\""),
+        send(&format!("{selected}* OK [UIDVALIDITY 5] ok\nA2 OK [READ-WRITE] ok\n")),
+        expect(command),
+        send(&format!("{during}A3 OK done\n")),
+      ]);
+      let (mut session, server) = start(steps).await;
+      session.select("INBOX", None).await.unwrap();
+      let outcome = session.uid_list().await;
+      let outcome = outcome.map(|uids| uids.is_empty()).map_err(|error| error.code());
+      let expected = if empty { Ok(true) } else { Err("protocol_error") };
+      assert_eq!(outcome, expected, "{command}: {selected:?} then {during:?}");
+      finish(session, server).await;
+    }
+  }
 }
 
 #[tokio::test]
