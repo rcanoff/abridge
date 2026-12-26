@@ -352,6 +352,8 @@ pub struct MessageMetadata {
   pub modseq: Option<u64>,
   /// Flags.
   pub flags: Flags,
+  /// Whether FLAGS was returned, rather than defaulted for a partial FETCH.
+  pub flags_present: bool,
   /// INTERNALDATE as Unix seconds (UTC).
   pub internal_date: Option<i64>,
   /// RFC822.SIZE in bytes.

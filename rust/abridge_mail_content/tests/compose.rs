@@ -2,7 +2,7 @@
 
 use abridge_mail_content::{
   Address, AddressError, BodySource, ComposeError, ForwardContext, Limits, Outgoing, OutgoingAttachment, Purpose,
-  ReplyContext, compose, parse, prepare_draft_for_sending,
+  ReplyContext, compose, parse, parse_headers, prepare_draft_for_sending, prepare_gmail_draft_for_sending,
 };
 
 const DATE: i64 = 1_795_705_200;
@@ -198,6 +198,112 @@ fn draft_keeps_bcc_and_sending_strips_it() {
       .code(),
     "no_recipients"
   );
+}
+
+/// The `Message-ID` on the wire, after checking that it is the only one and was generated for `domain`.
+fn fresh_wire_id(bytes: &[u8], domain: &str) -> String {
+  let text = String::from_utf8_lossy(bytes);
+  let header = text.split("\r\n\r\n").next().unwrap();
+  let ids: Vec<&str> = header
+    .lines()
+    .filter(|line| line.to_ascii_lowercase().starts_with("message-id"))
+    .collect();
+  assert_eq!(ids.len(), 1, "{header}");
+  let (headers, _) = parse_headers(bytes, &Limits::default()).unwrap();
+  let id = headers.message_id.unwrap();
+  assert_eq!(ids[0], format!("Message-ID: <{id}>"));
+  assert_eq!(id.split_once('@').unwrap().1, domain);
+  id
+}
+
+#[test]
+fn gmail_sending_replaces_every_message_id_and_keeps_the_rest() {
+  let raw = b"MESSAGE-id: <first@old.example>\r\nFrom: Jordan <jpark@Example.com>\r\nTo: rbrooks@example.com\r\n\
+    Bcc: audit@example.com,\r\n\tlegal@example.com\r\nMessage-ID:\r\n <second@old.example>\r\n\
+    In-Reply-To: <parent@example.com>\r\nReferences: <root@example.com>\r\n <parent@example.com>\r\n\
+    Resent-Message-ID: <resent@example.com>\r\nContent-Type: multipart/mixed; boundary=b\r\n\r\n\
+    --b\r\nMessage-ID: <part@example.com>\r\n\r\nBcc: body stays\r\nMessage-ID: <body@example.com>\r\n\xff\r\n--b--\r\n";
+  let limits = Limits::default();
+  let (reviewed, _) = parse_headers(raw, &limits).unwrap();
+  let sendable = prepare_gmail_draft_for_sending(raw, &limits).unwrap();
+
+  assert_eq!(sendable.headers, reviewed, "the envelope uses the draft's own headers");
+  assert_eq!(
+    sendable.recipients,
+    vec!["rbrooks@example.com", "audit@example.com", "legal@example.com"]
+  );
+  let id = fresh_wire_id(&sendable.bytes, "example.com");
+  let expected = [
+    b"From: Jordan <jpark@Example.com>\r\nTo: rbrooks@example.com\r\nIn-Reply-To: <parent@example.com>\r\n\
+      References: <root@example.com>\r\n <parent@example.com>\r\nResent-Message-ID: <resent@example.com>\r\n\
+      Content-Type: multipart/mixed; boundary=b\r\n"
+      .as_slice(),
+    format!("Message-ID: <{id}>\r\n\r\n").as_bytes(),
+    b"--b\r\nMessage-ID: <part@example.com>\r\n\r\nBcc: body stays\r\nMessage-ID: <body@example.com>\r\n\xff\r\n--b--\r\n",
+  ]
+  .concat();
+  assert_eq!(sendable.bytes, expected);
+
+  let again = prepare_gmail_draft_for_sending(raw, &limits).unwrap();
+  assert_ne!(fresh_wire_id(&again.bytes, "example.com"), id);
+}
+
+#[test]
+fn only_gmail_sending_changes_the_message_id() {
+  let mut message = outgoing("Draft body");
+  message.purpose = Purpose::Draft;
+  let draft = compose(&message, &Limits::default()).unwrap();
+  let plain = prepare_draft_for_sending(&draft.bytes, &Limits::default()).unwrap();
+  assert_eq!(fresh_wire_id(&plain.bytes, "example.com"), draft.message_id);
+  let gmail = prepare_gmail_draft_for_sending(&draft.bytes, &Limits::default()).unwrap();
+  assert_ne!(fresh_wire_id(&gmail.bytes, "example.com"), draft.message_id);
+  assert_eq!(gmail.headers.message_id, Some(draft.message_id));
+}
+
+#[test]
+fn gmail_sending_adds_a_missing_message_id() {
+  let limits = Limits::default();
+  for (raw, domain) in [
+    (
+      "From: jpark@example.com\r\nTo: rbrooks@example.com\r\n\r\nHi\r\n",
+      "example.com",
+    ),
+    ("From: jpark@example.com\r\nTo: rbrooks@example.com\r\n", "example.com"),
+    (
+      "From: jpark@localhost\r\nTo: rbrooks@example.com\r\n\r\nHi\r\n",
+      "gmail.com",
+    ),
+    ("To: rbrooks@example.com\r\n\r\nHi\r\n", "gmail.com"),
+  ] {
+    let sendable = prepare_gmail_draft_for_sending(raw.as_bytes(), &limits).unwrap();
+    assert_eq!(sendable.headers.message_id, None);
+    assert_eq!(sendable.recipients, vec!["rbrooks@example.com"]);
+    fresh_wire_id(&sendable.bytes, domain);
+  }
+}
+
+#[test]
+fn gmail_sending_rejects_missing_recipients_and_oversized_results() {
+  let no_recipient = b"From: jpark@example.com\r\n\r\nHi\r\n";
+  let error = prepare_gmail_draft_for_sending(no_recipient, &Limits::default()).unwrap_err();
+  assert_eq!(error.code(), "no_recipients");
+
+  let raw = b"From: jpark@example.com\r\nTo: rbrooks@example.com\r\n\r\nHi\r\n";
+  let size = prepare_gmail_draft_for_sending(raw, &Limits::default())
+    .unwrap()
+    .bytes
+    .len();
+  let exact = Limits {
+    max_outgoing_bytes: size,
+    ..Limits::default()
+  };
+  assert!(prepare_gmail_draft_for_sending(raw, &exact).is_ok());
+  let small = Limits {
+    max_outgoing_bytes: size - 1,
+    ..exact
+  };
+  let error = prepare_gmail_draft_for_sending(raw, &small).unwrap_err();
+  assert_eq!(error.code(), "message_too_large");
 }
 
 #[test]

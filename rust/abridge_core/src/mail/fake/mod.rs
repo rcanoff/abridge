@@ -79,6 +79,10 @@ pub(crate) struct State {
   pub(crate) sent: Vec<SentMail>,
   /// Next SMTP final reply, held by a test while the message is in flight.
   pub(crate) smtp_reply: Option<tokio::sync::oneshot::Receiver<Result<(), MailNetError>>>,
+  /// Simulate accepted SMTP before the Sent copy becomes visible.
+  pub(crate) delay_sent_copy: bool,
+  /// Answer UID EXPUNGE with OK but keep the messages.
+  pub(crate) ignore_expunge: bool,
   /// Bumped on every change tests make, so IDLE can report it.
   pub(crate) version: u64,
   /// Delay before every reply after login, standing in for a network round trip.
@@ -149,6 +153,8 @@ impl FakeServer {
         commands: Vec::new(),
         sent: Vec::new(),
         smtp_reply: None,
+        delay_sent_copy: false,
+        ignore_expunge: false,
         version: 0,
         command_delay: std::time::Duration::ZERO,
         throttle_body_fetches: 0,
@@ -344,7 +350,7 @@ impl MailTransport for FakeTransport {
           recipients: recipients.to_vec(),
           bytes: message.to_vec(),
         });
-        if state.gmail {
+        if state.gmail && !state.delay_sent_copy {
           gmail::file_sent_copy(state, message);
         }
         state.smtp_reply.take()

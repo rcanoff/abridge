@@ -281,8 +281,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     self.search(&format!("UID SEARCH HEADER Message-ID {value}")).await
   }
 
+  /// Whether this UID is still in the selected mailbox, even if marked deleted.
+  ///
+  /// # Errors
+  /// Returns an error if the server fails to provide a SEARCH result.
+  pub async fn uid_present(&mut self, uid: u32) -> Result<bool> {
+    Ok(!self.search(&format!("UID SEARCH UID {uid}")).await?.is_empty())
+  }
+
   async fn search(&mut self, command: &str) -> Result<UidSet> {
     let mut uids: Vec<u32> = Vec::new();
+    let mut answered = false;
     self
       .run(
         command,
@@ -292,6 +301,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         |untagged| match untagged {
           Untagged::Parsed(Response::MailboxData(MailboxDatum::Search(found))) => {
             uids.extend_from_slice(found);
+            answered = true;
             true
           }
           _ => false,
@@ -299,6 +309,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
       )
       .await?
       .require_ok("SEARCH")?;
+    if !answered {
+      return Err(MailNetError::protocol("SEARCH completed without a result"));
+    }
     Ok(UidSet::from_uids(uids))
   }
 
@@ -1051,10 +1064,12 @@ fn flag_update(attributes: &[AttributeValue<'_>]) -> Option<FlagUpdate> {
 }
 
 fn metadata(attributes: &[AttributeValue<'_>]) -> Option<MessageMetadata> {
+  let flags = flags_of(attributes);
   let mut message = MessageMetadata {
     uid: uid_of(attributes)?,
     modseq: modseq_of(attributes),
-    flags: flags_of(attributes).unwrap_or_default(),
+    flags_present: flags.is_some(),
+    flags: flags.unwrap_or_default(),
     internal_date: None,
     size: 0,
     header_bytes: Vec::new(),

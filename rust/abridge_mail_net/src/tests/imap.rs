@@ -698,6 +698,24 @@ async fn creates_special_use_mailbox() {
 }
 
 #[tokio::test]
+async fn uid_absence_requires_an_explicit_empty_search_result() {
+  let mut steps = login("IMAP4rev1");
+  steps.extend([
+    expect("A2 UID SEARCH UID 12"),
+    send("* 1 FETCH (UID 12)\nA2 OK done\n"),
+    expect("A3 UID SEARCH UID 12"),
+    send("* SEARCH 12\nA3 OK done\n"),
+    expect("A4 UID SEARCH UID 12"),
+    send("* SEARCH\nA4 OK done\n"),
+  ]);
+  let (mut session, server) = start(steps).await;
+  assert!(session.uid_present(12).await.is_err());
+  assert!(session.uid_present(12).await.unwrap());
+  assert!(!session.uid_present(12).await.unwrap());
+  finish(session, server).await;
+}
+
+#[tokio::test]
 async fn finds_appended_message_by_id() {
   let mut steps = login("IMAP4rev1");
   steps.extend([
@@ -974,10 +992,11 @@ async fn gmail_metadata_light_fetch_and_search() {
   let max = crate::imap::MAX_HEADER_BYTES;
   steps.extend([
     expect(&format!(
-      "A2 UID FETCH 5 (UID FLAGS INTERNALDATE RFC822.SIZE MODSEQ X-GM-MSGID X-GM-THRID BODY.PEEK[HEADER.FIELDS ({fields})]<0.{max}>)"
+      "A2 UID FETCH 5:6 (UID FLAGS INTERNALDATE RFC822.SIZE MODSEQ X-GM-MSGID X-GM-THRID BODY.PEEK[HEADER.FIELDS ({fields})]<0.{max}>)"
     )),
     Step::Send(
-      "* 1 FETCH (UID 5 FLAGS () RFC822.SIZE 10 MODSEQ (3) X-GM-MSGID 1278455344230334865 X-GM-THRID 1266894439832287888 BODY[HEADER.FIELDS (SUBJECT)]<0> {13}\r\nSubject: hi\r\n)\r\nA2 OK done\r\n"
+      "* 1 FETCH (UID 5 FLAGS () RFC822.SIZE 10 MODSEQ (3) X-GM-MSGID 1278455344230334865 X-GM-THRID 1266894439832287888 BODY[HEADER.FIELDS (SUBJECT)]<0> {13}\r\nSubject: hi\r\n)\r\n\
+       * 2 FETCH (UID 6 X-GM-MSGID 12 BODY[HEADER.FIELDS (MESSAGE-ID)]<0> {32}\r\nMessage-ID: <sent@example.com>\r\n)\r\nA2 OK done\r\n"
         .to_owned(),
     ),
     expect("A3 UID FETCH 1:2 (UID FLAGS X-GM-MSGID MODSEQ)"),
@@ -990,12 +1009,14 @@ async fn gmail_metadata_light_fetch_and_search() {
   let (mut session, server) = start(steps).await;
   assert!(session.capabilities().gmail());
   let meta = session
-    .fetch_metadata_with(&UidSet::single(5), None, false)
+    .fetch_metadata_with(&UidSet::range(5, 6), None, false)
     .await
     .unwrap();
   assert_eq!(meta[0].gm_msgid, Some(1_278_455_344_230_334_865));
   assert_eq!(meta[0].gm_thrid, Some(1_266_894_439_832_287_888));
   assert_eq!(meta[0].structure, None);
+  assert!(meta[0].flags_present);
+  assert!(!meta[1].flags_present);
   let light = session.fetch_gmail_ids(&UidSet::range(1, 2)).await.unwrap();
   assert_eq!(light.len(), 2);
   assert!(light[0].flags.seen && light[0].gm_msgid == 11 && light[0].modseq == Some(9));

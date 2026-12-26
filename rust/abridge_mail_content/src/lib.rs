@@ -18,7 +18,7 @@
 //! - [`calendar`]: `text/calendar` invitations as Markdown.
 //! - [`thread`]: [`normalized_subject`], [`reference_chain`], reply and forward subjects.
 //! - [`compose`]: [`compose()`] Markdown into `multipart/alternative` MIME with replies, forwards and
-//!   attachments; [`reply_recipients`]; [`prepare_draft_for_sending`].
+//!   attachments; [`reply_recipients`]; [`prepare_draft_for_sending`]; [`prepare_gmail_draft_for_sending`].
 //! - [`address`]: [`Address`] parsing and validation.
 //! - [`export`]: [`export_html`], a self-contained sanitized page with a strict Content Security Policy, and
 //!   [`export_section`] / [`export_document`] for several messages on one page.
@@ -64,7 +64,7 @@ pub use body::{Body, BodyOutcome, BodySource, build_body, snippet};
 pub use calendar::{Attendee, CalendarInvite};
 pub use compose::{
   Composed, ForwardContext, Outgoing, OutgoingAttachment, Purpose, ReplyContext, ReplyRecipients, SendableMessage,
-  compose, prepare_draft_for_sending, reply_recipients,
+  compose, prepare_draft_for_sending, prepare_gmail_draft_for_sending, reply_recipients,
 };
 pub use error::{AddressError, ComposeError, ContentError, Warning};
 pub use export::{

@@ -351,10 +351,10 @@ pub(super) const MAIL_TOOLS: [ToolDefinition; 15] = [
     provider: "mail",
     operation: "send_draft",
     description: concat!(
-      "Send a saved draft exactly as saved (message_identifier of a message in Drafts), then file it in Sent and \
-       remove it from Drafts. Returns the sent message's summary, status sent, recipients, sent_copy (server, \
-       appended, or failed; on Gmail the server files the Sent copy itself, so it is server), draft_removed, and \
-       refused for recipients the server turned down. Show the user the draft before sending. ",
+      "Send a saved draft (message_identifier in Drafts). On Gmail, send with a new Message-ID and remove the \
+       draft only after confirming the Sent copy. Returns the sent message's summary, status sent, recipients, \
+       sent_copy (server, appended, or failed), draft_removed, and refused for recipients the server turned down. \
+       Never resend after status sent, even if filing or cleanup failed. Show the user the draft before sending. ",
       mail_untrusted!()
     ),
   },
