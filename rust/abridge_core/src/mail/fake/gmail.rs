@@ -206,6 +206,22 @@ pub(super) fn gmail_move(
 
 /// The Sent copy Gmail files after SMTP accepted a message.
 pub(super) fn file_sent_copy(state: &mut State, raw: &[u8]) {
+  // A reused draft Message-ID need not produce a separate Sent copy.
+  let id = |bytes: &[u8]| {
+    abridge_mail_content::parse_headers(bytes, &Default::default())
+      .unwrap()
+      .0
+      .message_id
+  };
+  if let Some(sent_id) = id(raw)
+    && let Some(drafts) = state.mailbox_mut(DRAFTS)
+    && drafts
+      .messages
+      .iter()
+      .any(|draft| id(&draft.raw).as_ref() == Some(&sent_id))
+  {
+    return;
+  }
   let gm_msgid = state.next_gm();
   file_copies(state, &[SENT], raw, &["\\Seen".to_owned()], gm_msgid, gm_msgid);
 }

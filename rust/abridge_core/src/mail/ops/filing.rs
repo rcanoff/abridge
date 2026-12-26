@@ -245,7 +245,15 @@ impl MailAccount {
         .fetch_metadata_with(&UidSet::single(uid), None, false)
         .await
         .ok()
-        .and_then(|found| found.into_iter().find(|meta| meta.uid == uid));
+        .and_then(|found| found.into_iter().find(|meta| meta.uid == uid))
+        .filter(|meta| {
+          !already
+            || (meta.flags_present
+              && !meta.flags.deleted
+              && !meta.flags.draft
+              && content::parse_headers(&meta.header_bytes, &limits)
+                .is_ok_and(|(headers, _)| headers.message_id == message_id))
+        });
       // Another client can move the server's copy between SEARCH and FETCH. Never invent a
       // location or append a replacement when the UID we looked up is no longer there.
       if already && metadata.is_none() {

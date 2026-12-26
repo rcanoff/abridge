@@ -116,6 +116,9 @@ impl Conn {
     let set = command.split(' ').nth(2).unwrap_or_default().to_owned();
     let name = self.selected.clone().unwrap_or_default();
     self.server.change(|state| {
+      if state.ignore_expunge {
+        return;
+      }
       let modseq = state.next_modseq();
       let mut purged = Vec::new();
       if let Some(mailbox) = state.mailbox_mut(&name) {

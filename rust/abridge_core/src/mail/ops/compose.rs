@@ -64,6 +64,19 @@ pub(super) async fn require_live_uid(session: &mut Session, uid: u32) -> MailRes
 
 use super::draft_review::{DraftReview, fetch_draft};
 
+/// Gmail can answer OK to an expunge and keep the draft, so only a missing UID proves removal. One still present
+/// with `\Deleted` is not removed.
+async fn require_absent_uid(session: &mut Session, uid: u32) -> MailResult<()> {
+  match session.uid_present(uid).await {
+    Ok(false) => Ok(()),
+    _ => Err(MailError::new(
+      "draft_removal_unconfirmed",
+      "the server was asked to remove this draft, but its removal could not be confirmed; check Drafts before \
+       retrying",
+    )),
+  }
+}
+
 impl MailAccount {
   /// Appends a composed draft (`Purpose::Draft` bytes) to Drafts.
   pub(crate) fn save_draft(
@@ -148,6 +161,9 @@ impl MailAccount {
       }
     }
     let gmail = self.is_gmail();
+    if gmail {
+      require_absent_uid(session, uid).await?;
+    }
     self
       .cache
       .write(|store| {

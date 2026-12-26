@@ -304,6 +304,11 @@ fn unique_token(date: i64) -> String {
   format!("{:016x}{:016x}", halves[0], halves[1])
 }
 
+/// A new unique `Message-ID` at `domain`, without angle brackets.
+fn new_message_id(date: i64, domain: &str) -> String {
+  format!("{}@{}", unique_token(date), domain.to_ascii_lowercase())
+}
+
 fn builder_address(address: &Address) -> BuilderAddress<'static> {
   BuilderAddress::new_address(address.name.clone(), address.address.clone())
 }
@@ -480,11 +485,7 @@ pub fn compose(outgoing: &Outgoing, limits: &Limits) -> Result<Composed, Compose
     });
   }
 
-  let message_id = format!(
-    "{}@{}",
-    unique_token(outgoing.date),
-    outgoing.message_id_domain.to_ascii_lowercase()
-  );
+  let message_id = new_message_id(outgoing.date, &outgoing.message_id_domain);
   let (plain, html) = renditions(outgoing);
   let mut builder = MessageBuilder::new()
     .from(builder_address(&outgoing.from))
@@ -538,7 +539,8 @@ pub fn compose(outgoing: &Outgoing, limits: &Limits) -> Result<Composed, Compose
 /// A saved draft ready to hand to SMTP.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SendableMessage {
-  /// The draft bytes with every `Bcc` header field removed; nothing else changed.
+  /// The draft bytes with every `Bcc` header field removed. [`prepare_gmail_draft_for_sending`] also replaces
+  /// `Message-ID`; nothing else changed.
   pub bytes: Vec<u8>,
   /// The exact headers used to build the envelope, including Bcc before it is stripped.
   pub headers: Headers,
@@ -549,6 +551,45 @@ pub struct SendableMessage {
 /// Prepares a saved draft for sending exactly as saved: collects To, Cc and Bcc as envelope recipients and
 /// removes the `Bcc` header so Bcc recipients stay hidden.
 pub fn prepare_draft_for_sending(raw: &[u8], limits: &Limits) -> Result<SendableMessage, crate::ContentError> {
+  let (headers, recipients) = draft_envelope(raw, limits)?;
+  Ok(SendableMessage {
+    bytes: rewrite_header(raw, &["bcc"], b""),
+    headers,
+    recipients,
+  })
+}
+
+/// Like [`prepare_draft_for_sending`], but the sent bytes carry a fresh `Message-ID` in place of the draft's own, so
+/// Gmail does not take the sent message for the saved draft. `headers` still holds the draft's original
+/// `Message-ID`; the fresh one is only in `bytes`.
+pub fn prepare_gmail_draft_for_sending(raw: &[u8], limits: &Limits) -> Result<SendableMessage, crate::ContentError> {
+  let (headers, recipients) = draft_envelope(raw, limits)?;
+  // A draft without a usable From stays sendable; the domain only has to make a valid id.
+  let domain = headers
+    .from
+    .first()
+    .and_then(|from| from.address.rsplit_once('@'))
+    .map(|(_, domain)| domain)
+    .filter(|domain| is_host_name(domain))
+    .unwrap_or("gmail.com");
+  let message_id = new_message_id(headers.date.unwrap_or_default(), domain);
+  let field = format!("Message-ID: <{message_id}>\r\n");
+  let bytes = rewrite_header(raw, &["bcc", "message-id"], field.as_bytes());
+  if bytes.len() > limits.max_outgoing_bytes {
+    return Err(crate::ContentError::MessageTooLarge {
+      size: bytes.len(),
+      max: limits.max_outgoing_bytes,
+    });
+  }
+  Ok(SendableMessage {
+    bytes,
+    headers,
+    recipients,
+  })
+}
+
+/// The draft's headers as saved, and every distinct To, Cc and Bcc address.
+fn draft_envelope(raw: &[u8], limits: &Limits) -> Result<(Headers, Vec<String>), crate::ContentError> {
   let (headers, _) = crate::parse_headers(raw, limits)?;
   let mut recipients: Vec<String> = Vec::new();
   for address in headers.to.iter().chain(&headers.cc).chain(&headers.bcc) {
@@ -560,16 +601,13 @@ pub fn prepare_draft_for_sending(raw: &[u8], limits: &Limits) -> Result<Sendable
   if recipients.is_empty() {
     return Err(crate::ContentError::NoRecipients);
   }
-  Ok(SendableMessage {
-    bytes: remove_header_field(raw, "bcc"),
-    headers,
-    recipients,
-  })
+  Ok((headers, recipients))
 }
 
-/// Removes every occurrence of a header field (with its folded continuation lines) from the header section.
-fn remove_header_field(raw: &[u8], name: &str) -> Vec<u8> {
-  let mut out = Vec::with_capacity(raw.len());
+/// Removes every occurrence of the `removed` header fields (with their folded continuation lines) and puts `added`,
+/// complete header lines or nothing, at the end of the header section.
+fn rewrite_header(raw: &[u8], removed: &[&str], added: &[u8]) -> Vec<u8> {
+  let mut out = Vec::with_capacity(raw.len() + added.len());
   let mut index = 0;
   let mut dropping = false;
   while index < raw.len() {
@@ -581,6 +619,7 @@ fn remove_header_field(raw: &[u8], name: &str) -> Vec<u8> {
     let content = line.strip_suffix(b"\n").unwrap_or(line);
     let content = content.strip_suffix(b"\r").unwrap_or(content);
     if content.is_empty() {
+      out.extend_from_slice(added);
       out.extend_from_slice(raw.get(index..).unwrap_or_default());
       return out;
     }
@@ -590,12 +629,21 @@ fn remove_header_field(raw: &[u8], name: &str) -> Vec<u8> {
         .iter()
         .position(|byte| *byte == b':')
         .and_then(|colon| content.get(..colon))
-        .is_some_and(|field| field.trim_ascii().eq_ignore_ascii_case(name.as_bytes()));
+        .is_some_and(|field| {
+          let field = field.trim_ascii();
+          removed.iter().any(|name| field.eq_ignore_ascii_case(name.as_bytes()))
+        });
     }
     if !dropping {
       out.extend_from_slice(line);
     }
     index = end;
+  }
+  if !added.is_empty() {
+    if !out.ends_with(b"\n") {
+      out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(added);
   }
   out
 }
@@ -609,7 +657,7 @@ mod tests {
     let raw =
       b"From: a@example.com\r\nBcc: x@example.com,\r\n y@example.com\r\nTo: b@example.com\r\n\r\nBcc: body stays\r\n";
     assert_eq!(
-      remove_header_field(raw, "bcc"),
+      rewrite_header(raw, &["bcc"], b""),
       b"From: a@example.com\r\nTo: b@example.com\r\n\r\nBcc: body stays\r\n".to_vec()
     );
   }

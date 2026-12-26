@@ -52,8 +52,7 @@ impl MailAccount {
     Ok(self.file_submission(receipt, message, sent))
   }
 
-  /// Sends a saved draft exactly as saved (Bcc removed from the headers), files it in Sent, and removes it from
-  /// Drafts.
+  /// Sends the reviewed draft without Bcc. Gmail needs a distinct Message-ID for the Sent copy.
   pub(crate) fn send_draft(
     self: &Arc<Self>,
     message_id: i64,
@@ -79,7 +78,13 @@ impl MailAccount {
       }
       Ok(raw)
     })?;
-    let sendable = content::prepare_draft_for_sending(&raw, &limits).map_err(|error| MailError::content(&error))?;
+    let gmail = self.is_gmail();
+    let sendable = if gmail {
+      content::prepare_gmail_draft_for_sending(&raw, &limits)
+    } else {
+      content::prepare_draft_for_sending(&raw, &limits)
+    }
+    .map_err(|error| MailError::content(&error))?;
     let reviewed = &detail.envelope;
     let envelope = convert::envelope(&sendable.headers, detail.internal_date, reviewed.has_attachments);
     if envelope.from != reviewed.from
@@ -108,6 +113,13 @@ impl MailAccount {
       self.submit(from, &sendable.recipients, &sendable.bytes)
     })?;
     let mut outcome = self.file_submission(submitted, &sendable.bytes, sent);
+    if gmail && matches!(outcome.sent_copy, Filed::Failed(_)) {
+      outcome.draft_removed = Some(Err(MailError::new(
+        "draft_retained",
+        "the message was sent but its Sent copy is unconfirmed. The draft was kept; do not resend",
+      )));
+      return Ok((outcome, envelope));
+    }
     outcome.draft_removed = Some(self.after_submission(async {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
@@ -227,8 +239,7 @@ impl MailAccount {
     }
   }
 
-  /// Gmail files the Sent copy itself: never append one. Waits up to [`GMAIL_SENT_WAIT`] for it to appear (by
-  /// Message-ID) so the answer can name it; reports `ByServer` either way.
+  /// Gmail files its own copy. Never append a replacement, even if the lookup times out.
   async fn gmail_sent_copy(&self, message: &[u8], expected: Option<&Destination>) -> Filed {
     let limits = Limits::default();
     let message_id = content::parse_headers(message, &limits)
@@ -238,13 +249,8 @@ impl MailAccount {
       let mut guard = self.connected_session().await?;
       let session = session(&mut guard)?;
       let sent = self.role_mailbox(session, MailboxRole::Sent, expected, None).await?;
-      let unnamed = SavedMessage {
-        message_id: None,
-        mailbox_path: sent.path.clone(),
-        uid: None,
-      };
       let Some(message_id) = message_id else {
-        return Ok(unnamed);
+        return Ok(None);
       };
       let deadline = tokio::time::Instant::now() + GMAIL_SENT_WAIT;
       loop {
@@ -273,29 +279,21 @@ impl MailAccount {
               },
             )
             .await
-            .map(|(saved, _)| saved);
+            .map(|(saved, _)| Some(saved));
         }
         if tokio::time::Instant::now() >= deadline {
-          return Ok(unnamed);
+          return Ok(None);
         }
         tokio::time::sleep(GMAIL_SENT_POLL).await;
       }
     }
     .await;
     match found {
-      Ok(saved) => Filed::ByServer(saved),
-      Err(error) if expected.is_some() => Filed::Failed(MailError::new(
-        error.code,
+      Ok(Some(saved)) if saved.uid.is_some() && saved.message_id.is_some() => Filed::ByServer(saved),
+      other => Filed::Failed(MailError::new(
+        other.err().map_or("sent_copy_unconfirmed", |error| error.code),
         "the message was sent, but its Gmail Sent copy could not be confirmed. Check Sent; do not resend",
       )),
-      Err(error) => {
-        tracing::debug!(code = error.code, "Gmail's sent copy could not be looked up");
-        Filed::ByServer(SavedMessage {
-          message_id: None,
-          mailbox_path: String::new(),
-          uid: None,
-        })
-      }
     }
   }
 }

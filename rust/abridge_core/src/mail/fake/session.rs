@@ -313,6 +313,7 @@ impl Conn {
 
   fn search(&self, tag: &str, command: &str) -> Vec<u8> {
     let wanted = quoted(command).into_iter().next();
+    let uid_set = command.strip_prefix("UID SEARCH UID ");
     let gm_msgid = command
       .to_ascii_uppercase()
       .contains("X-GM-MSGID")
@@ -323,6 +324,7 @@ impl Conn {
         mailbox
           .messages
           .iter()
+          .filter(|message| uid_set.is_none_or(|set| in_set(set, message.uid)))
           .filter(|message| match (&wanted, gm_msgid) {
             (_, Some(id)) => message.gm_msgid == id,
             (Some(id), None) => String::from_utf8_lossy(&message.raw).contains(id.as_str()),

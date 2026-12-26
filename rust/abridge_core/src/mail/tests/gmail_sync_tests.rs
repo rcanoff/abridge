@@ -253,13 +253,42 @@ fn gmail_send_relies_on_the_server_copy_and_drafts_leave_everywhere() {
   let saved = h.account.save_draft(draft.as_bytes(), None).unwrap();
   let draft_row = saved.message_id.unwrap();
   assert_eq!(server.uids(DRAFTS).len(), 1);
-  h.account.send_draft(draft_row, None).unwrap();
+  let (outcome, _) = h.account.send_draft(draft_row, None).unwrap();
+  assert_eq!(outcome.draft_removed, Some(Ok(())));
+  let crate::mail::ops::send::Filed::ByServer(copy) = outcome.sent_copy else {
+    panic!("expected a distinct Gmail Sent copy");
+  };
+  assert_ne!(copy.message_id.unwrap(), draft_row);
+  assert!(server.uids(SENT).contains(&copy.uid.unwrap()));
   assert!(server.uids(DRAFTS).is_empty(), "the draft is gone from Drafts");
   let left = h.read(|s| s.message(draft_row));
   assert!(
     left.as_ref().is_none_or(|detail| detail.locations.is_empty()),
     "{left:?}"
   );
+}
+
+#[test]
+fn gmail_unconfirmed_sent_copy_keeps_the_draft_but_blocks_resubmission() {
+  let server = gmail_server();
+  let h = Harness::new(server.clone(), tuning());
+  h.full_pass(&mut h.session());
+  let draft = message("delayed", JORDAN, "Delayed copy", "Once.", 12).replace('\n', "\r\n");
+  let saved = h.account.save_draft(draft.as_bytes(), None).unwrap();
+  let row = saved.message_id.unwrap();
+  server.state().delay_sent_copy = true;
+  server.state().commands.clear();
+  let (outcome, _) = h.account.send_draft(row, None).unwrap();
+  let crate::mail::ops::send::Filed::Failed(error) = outcome.sent_copy else {
+    panic!("an unobserved copy must not be reported as filed");
+  };
+  assert_eq!(error.code, "sent_copy_unconfirmed");
+  assert!(error.message.contains("do not resend"));
+  assert!(matches!(outcome.draft_removed, Some(Err(_))));
+  assert_eq!(server.uids(DRAFTS), vec![saved.uid.unwrap()]);
+  assert_eq!(server.commands_matching("APPEND"), 0);
+  assert_eq!(h.account.send_draft(row, None).unwrap_err().code, "draft_already_sent");
+  assert_eq!(server.state().sent.len(), 1);
 }
 
 #[test]

@@ -4,6 +4,7 @@
 
 use std::sync::Arc;
 
+use abridge_mail_store::MailboxRole;
 use serde_json::{Value, json};
 
 use super::fixture::{Harness, JORDAN, RILEY, message, tuning};
@@ -221,6 +222,34 @@ fn gmail_files_the_sent_copy_itself() {
     json!({ "to": [RILEY], "subject": "Trailhead", "body": "Meet at 8." }),
   );
   assert_eq!(sent["sent_copy"], "server", "{sent}");
+}
+
+#[test]
+fn gmail_draft_still_present_after_expunge_is_not_reported_removed() {
+  let env = env();
+  let saved = env.ok(
+    "create_draft",
+    json!({ "to": [RILEY], "subject": "Trailhead", "body": "Meet at 8." }),
+  );
+  let drafts = env.h.server.uids("[Gmail]/Drafts");
+  assert_eq!(drafts.len(), 1);
+  let cached = env.h.row(MailboxRole::Drafts, drafts[0]);
+  assert!(cached.is_some());
+  env.h.server.state().ignore_expunge = true;
+
+  let error = env
+    .call(
+      "delete_draft",
+      json!({ "message_identifier": saved["message_identifier"] }),
+    )
+    .unwrap_err();
+
+  assert_eq!(error.code, "draft_removal_unconfirmed");
+  // The UID is still there, only marked deleted, so the cache keeps the draft too.
+  assert_eq!(env.h.server.uids("[Gmail]/Drafts"), drafts);
+  let flags = env.h.server.flags_of("[Gmail]/Drafts", drafts[0]).unwrap();
+  assert!(flags.iter().any(|flag| flag == "\\Deleted"), "{flags:?}");
+  assert_eq!(env.h.row(MailboxRole::Drafts, drafts[0]), cached);
 }
 
 #[test]
