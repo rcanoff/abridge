@@ -93,7 +93,6 @@ impl MailAccount {
       || envelope.bcc != reviewed.bcc
       || envelope.reply_to != reviewed.reply_to
       || envelope.subject != reviewed.subject
-      || detail.size.is_some_and(|size| size != raw.len() as u64)
     {
       return Err(draft_changed());
     }

@@ -191,7 +191,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
       uidvalidity: 0,
       uidnext: None,
       highestmodseq: None,
-      exists: 0,
+      exists: None,
       read_only: false,
       resynced: false,
       vanished: UidSet::new(),
@@ -211,7 +211,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             return false;
           };
           match response {
-            Response::MailboxData(MailboxDatum::Exists(n)) => selected.exists = *n,
+            Response::MailboxData(MailboxDatum::Exists(n)) => selected.exists = Some(*n),
             Response::Data { outcome, .. } => match &outcome.code {
               Some(ResponseCode::UidValidity(n)) => uidvalidity = Some(*n),
               Some(ResponseCode::UidNext(n)) => selected.uidnext = Some(*n),
@@ -249,7 +249,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
   /// `connection_closed`, `command_timeout`, `command_rejected`, `protocol_error`.
   pub async fn uid_list(&mut self) -> Result<UidSet> {
     if self.capabilities.esearch() {
-      let mut ranges: Vec<RangeInclusive<u32>> = Vec::new();
+      let mut ranges: Option<Vec<RangeInclusive<u32>>> = None;
       self
         .run(
           "UID SEARCH RETURN (ALL) ALL",
@@ -258,7 +258,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
           MAX_RESPONSE_BYTES,
           |untagged| match untagged {
             Untagged::Raw(raw) => esearch_all(raw).is_some_and(|found| {
-              ranges.extend(found);
+              ranges.get_or_insert_default().extend(found);
               true
             }),
             Untagged::Parsed(_) => false,
@@ -266,19 +266,36 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
         )
         .await?
         .require_ok("SEARCH")?;
-      return Ok(UidSet::from_ranges(ranges));
+      return ranges.map_or_else(|| self.empty_mailbox(), |ranges| Ok(UidSet::from_ranges(ranges)));
     }
-    self.search("UID SEARCH ALL").await
+    self
+      .search_answer("UID SEARCH ALL")
+      .await?
+      .map_or_else(|| self.empty_mailbox(), Ok)
+  }
+
+  /// The UIDs when a listing completed without a result line, as iCloud does for no matches. Only a mailbox the
+  /// server reported as empty has none: the caller drops every cached UID missing from the list.
+  fn empty_mailbox(&self) -> Result<UidSet> {
+    if self.exists == Some(0) {
+      Ok(UidSet::new())
+    } else {
+      Err(no_search_result())
+    }
   }
 
   /// UIDs of messages whose `Message-ID` header contains `message_id` (finds an appended draft
-  /// when the server lacks UIDPLUS).
+  /// when the server lacks UIDPLUS). iCloud completes a search that matches nothing without a `* SEARCH` line, so
+  /// that is an empty set here.
   ///
   /// # Errors
   /// `invalid_input`, `connection_closed`, `command_timeout`, `command_rejected`.
   pub async fn find_by_message_id(&mut self, message_id: &str) -> Result<UidSet> {
     let value = quote(message_id, "message_id")?;
-    self.search(&format!("UID SEARCH HEADER Message-ID {value}")).await
+    let found = self
+      .search_answer(&format!("UID SEARCH HEADER Message-ID {value}"))
+      .await?;
+    Ok(found.unwrap_or_default())
   }
 
   /// Whether this UID is still in the selected mailbox, even if marked deleted.
@@ -289,9 +306,17 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
     Ok(!self.search(&format!("UID SEARCH UID {uid}")).await?.is_empty())
   }
 
+  /// A search whose answer proves something is absent: no `* SEARCH` line is an error, not an empty set.
   async fn search(&mut self, command: &str) -> Result<UidSet> {
+    self.search_answer(command).await?.ok_or_else(no_search_result)
+  }
+
+  /// The UIDs found, or `None` when the server completed the search without a `* SEARCH` line. A result line this
+  /// client cannot read is an error, never `None`.
+  async fn search_answer(&mut self, command: &str) -> Result<Option<UidSet>> {
     let mut uids: Vec<u32> = Vec::new();
     let mut answered = false;
+    let mut unreadable = false;
     self
       .run(
         command,
@@ -304,15 +329,19 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
             answered = true;
             true
           }
+          Untagged::Raw(raw) if is_search_result(raw) => {
+            unreadable = true;
+            true
+          }
           _ => false,
         },
       )
       .await?
       .require_ok("SEARCH")?;
-    if !answered {
-      return Err(MailNetError::protocol("SEARCH completed without a result"));
+    if unreadable {
+      return Err(MailNetError::protocol("the SEARCH result could not be read"));
     }
-    Ok(UidSet::from_uids(uids))
+    Ok(answered.then(|| UidSet::from_uids(uids)))
   }
 
   /// Metadata for `uids`: flags, MODSEQ, INTERNALDATE, size, envelope headers (`HEADER_FIELDS`,
@@ -895,6 +924,18 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
       _ => AppendOutcome::default(),
     })
   }
+}
+
+/// Whether an untagged response is a SEARCH or ESEARCH result; IMAP keywords are case-insensitive.
+fn is_search_result(raw: &[u8]) -> bool {
+  raw
+    .split(|byte| byte.is_ascii_whitespace())
+    .nth(1)
+    .is_some_and(|name| name.eq_ignore_ascii_case(b"SEARCH") || name.eq_ignore_ascii_case(b"ESEARCH"))
+}
+
+fn no_search_result() -> MailNetError {
+  MailNetError::protocol("SEARCH completed without a result")
 }
 
 /// The STATUS items this client asks for.

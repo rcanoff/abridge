@@ -83,6 +83,8 @@ pub(crate) struct State {
   pub(crate) delay_sent_copy: bool,
   /// Answer UID EXPUNGE with OK but keep the messages.
   pub(crate) ignore_expunge: bool,
+  /// Store an appended message with one more line ending, as iCloud does.
+  pub(crate) append_blank_line: bool,
   /// Bumped on every change tests make, so IDLE can report it.
   pub(crate) version: u64,
   /// Delay before every reply after login, standing in for a network round trip.
@@ -155,6 +157,7 @@ impl FakeServer {
         smtp_reply: None,
         delay_sent_copy: false,
         ignore_expunge: false,
+        append_blank_line: false,
         version: 0,
         command_delay: std::time::Duration::ZERO,
         throttle_body_fetches: 0,

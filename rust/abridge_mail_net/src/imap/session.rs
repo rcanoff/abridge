@@ -81,7 +81,7 @@ pub struct ImapSession<S> {
   pub(crate) qresync_enabled: bool,
   pub(crate) timeouts: Timeouts,
   pub(crate) selected: Option<String>,
-  pub(crate) exists: u32,
+  pub(crate) exists: Option<u32>,
   pub(crate) changed: bool,
   bye: bool,
 }
@@ -138,7 +138,7 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
       qresync_enabled: false,
       timeouts,
       selected: None,
-      exists: 0,
+      exists: None,
       changed: false,
       bye: false,
     };
@@ -487,8 +487,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send> ImapSession<S> {
   fn note_unsolicited(&mut self, response: &Response<'_>) {
     match response {
       Response::MailboxData(MailboxDatum::Exists(count)) => {
-        if *count != self.exists {
-          self.exists = *count;
+        if self.exists != Some(*count) {
+          self.exists = Some(*count);
           self.changed = true;
         }
       }

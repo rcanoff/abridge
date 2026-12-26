@@ -212,6 +212,22 @@ fn replacement_draft_does_not_inherit_review() {
   assert!(env.server.state().sent.is_empty());
 }
 
+#[test]
+fn draft_stored_with_an_extra_blank_line_is_still_the_reviewed_draft() {
+  let env = Env::new(|_| {});
+  env.server.state().append_blank_line = true;
+  let sent = env.call("send_draft", draft(&env)).unwrap();
+  assert_eq!(sent["draft_removed"], json!(true));
+  assert_eq!(env.server.state().sent.len(), 1);
+  assert_eq!(env.count("Drafts"), 0);
+
+  let args = draft(&env);
+  let edited = env.raw("Drafts", 0).replace("See you then.", "See you soon.");
+  env.server.state().mailbox_mut("Drafts").unwrap().messages[0].raw = edited.into_bytes();
+  assert_eq!(env.call("send_draft", args).unwrap_err().code, "draft_changed");
+  assert_eq!(env.server.state().sent.len(), 1);
+}
+
 fn sync_drafts(env: &Env) {
   let account = &env.mail.accounts()[0];
   let mailbox = account
@@ -266,6 +282,17 @@ fn external_draft_replacement_does_not_inherit_review() {
     assert!(env.server.state().sent.is_empty());
     assert_eq!(env.count("Drafts"), 1);
   }
+}
+
+#[test]
+fn external_draft_of_another_size_is_refused_even_with_same_uid() {
+  let env = Env::new(|_| {});
+  let (args, uid, _) = external_draft(&env);
+  let longer = format!("{}One more line.\r\n", env.raw("Drafts", 0));
+  env.server.state().mailbox_mut("Drafts").unwrap().messages[0].raw = longer.into_bytes();
+  assert_eq!(env.call("send_draft", args).unwrap_err().code, "draft_changed");
+  assert!(env.server.state().sent.is_empty());
+  assert_eq!(env.server.uids("Drafts"), [uid]);
 }
 
 #[test]
